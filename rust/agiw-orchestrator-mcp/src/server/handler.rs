@@ -503,6 +503,7 @@ impl Handler {
         &self,
         target: &str,
         headers: &[(String, String)],
+        extend_deadline: Option<&mut dyn FnMut(Duration)>,
     ) -> model_control::Outcome<Response> {
         if !same_origin(self.port, headers, false) {
             return Ok(Response::reply(
@@ -546,7 +547,7 @@ impl Handler {
                     }
                 }
             }
-            "/api/suite" => finite_collector(match (self.options.suite)(ProbeContext::suite_handler()) {
+            "/api/suite" => finite_collector(match self.collect_suite(extend_deadline) {
                 Ok(value) => value,
                 Err(e) if suite_error_caught(&e) => None,
                 Err(e) => return Err(ControlError::exception(e.class, e.message)),
@@ -576,6 +577,17 @@ impl Handler {
             }
             path => asset(&self.options.root, path),
         })
+    }
+
+    // server.py: def do_GET(self)
+    fn collect_suite(
+        &self,
+        extend_deadline: Option<&mut dyn FnMut(Duration)>,
+    ) -> crate::suite_monitor::Outcome<Option<Value>> {
+        if let Some(extend) = extend_deadline {
+            extend(crate::suite_monitor::suite_request_deadline());
+        }
+        (self.options.suite)(ProbeContext::suite_handler())
     }
 
     // server.py: def check_jobs(self, path)
@@ -821,19 +833,20 @@ impl Handler {
         headers: &[(String, String)],
         read: impl FnOnce(usize) -> Option<Vec<u8>>,
     ) -> Option<Response> {
-        self.try_dispatch(method, path, headers, read).ok()
+        self.try_dispatch(method, path, headers, read, None).ok()
     }
 
     // server.py: def process_request_thread(self, request, client_address)
-    fn try_dispatch(
+    pub fn try_dispatch(
         &self,
         method: &str,
         path: &str,
         headers: &[(String, String)],
         read: impl FnOnce(usize) -> Option<Vec<u8>>,
+        extend_deadline: Option<&mut dyn FnMut(Duration)>,
     ) -> model_control::Outcome<Response> {
         match method {
-            "GET" => self.do_get(path, headers),
+            "GET" => self.do_get(path, headers, extend_deadline),
             "POST" => self.do_post(path, headers, read),
             _ => Ok(Response::send_error(RequestError::unsupported(method))),
         }
@@ -1053,9 +1066,13 @@ impl MonitorServer {
         };
         let response = match http::parse_request(&mut connection) {
             Ok(request) => Some(
-                self.try_dispatch(&request.method, &request.path, &request.headers, |length| {
-                    connection.exact(length)
-                })
+                self.try_dispatch(
+                    &request.method,
+                    &request.path,
+                    &request.headers,
+                    |length| connection.exact(length),
+                    Some(&mut |duration| deadline.extend_deadline(duration)),
+                )
                 .map_err(|error| io::Error::other(error.code()))?,
             ),
             Err(error) => error.map(Response::send_error),
@@ -1109,24 +1126,66 @@ impl MonitorServer {
     }
 }
 
-pub(crate) struct Deadline(Option<mpsc::Sender<()>>);
+// A single timer owns the socket clone. Dropping its only sender cancels
+// whichever deadline is armed, including on early returns from the handler.
+pub(crate) struct Deadline(Option<mpsc::Sender<Instant>>);
 
 impl Deadline {
     // server.py: def expire(), agiw/orchestrator_mcp.py: def _shutdown_connection(self)
     pub(crate) fn new(stream: TcpStream) -> io::Result<Self> {
-        let (cancel, rx) = mpsc::channel();
-        thread::Builder::new().spawn(move || {
-            if rx.recv_timeout(http::REQUEST_DEADLINE) == Err(mpsc::RecvTimeoutError::Timeout) {
-                drop(stream.shutdown(Shutdown::Both));
+        Self::arm(move || drop(stream.shutdown(Shutdown::Both)))
+    }
+
+    // server.py: def process_request_thread(self, request, client_address)
+    fn arm(expire: impl FnOnce() + Send + 'static) -> io::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let mut expires = Instant::now() + http::REQUEST_DEADLINE;
+        thread::Builder::new().spawn(move || loop {
+            match rx.recv_timeout(expires.saturating_duration_since(Instant::now())) {
+                Ok(next) => expires = next,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => break expire(),
             }
         })?;
-        Ok(Self(Some(cancel)))
+        Ok(Self(Some(tx)))
+    }
+
+    // server.py: def extend_deadline(self, request, seconds)
+    fn extend_deadline(&self, duration: Duration) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.send(Instant::now() + duration);
+        }
     }
 
     // server.py: def release_deadline(self, request)
     pub(crate) fn release_deadline(&mut self) {
         self.0 = None;
     }
+}
+
+#[test]
+// server.py: def extend_deadline(self, request, seconds)
+fn replacement_deadline_expires_or_cancels() {
+    let arm = || {
+        let (tx, rx) = mpsc::channel();
+        let timer = Deadline::arm(move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        (timer, rx)
+    };
+    let (timer, expired) = arm();
+    timer.extend_deadline(crate::suite_monitor::suite_request_deadline());
+    drop(timer);
+    // The timer thread must release the callback without waiting out the budget.
+    assert_eq!(
+        expired.recv_timeout(http::SOCKET_TIMEOUT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+
+    let (timer, expired) = arm();
+    timer.extend_deadline(Duration::ZERO);
+    assert_eq!(expired.recv_timeout(http::SOCKET_TIMEOUT), Ok(()));
 }
 
 // server.py: def stream(self)

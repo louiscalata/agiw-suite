@@ -11,7 +11,7 @@ use agiw_orchestrator_mcp::server::{
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SCRIPT: &str = include_str!("../server_handler.pyfragment");
@@ -184,7 +184,25 @@ fn request(home: &Path, args: &[Value]) -> Value {
             )
             .unwrap();
     }
-    let handler = Handler::new(0, store, options(home, mode));
+    let mut opts = options(home, mode);
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let observe = text(method) == "deadline";
+    if observe {
+        let events = trace.clone();
+        let collect = opts.suite;
+        let missing = mode == "missing";
+        opts.suite = Arc::new(move |context| {
+            events.lock().unwrap().push(s("collect"));
+            if missing {
+                return Err(agiw_orchestrator_mcp::suite_monitor::Exception {
+                    class: "ValueError",
+                    message: String::new(),
+                });
+            }
+            collect(context)
+        });
+    }
+    let handler = Handler::new(0, store, opts);
     if mode != "off" {
         handler.set_auto_unloader(Arc::new(Auto(mode == "missing", None)));
     }
@@ -196,17 +214,33 @@ fn request(home: &Path, args: &[Value]) -> Value {
                 .unwrap()
         })
         .collect();
-    let response = handler
-        .dispatch(text(method), text(path), &headers, |length| {
-            Some(
-                array(body)
-                    .iter()
-                    .take(length)
-                    .map(|v| count(v) as u8)
-                    .collect(),
+    let response = if observe {
+        let mut extend = |duration: Duration| {
+            let seconds = duration.as_secs_f64();
+            trace.lock().unwrap().push(Value::Float(seconds));
+        };
+        handler
+            .try_dispatch(
+                "GET",
+                text(path),
+                &headers,
+                |_| unreachable!(),
+                Some(&mut extend),
             )
-        })
-        .unwrap();
+            .unwrap()
+    } else {
+        handler
+            .dispatch(text(method), text(path), &headers, |length| {
+                Some(
+                    array(body)
+                        .iter()
+                        .take(length)
+                        .map(|v| count(v) as u8)
+                        .collect(),
+                )
+            })
+            .unwrap()
+    };
     if mode == "closed" && response.status == 423 {
         let follow = handler
             .dispatch("GET", OWNER, &headers, |_| unreachable!())
@@ -220,11 +254,17 @@ fn request(home: &Path, args: &[Value]) -> Value {
         response.payload
     };
     drop(held);
-    Array(vec![
+    let reply = Array(vec![
         num(response.status as usize),
         fields,
         s(String::from_utf8(payload).unwrap()),
-    ])
+    ]);
+    if observe {
+        let events = trace.lock().unwrap().clone();
+        Array(vec![Array(events), reply])
+    } else {
+        reply
+    }
 }
 
 // server.py: def do_POST(self)
@@ -618,6 +658,35 @@ fn handler_matches_python() {
     let expected = oracle(SCRIPT, &temp.0, &cases);
     for (case, answer) in cases.iter().zip(expected) {
         assert_eq!(rust(&temp.0, case), answer, "{case:?}");
+    }
+}
+
+#[test]
+// server.py: def do_GET(self)
+fn suite_deadlines_match_python() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let observe = |mode: &str, path: &str, headers| {
+        Array(vec![
+            s("deadline"),
+            s(mode),
+            s(path),
+            pairs(headers),
+            Array(vec![]),
+            Null,
+        ])
+    };
+    let mut denied = standard_headers(0);
+    denied[1].1 = "https://invalid.example".into();
+    let cases = [
+        observe("on", "/api/suite?q", standard_headers(0)),
+        observe("nan", "/api/suite", standard_headers(0)),
+        observe("missing", "/api/suite", standard_headers(0)),
+        observe("on", "/api/components", standard_headers(0)),
+        observe("on", "/api/suite", denied),
+    ];
+    for (case, expected) in cases.iter().zip(oracle(SCRIPT, &temp.0, &cases)) {
+        assert_eq!(rust(&temp.0, case), expected, "{case:?}");
     }
 }
 
@@ -1141,6 +1210,29 @@ fn monitor_closes_without_reply_loopback() {
             assert!(start.elapsed() < limit, "slow close: {case:?}");
             assert!(bytes.is_empty(), "{case:?}");
         }
+    });
+}
+
+#[test]
+// server.py: def process_request_thread(self, request, client_address)
+fn suite_survives_ordinary_deadline_loopback() {
+    python_version::require_python();
+    let temp = Temp::new();
+    let case = get("on", "/api/suite?q");
+    let answer = oracle(SCRIPT, &temp.0, std::slice::from_ref(&case)).remove(0);
+    let mut opts = options(&temp.0, "on");
+    let collect = opts.suite;
+    opts.suite = Arc::new(move |context| {
+        std::thread::sleep(Duration::from_millis(2500));
+        collect(context)
+    });
+    let server = MonitorServer::new(0, Arc::new(SnapshotStore::new()), opts).unwrap();
+    std::thread::scope(|scope| {
+        let _shutdown = Shutdown(server.clone());
+        scope.spawn(|| server.serve_forever());
+        let start = Instant::now();
+        drop(exchange(server.port(), &case, &answer));
+        assert!(start.elapsed() > agiw_orchestrator_mcp::http::REQUEST_DEADLINE);
     });
 }
 

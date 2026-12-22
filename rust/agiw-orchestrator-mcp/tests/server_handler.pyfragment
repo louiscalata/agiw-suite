@@ -5,12 +5,12 @@ from types import SimpleNamespace as Box
 
 sys.path.insert(0, sys.argv[1])
 import server as m
+from suite_monitor import suite_request_deadline_seconds
 m.time.time = lambda: 1000.0
 
 root = Path(sys.argv[2]).resolve()
 assert root == Path.home().resolve() == Path.cwd() and root.name.startswith("agiw-server-")
 sys.modules["eci_job_host"] = Box(open_host=lambda path: str(path.name))
-sys.modules["suite_monitor"] = Box(cached_suite=lambda: collector("suite"))
 
 for path, (name, mime) in {**m.ASSETS, **m.JARYO_FILES, "/usage-format.mjs": ("usage-format.mjs", "")}.items():
     directory = "jaryo" if path in m.JARYO_FILES else "" if path == "/usage-format.mjs" else "web"
@@ -56,7 +56,7 @@ def make_handler(pairs):
     h.server.server_address = ("127.0.0.1", 0)
     return h
 
-def dispatch(method, path, pairs, body, frame):
+def dispatch(method, path, pairs, body, frame, trace=None):
     h = make_handler(pairs)
     h.path = path
     h.rfile = io.BytesIO(bytes(body))
@@ -69,6 +69,18 @@ def dispatch(method, path, pairs, body, frame):
     srv = h.server
     srv._active_lock = threading.Lock()
     srv._deadlines = {}
+    # Direct dispatch has no request thread to clean up a real timer.
+    def extend(request, seconds):
+        assert request is h.request
+        if trace is not None:
+            trace.append(seconds)
+    def cached_suite():
+        if trace is not None:
+            trace.append("collect")
+        return collector("suite")
+    srv.extend_deadline = extend
+    sys.modules["suite_monitor"] = Box(cached_suite=cached_suite,
+                                      suite_request_deadline_seconds=suite_request_deadline_seconds)
     srv._streams = threading.BoundedSemaphore(3)
     if mode == "busy":
         for _ in range(3):
@@ -131,6 +143,10 @@ def run(op, *args):
         m.__file__ = str(root / "assets" / "server.py")
         return str(m.jaryo_root())
     mode, *rest = args
+    if op == "deadline":
+        trace = []
+        reply = dispatch("GET", *rest, trace=trace)
+        return [trace, reply]
     return dispatch(op, *rest)
 
 for line in sys.stdin:
