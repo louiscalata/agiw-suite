@@ -124,6 +124,13 @@ def release(version, case, mutation):
         data = b"invalid"
     elif case == "concatenated":
         data = gzip.compress(raw[:1024], mtime=0) + gzip.compress(raw[1024:], mtime=0)
+    elif case in ("gzip-trailing", "gzip-needed", "gzip-broken-block"):
+        header = bytes.fromhex("1f8b08000000000000ff")
+        if case == "gzip-broken-block":
+            data = header + b"\x00\x00\x0a\xff\xf5" + raw[:2560] + b"\x07"
+        else:
+            data = gzip.compress(raw if case == "gzip-trailing" else raw[:2048], mtime=0)
+            data += header + b"\x07"
     elif case == "short-stored":
         data = gzip.compress(raw, compresslevel=0, mtime=0)[:1600]
     elif case in ("at-limit", "expanded-over"):

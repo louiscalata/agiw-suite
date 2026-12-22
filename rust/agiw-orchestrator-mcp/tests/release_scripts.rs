@@ -303,6 +303,7 @@ fn wrapper_tar_headers_and_links() {
         "uid",
         "empty-key",
         "links",
+        "gzip",
         "sparse",
         "sparse-script",
         "tail",

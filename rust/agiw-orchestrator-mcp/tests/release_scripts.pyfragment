@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import gzip
 import importlib.util
 import io
 import json
@@ -128,7 +129,10 @@ def wrapper_headers(path, case):
     elif case == "padding":
         first = member("pax", b"5 x=\n\0", tarfile.XHDTYPE) + first
     rest = b"".join(member(name) for name in wrapper.REQUIRED if name != script)
-    Path(path).write_bytes(first + rest + tail)
+    raw = first + rest + tail
+    if case == "gzip":
+        raw = gzip.compress(raw, mtime=0)
+    Path(path).write_bytes(raw)
     return invoke(wrapper, [path])
 
 def init_repo():

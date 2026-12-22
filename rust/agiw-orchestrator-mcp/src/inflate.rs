@@ -383,7 +383,14 @@ fn gzip_members(mut data: &[u8], output: &mut Output) -> Decode<()> {
     while !data.is_empty() {
         gzip_header(&mut data)?;
         let start = output.size;
-        inflate(&mut data, output)?;
+        if let Err(error) = inflate(&mut data, output) {
+            if error != SHORT {
+                if let Some(bytes) = &mut output.bytes {
+                    bytes.truncate(start);
+                }
+            }
+            return Err(error);
+        }
         let crc = u32::from_le_bytes(read(&mut data)?);
         let size = u32::from_le_bytes(read(&mut data)?);
         if (output.size - start) as u32 != size {

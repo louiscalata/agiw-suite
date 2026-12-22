@@ -38,7 +38,7 @@ fn clean(name: &PyStr) -> PyStr {
 
 // check-wrapper-archive.py: def names_of(archive)
 pub fn names_of(archive: &Path) -> io::Result<HashSet<PyStr>> {
-    Ok(tar::members(&fs::read(archive)?)
+    Ok(tar::members(&fs::read(archive)?, &mut Vec::new())
         .map_err(failure)?
         .iter()
         .map(|member| clean(&member.name))
@@ -83,7 +83,8 @@ fn normalized(name: &PyStr) -> PyStr {
 // check-wrapper-archive.py: def text_of(archive, suffix)
 pub fn text_of(archive: &Path, suffix: &str) -> io::Result<String> {
     let bytes = fs::read(archive)?;
-    let entries = tar::members(&bytes).map_err(failure)?;
+    let mut inflated = Vec::new();
+    let entries = tar::members(&bytes, &mut inflated).map_err(failure)?;
     let mut index = entries
         .iter()
         .position(|m| clean(&m.name) == suffix)

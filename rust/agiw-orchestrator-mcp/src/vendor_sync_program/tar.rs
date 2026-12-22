@@ -63,9 +63,9 @@ fn decompress(data: &[u8]) -> Result<(Vec<u8>, Option<Error>), Error> {
                 "over-subscribed tree" | "incomplete tree" => "invalid code lengths set",
                 other => other,
             };
-            return Err(read_error(format!(
+            read_error(format!(
                 "zlib error: Error -3 while decompressing data: {detail}"
-            )));
+            ))
         }
     };
     let bytes = prefix::gzip(data, TAR_LIMIT).ok_or_else(|| Error {
@@ -267,6 +267,16 @@ struct Archive<'a> {
 }
 
 impl<'a> Archive<'a> {
+    // tarfile.py: def __init__(self, name=None, mode="r", fileobj=None, **kwargs)
+    fn new(rest: &'a [u8], failure: Option<Error>) -> Self {
+        Self {
+            rest,
+            global: Overrides::default(),
+            failure,
+            first: true,
+        }
+    }
+
     // tarfile.py: def next(self)
     fn short(&self) -> Error {
         self.failure
@@ -484,32 +494,45 @@ impl Member<'_> {
 }
 
 // tarfile.py: def getmembers(self)
-pub(crate) fn members(bytes: &[u8]) -> Result<Vec<Member<'_>>, Error> {
-    let mut archive = Archive {
-        rest: bytes,
-        global: Overrides::default(),
-        failure: None,
-        first: true,
-    };
+pub(crate) fn members<'a>(
+    raw: &'a [u8],
+    inflated: &'a mut Vec<u8>,
+) -> Result<Vec<Member<'a>>, Error> {
+    let mut archive = Archive::new(raw, None);
+    let mut gzip_error = "not a gzip file".to_owned();
+    let mut compressed = raw.starts_with(b"\x1f\x8b");
+    if compressed {
+        let (bytes, failure) = decompress(raw)?;
+        *inflated = bytes;
+        archive = Archive::new(inflated, failure);
+    }
     let mut entries = Vec::new();
-    while let Some(member) = archive.next().map_err(|error| {
-        if archive.first && error.class == "ReadError" {
-            read_error(format!(
-                "file could not be opened successfully:\n\
-                 - method gz: ReadError('not a gzip file')\n\
-                 - method bz2: ReadError('not a bzip2 file')\n\
-                 - method xz: ReadError('not an lzma file')\n\
-                 - method tar: ReadError({})",
-                repr(&error.message)
-            ))
-        } else {
-            error
-        }
-    })? {
+    loop {
+        let member = match archive.next() {
+            Ok(Some(member)) => member,
+            Ok(None) => return Ok(entries),
+            Err(error) if archive.first && error.class == "ReadError" => {
+                if compressed {
+                    compressed = false;
+                    gzip_error = error.message;
+                    archive = Archive::new(raw, None);
+                    continue;
+                }
+                return Err(read_error(format!(
+                    "file could not be opened successfully:\n\
+                     - method gz: ReadError({})\n\
+                     - method bz2: ReadError('not a bzip2 file')\n\
+                     - method xz: ReadError('not an lzma file')\n\
+                     - method tar: ReadError({})",
+                    repr(&gzip_error),
+                    repr(&error.message)
+                )));
+            }
+            Err(error) => return Err(error),
+        };
         archive.advance(&member)?;
         entries.push(member);
     }
-    Ok(entries)
 }
 
 // vendor-sync.py: def unpack(data, stage, manifest)
@@ -527,12 +550,7 @@ pub fn unpack(data: &[u8], stage: &Path, manifest: &Value) -> Result<(), Error> 
         return Err(Error::value("Archive size or SHA-256 mismatch"));
     }
     let (bytes, failure) = decompress(data)?;
-    let mut archive = Archive {
-        rest: &bytes,
-        failure,
-        first: true,
-        global: Overrides::default(),
-    };
+    let mut archive = Archive::new(&bytes, failure);
     let mut budget = MAX_EXTRACTED_BYTES;
     while let Some(member) = archive.next()? {
         let mut parts = path_parts(&member.name)?;
