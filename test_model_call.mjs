@@ -85,7 +85,7 @@ test('extraction fails closed on anything else', () => {
   assert.throws(() => extractFinalJSON(null, strict), /CONTENT_REFUSED/);
 });
 
-import {responseFormatMode, responseFormatFor, chatCompletion} from './preview-pilot/model-call.mjs';
+import {responseFormatMode, responseFormatFor, chatCompletion, postJSON} from './preview-pilot/model-call.mjs';
 import {EventEmitter} from 'node:events';
 
 const SCHEMA = {type: 'object', properties: {answer: {type: 'integer'}}, required: ['answer'], additionalProperties: false};
@@ -151,6 +151,106 @@ test('no fallback without opt-in, on other statuses, or when the fallback is als
       request: fakeRequest(answers, bodies)}), /HTTP_REFUSED/);
     assert.equal(bodies.length, calls);
   }
+});
+
+function splitCafe(text) {
+  const payload = Buffer.from(text, 'utf8');
+  const at = payload.indexOf(0xc3);
+  assert.equal(payload[at + 1], 0xa9);
+  const chunks = [payload.subarray(0, at + 1), payload.subarray(at + 1)];
+  const utf8 = new TextDecoder('utf-8', {fatal: true});
+  assert.throws(() => utf8.decode(chunks[0]));
+  assert.throws(() => utf8.decode(chunks[1]));
+  return chunks;
+}
+
+function chunkedRequest(status, chunks) {
+  return (opts, onResponse) => {
+    const req = new EventEmitter();
+    req.end = () => {
+      const res = new EventEmitter();
+      res.statusCode = status;
+      onResponse(res);
+      for (const chunk of chunks) res.emit('data', chunk);
+      res.emit('end');
+    };
+    return req;
+  };
+}
+
+test('a utf-8 character split across chunks is decoded once', async () => {
+  const chunks = splitCafe('{"color":"café"}');
+  const raw = await postJSON({port: 1, path: '/p', body: {}, timeoutMs: 1000, request: chunkedRequest(200, chunks)});
+  assert.equal(raw, '{"color":"café"}');
+  await assert.rejects(postJSON({port: 1, path: '/p', body: {}, timeoutMs: 1000,
+    request: chunkedRequest(200, [Buffer.from('{"color":"'), Buffer.from([0xc3])])}), /UTF8_REFUSED/);
+});
+
+test('invalid utf-8 in an http error keeps the status and falls back', async () => {
+  const bad = Buffer.from([0xff, 0xfe]);
+  const caught = await postJSON({port: 1, path: '/p', body: {}, timeoutMs: 1000, request: chunkedRequest(400, [bad])}).then(() => {
+    throw new Error('expected HTTP_REFUSED');
+  }, (error) => error);
+  assert.equal(caught.message, 'HTTP_REFUSED');
+  assert.equal(caught.httpStatus, 400);
+  assert.equal(caught.serverMessage, null);
+  const bodies = [], receipt = {};
+  let calls = 0;
+  const request = (_opts, onResponse) => {
+    const req = new EventEmitter();
+    req.end = (text) => {
+      bodies.push(JSON.parse(text));
+      const res = new EventEmitter();
+      if (calls === 0) {
+        calls += 1;
+        res.statusCode = 400;
+        onResponse(res);
+        res.emit('data', bad);
+        res.emit('end');
+        return;
+      }
+      res.statusCode = 200;
+      onResponse(res);
+      res.emit('data', Buffer.from(JSON.stringify({choices: [{finish_reason: 'stop', message: {content: '{"answer":42}'}}]})));
+      res.emit('end');
+    };
+    return req;
+  };
+  await chatCompletion({port: 1, path: '/p', payload: schemaPayload(), timeoutMs: 5000, receipt, allowFallback: true, request});
+  assert.deepEqual(bodies.map((body) => body.response_format.type), ['json_schema', 'json_object']);
+  assert.equal(receipt.fallbackHttpStatus, 400);
+  assert.equal(receipt.attempts, 2);
+});
+
+test('an error message is quoted only when the whole error body was read', async () => {
+  const body = (pad) => Buffer.from(JSON.stringify({error: {message: 'schema unsupported', prompt: 'x'.repeat(pad)}}));
+  for (const [pad, message] of [[3000, 'schema unsupported'], [20000, null]]) {
+    const whole = body(pad);
+    for (const chunks of [[whole], [whole.subarray(0, 2048), whole.subarray(2048)]]) {
+      const error = await postJSON({port: 1, path: '/p', body: {}, timeoutMs: 1000, request: chunkedRequest(400, chunks)}).then(() => {
+        throw new Error('expected HTTP_REFUSED');
+      }, (caught) => caught);
+      assert.equal(error.httpStatus, 400);
+      assert.equal(error.serverMessage, message);
+    }
+  }
+});
+
+test('a non-200 body split across chunks keeps the character', async () => {
+  const chunks = splitCafe(JSON.stringify({error: {message: 'café'}}));
+  const error = await postJSON({port: 1, path: '/p', body: {}, timeoutMs: 1000, request: chunkedRequest(400, chunks)}).then(() => {
+    throw new Error('expected HTTP_REFUSED');
+  }, (caught) => caught);
+  assert.equal(error.message, 'HTTP_REFUSED');
+  assert.equal(error.serverMessage, 'café');
+  assert.equal(error.serverMessage.includes('\uFFFD'), false);
+});
+
+test('error evidence comment keeps sanitized message text', () => {
+  const src = readFileSync(new URL('./preview-pilot/model-call.mjs', import.meta.url), 'utf8');
+  assert.match(src, /plus sanitized message text/);
+  assert.match(src, /Raw payloads, headers, and unsanitized paths are not kept/);
+  assert.doesNotMatch(src, /never server messages/);
 });
 
 test('no fallback when the time budget is spent', async () => {

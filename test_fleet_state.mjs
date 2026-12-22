@@ -109,6 +109,10 @@ test('zero answering lanes never earn an up glyph from a host report or partial 
   const lane = state => ({parentId: machine.id, state});
   for (const lanes of [[], [lane('unknown')], [lane('endpoint unavailable'), lane('unknown')]])
     assert.equal(fleetMachineCoverage(machine, lanes).glyph, '?');
+  const mixed = fleetMachineCoverage(machine, [lane('endpoint unavailable'), lane('unknown')]);
+  assert.equal(mixed.text, '1 of 2 lanes endpoint unavailable');
+  assert.match(mixed.detail, /1 lane endpoint unavailable/);
+  assert.match(mixed.detail, /1 lane unobserved/);
   assert.equal(fleetMachineCoverage(machine, [lane('endpoint answering'), lane('unknown')]).glyph, '■');
 });
 

@@ -8,15 +8,34 @@ the folder are included. Subdirectories are not walked.
 import argparse
 import hashlib
 import sys
+import tempfile
 from pathlib import Path
 
 SUM_NAME = "SHA256SUMS.txt"
 
 
+def _same_sum_file(folder: Path, path: Path) -> bool:
+    """True when this entry is SHA256SUMS.txt under the volume's case folding."""
+    if path.name.casefold() != SUM_NAME.casefold():
+        return False
+    if path.name == SUM_NAME:
+        return True
+    # Two listed names are two directory entries: a case-sensitive volume keeps both.
+    listed = {entry.name for entry in folder.iterdir()}
+    if SUM_NAME in listed and path.name in listed:
+        return False
+    try:
+        # lstat does not follow links, so a dangling case-folded name still conflicts.
+        left, right = path.lstat(), (folder / SUM_NAME).lstat()
+    except FileNotFoundError:
+        return False
+    return left.st_ino == right.st_ino and left.st_dev == right.st_dev
+
+
 def _files(folder: Path) -> list[Path]:
     found = []
     for path in folder.iterdir():
-        if path.name == SUM_NAME or path.is_symlink() or not path.is_file():
+        if _same_sum_file(folder, path) or path.is_symlink() or not path.is_file():
             continue
         found.append(path)
     found.sort(key=lambda item: item.name)
@@ -29,11 +48,24 @@ def _line(path: Path) -> str:
 
 
 def write_sums(folder: Path) -> None:
+    conflict = next((path for path in folder.iterdir() if path.name != SUM_NAME and _same_sum_file(folder, path)), None)
+    if conflict is not None:
+        raise SystemExit(f"refusing to replace {conflict.name}: matches {SUM_NAME} on this volume")
     body = "".join(_line(path) for path in _files(folder))
     target = folder / SUM_NAME
-    temporary = folder / f".{SUM_NAME}.tmp"
-    temporary.write_text(body, encoding="utf-8")
-    temporary.replace(target)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=folder, prefix=f".{SUM_NAME}.", suffix=".tmp", delete=False
+    ) as staged:
+        temporary = Path(staged.name)
+        try:
+            staged.write(body)
+            staged.close()
+            # A temporary file is private; the sums ship with the release.
+            temporary.chmod(0o644)
+            temporary.replace(target)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
 
 def check_sums(folder: Path) -> list[str]:

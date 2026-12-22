@@ -11,7 +11,7 @@
 //   - no line of any shipped file matches feature-denylist.txt (release gate G3);
 //   - `node --check` accepts every JavaScript file.
 // Exit 0 and a one-line summary per file on success; exit 1 with every problem listed otherwise.
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,4 +138,15 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exit(main(process.argv.slice(2)));
+// argv keeps a symlinked path. Compare the real paths so a checkout reached through a link still builds.
+function invokedDirectly() {
+  const argvPath = process.argv[1];
+  if (!argvPath) return false;
+  try {
+    return realpathSync(argvPath) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) process.exit(main(process.argv.slice(2)));
