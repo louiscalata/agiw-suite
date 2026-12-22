@@ -123,6 +123,7 @@ def read_calls(script):
 
 def git(args, cwd):
     env = os.environ.copy()
+    env.pop("GIT_INDEX_FILE", None)
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     return subprocess.run(
@@ -149,6 +150,11 @@ class ResolveTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def test_git_fixture_drops_parent_index(self):
+        with mock.patch.dict(os.environ, GIT_INDEX_FILE="synthetic-index"), mock.patch.object(subprocess, "run") as run:
+            git(["status"], self.tmp.name)
+        self.assertIsNone(run.call_args.kwargs["env"].get("GIT_INDEX_FILE"))
 
     def test_disabled_values(self):
         for value in (None, "", "off", "OFF", "0", "false", "False"):
