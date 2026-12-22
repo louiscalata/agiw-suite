@@ -65,6 +65,9 @@ test('without a fresh sample the runtime steps are unknown, not failed', () => {
   for (const id of ['lmstudio', 'activity', 'model']) assert.equal(s[id].status, 'UNKNOWN', id);
   const none = setupSteps({ snapshot: null, fresh: false, components: null, jev: null });
   assert.deepEqual(none.map(step => [step.id, step.status]), [['monitor', 'UNKNOWN']], 'with no snapshot the edition is not known, so only the monitor is listed');
+  assert.match(none[0].next, /Start the monitor app/);
+  assert.doesNotMatch(source, /Open the Inference Monitor app\./);
+  assert.doesNotMatch(source, /No snapshot could be read\.'\)/);
   assert.deepEqual(setupProgress(none), { done: 0, total: 1 });
 });
 

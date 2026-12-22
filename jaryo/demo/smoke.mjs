@@ -311,9 +311,11 @@ async function main() {
 
     await prepare(cdp, 1280, 800, 'dark', 'reduce');
     await openPage(cdp, `${report.url}?theme=dark`);
-    await waitFor(cdp, `document.querySelector('.jk-belt')`);
-    const motion = await cdp.evaluate(`getComputedStyle(document.querySelector('.jk-belt')).animationName`);
-    if (motion !== 'none') fail('reduced motion', motion);
+    await waitFor(cdp, `document.querySelector('.jk-shell .jk-main')`);
+    // An earlier smooth rule loses to the reduce block's scroll-behavior on shell descendants.
+    await cdp.evaluate(`document.head.insertAdjacentHTML('afterbegin', '<style>.jk-shell *{scroll-behavior:smooth}</style>')`);
+    const motion = await cdp.evaluate(`getComputedStyle(document.querySelector('.jk-shell .jk-main')).scrollBehavior`);
+    if (motion !== 'auto') fail('reduced motion', motion);
     else pass('reduced motion', motion);
     await cdp.evaluate(`document.querySelector('[data-gl-state="answering"]').click()`);
     await waitFor(cdp, `document.querySelector('[data-gl-frame][data-state="answering"]')`);

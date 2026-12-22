@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import sys
 import tarfile
 from pathlib import Path
@@ -34,21 +35,39 @@ FORBIDDEN = (
 )
 
 
-def names_of(archive: Path) -> set[str]:
+def relative_member(name: str) -> str | None:
+    """A safe relative path, or None when the name is absolute or contains '.' or '..'."""
+    if not name or name.startswith(("/", "\\")) or (len(name) >= 2 and name[1] == ":"):
+        return None
+    parts = []
+    for part in name.split("/"):
+        if part == "":
+            continue
+        if part in {".", ".."}:
+            return None
+        parts.append(part)
+    return "/".join(parts) if parts else None
+
+
+def names_of(archive: Path) -> tuple[set[str], list[str]]:
     raw = archive.read_bytes()
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
         found = set()
+        unsafe = []
         for member in tar.getmembers():
-            name = member.name.lstrip("./")
-            if name:
-                found.add(name)
-        return found
+            relative = relative_member(member.name)
+            if relative is None:
+                if member.name:
+                    unsafe.append(member.name)
+                continue
+            found.add(relative)
+        return found, unsafe
 
 
 def text_of(archive: Path, suffix: str) -> str:
     with tarfile.open(archive, mode="r:*") as tar:
         for member in tar.getmembers():
-            if member.name.lstrip("./") == suffix:
+            if relative_member(member.name) == suffix:
                 handle = tar.extractfile(member)
                 if handle is None:
                     raise SystemExit(f"missing text {suffix}")
@@ -60,18 +79,21 @@ def check(archive: Path) -> list[str]:
     if not archive.is_file():
         return [f"missing archive {archive}"]
     problems = []
-    found = names_of(archive)
+    found, unsafe = names_of(archive)
     for path in REQUIRED:
         if path not in found:
             problems.append(f"missing {path}")
     for path in FORBIDDEN:
         if path in found:
             problems.append(f"forbidden binary {path}")
+    for name in unsafe:
+        problems.append(f"unsafe member name {name}")
     if not problems:
         script = text_of(archive, "scripts/appstore-distribution.sh")
         if "RELEASE_XCODE_BUILD=27A266a" not in script:
             problems.append("distribution pin 27A266a is absent")
-        if "skip" in script.lower() and "27A266a" in script and "SKIP" in script:
+        # Same line, either order. A skip somewhere else in the file is not a pin skip.
+        if re.search(r"skip.*27A266a|27A266a.*skip", script, re.IGNORECASE):
             problems.append("distribution script names a skip for the pin")
     return problems
 
