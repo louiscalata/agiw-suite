@@ -48,6 +48,14 @@ fn checkout(root: &Path, mode: &str, seed: u64) {
         let glyphs = format!(
             r#"{{"AG":{{"width":{width},"height":{height}.25,"d":"M{seed} 2Z"}},"AGIW":{{"width":103.5,"height":40,"d":"M0 1L3 4Z"}}}}"#
         );
+        let glyphs = match mode {
+            "null-path" => r#"{"AG":{"width":10,"height":5,"d":null},"AGIW":{}}"#,
+            "list-path" => r#"{"AG":{"width":10,"height":5,"d":[false,2,"x"]},"AGIW":{}}"#,
+            "list-glyphs" => "[]",
+            "string-glyphs" => r#""invalid""#,
+            "null-ag" => r#"{"AG":null,"AGIW":{}}"#,
+            _ => &glyphs,
+        };
         fs::write(root.join("brand/glyphs.json"), glyphs).unwrap();
     }
     let block = if mode == "no-markers" {
@@ -285,4 +293,20 @@ fn rejects_extra_inflated_byte() {
     assert!(!actual
         .tree
         .contains_key(Path::new("brand/windows/tray-ok.ico")));
+}
+
+#[test]
+// brand/build-icons.py: def letters(glyph, cx, cy, width, fill)
+fn path_format_before_wordmark_failure() {
+    for mode in ["null-path", "list-path"] {
+        compare(mode, &[], 0, 1);
+    }
+}
+
+#[test]
+// brand/build-icons.py: def main()
+fn glyph_subscript_errors() {
+    for mode in ["list-glyphs", "string-glyphs", "null-ag"] {
+        compare(mode, &[], 0, 1);
+    }
 }
