@@ -106,18 +106,62 @@ pub fn load_token(path: &str) -> Result<Vec<u8>, FleetError> {
             message: "KEYCHAIN_UNAVAILABLE".into(),
         });
     }
-    let raw = fleet::find_generic_password(service, crate::process::run_inherited_bytes).map_err(
-        |code| FleetError {
-            code,
-            message: match code {
+    keychain_token(service, crate::process::run_inherited_bytes_with_error)
+}
+
+// windows_worker.py: def find_generic_password(service)
+fn keychain_token(
+    service: &str,
+    mut run: impl FnMut(
+        &[std::ffi::OsString],
+        Duration,
+        &mut Option<io::Error>,
+    ) -> crate::process::Output<Vec<u8>>,
+) -> Result<Vec<u8>, FleetError> {
+    let mut spawn_error = None;
+    let raw = fleet::find_generic_password(service, |args, timeout| {
+        run(args, timeout, &mut spawn_error)
+    })
+    .map_err(|code| FleetError {
+        code,
+        message: if let Some(error) = spawn_error {
+            crate::mem_guard_common::io_error_parts(&error, Some(Path::new("/usr/bin/security"))).1
+        } else {
+            match code {
                 fleet::REFUSED => "KEYCHAIN_SERVICE_INVALID",
                 "TIMEOUTEXPIRED" => "security timed out after 15 seconds",
                 _ => "security find-generic-password failed",
             }
-            .into(),
+            .into()
         },
-    )?;
+    })?;
     worker::load_token_bytes(true, None, &raw).map(Vec::from)
+}
+
+#[test]
+// windows_worker.py: def load_token(path)
+fn keychain_start_error() {
+    use crate::fleet_repo_patch_live::suite_oracle::Oracle;
+    let mut oracle = Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
+    let file = oracle.home.join("helper");
+    std::fs::write(&file, b"").unwrap();
+    for (errno, path) in [(13, file), (2, oracle.home.join("missing"))] {
+        let failure = keychain_token("demo", |args, timeout, error| {
+            assert_eq!(args[0], "/usr/bin/security");
+            crate::process::run_inherited_bytes_with_error(&[&path], timeout, error)
+        })
+        .unwrap_err();
+        assert_eq!(
+            Value::Array(vec![
+                Value::string(failure.code),
+                Value::string(failure.message)
+            ]),
+            oracle.ask(&Value::object(vec![(
+                "errno",
+                Value::integer(errno.into())
+            )]))
+        );
+    }
 }
 
 impl From<FleetError> for JobFailure {

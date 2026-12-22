@@ -30,6 +30,16 @@ def cli(argv):
 
 # agiw/fleet_router_client.py: def load_workers(path)
 def compare(case):
+    if "errno" in case:
+        import os
+        from unittest.mock import patch
+        number = case["errno"]
+        error = OSError(number, os.strerror(number), "/usr/bin/security")
+        with patch.object(router.worker_module, "find_generic_password", side_effect=error):
+            try:
+                router.worker_module.load_token("keychain:demo")
+            except OSError as exc:
+                return [type(exc).__name__.upper(), str(exc)]
     if "lookup" in case:
         import subprocess
         from unittest.mock import patch

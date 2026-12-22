@@ -74,7 +74,7 @@ pub fn run(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), decode)
+    capture(cmd, timeout, false, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -85,19 +85,33 @@ pub fn run_os(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), decode)
+    capture(cmd, timeout, false, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
 pub fn run_inherited_bytes(argv: &[impl AsRef<OsStr>], timeout: Duration) -> Output<Vec<u8>> {
+    run_inherited_bytes_with_error(argv, timeout, &mut None)
+}
+
+// CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
+pub(crate) fn run_inherited_bytes_with_error(
+    argv: &[impl AsRef<OsStr>],
+    timeout: Duration,
+    spawn_error: &mut Option<std::io::Error>,
+) -> Output<Vec<u8>> {
     let Some((program, args)) = argv.split_first() else {
         return Output::NotStarted(ErrorKind::InvalidInput);
     };
     let mut command = Command::new(program);
     command.args(args);
-    capture(command, timeout, false, None::<&[(&str, &str)]>, |bytes| {
-        Some(bytes.to_vec())
-    })
+    capture(
+        command,
+        timeout,
+        false,
+        None::<&[(&str, &str)]>,
+        spawn_error,
+        |bytes| Some(bytes.to_vec()),
+    )
 }
 
 // agiw/fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
@@ -109,7 +123,7 @@ pub fn run_surrogateescape(
 ) -> SurrogateOutcome {
     let mut cmd = command_os(argv, cwd, env);
     cmd.stdin(Stdio::null());
-    capture(cmd, timeout, false, Some(env), |bytes| {
+    capture(cmd, timeout, false, Some(env), &mut None, |bytes| {
         Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines())
     })
 }
@@ -141,7 +155,7 @@ pub fn run_interruptible(
     if let Some(pairs) = env {
         command.env_clear().envs(pairs.iter().copied());
     }
-    capture(command, timeout, true, env, decode)
+    capture(command, timeout, true, env, &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
@@ -179,6 +193,7 @@ fn capture<T: Default, E: AsRef<OsStr>>(
     timeout: Duration,
     interruptible: bool,
     env: Option<&[(E, E)]>,
+    spawn_error: &mut Option<std::io::Error>,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
     let Some(deadline) = Instant::now().checked_add(timeout) else {
@@ -192,7 +207,11 @@ fn capture<T: Default, E: AsRef<OsStr>>(
     };
     let mut guard = match child {
         Ok(child) => ChildGuard(child),
-        Err(error) => return Output::NotStarted(error.kind()),
+        Err(error) => {
+            let kind = error.kind();
+            *spawn_error = Some(error);
+            return Output::NotStarted(kind);
+        }
     };
     let child = &mut guard.0;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {

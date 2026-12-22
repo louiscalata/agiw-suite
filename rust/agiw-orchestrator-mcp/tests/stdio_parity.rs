@@ -395,6 +395,41 @@ fn unwritable_tmpdir_stdio_status_then_ping() {
     assert!(replies[1][0].contains(r#""isError":false"#));
 }
 
+// agiw/orchestrator_mcp.py: def plan(self, arguments)
+fn compare_prompt_failure(request: &str) {
+    let input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":{"request":"REQUEST","project":"nisi"}}}
+"#.replace("REQUEST", request);
+    let [python, rust] = [python_server(), rust_server()].map(|mut server| {
+        let root = FixtureDir::new("agiw-prompt-");
+        std::fs::create_dir_all(root.0.join("receipts/orchestrator-lane.jsonl")).unwrap();
+        let script = root.0.join("stub.py");
+        std::fs::write(&script, "raise SystemExit(1)").unwrap();
+        server.arg("--free-pool-call").arg(script);
+        let reply = run(server, &root.0, &input);
+        let prompts: Vec<_> = std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("prompt.txt"))
+            .filter(|path| path.is_file())
+            .map(|path| std::fs::read(path).unwrap())
+            .collect();
+        (reply, prompts)
+    });
+    assert_eq!(python.1.len(), 1);
+    assert_eq!(rust, python);
+}
+
+#[test]
+// agiw/orchestrator_mcp.py: def plan(self, arguments)
+fn prompt_after_receipt_failure() {
+    compare_prompt_failure("test");
+}
+
+#[test]
+// agiw/free_pool_lane.py: def _write_prompt(workdir, text)
+fn prompt_after_encoding_failure() {
+    compare_prompt_failure(r"test\ud800");
+}
+
 #[test]
 // agiw/orchestrator_mcp.py: def plan(self, arguments)
 fn rust_plan_and_status_match_python_with_fake_free_pool() {
