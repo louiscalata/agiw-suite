@@ -261,7 +261,7 @@ impl Dataset<'_> {
 
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
 fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) -> Result<()> {
-    comparability(row, hint)?;
+    let component_class = comparability(row, hint)?;
     let protocol = eci_protocol(row)?;
     let key = match get(row, "run_id") {
         v if !v.truthy() => {
@@ -309,6 +309,13 @@ fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) 
     let name = string(&name);
     if at(target, "components").contains_key(name) {
         return Err(Error::validation("duplicate extra score benchmark"));
+    }
+    if component_class != s("unclassified") {
+        let existing = comparability(target, hint)?;
+        if existing != s("unclassified") && existing != component_class {
+            return Err(Error::validation("extra-score comparability conflict"));
+        }
+        target.set("comparability_class", component_class);
     }
     if at(target, "components").truthy() {
         let Value::Object(fields) = target else {
