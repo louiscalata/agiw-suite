@@ -33,6 +33,16 @@ for (const width of [260, 700, 701, 1199, 1200]) {
   });
 }
 
+test('the recorded desktop minimum is the first width that is not a modal sheet', () => {
+  const interactions = readFileSync(new URL('./jaryo/interactions.mjs', import.meta.url), 'utf8');
+  const sheet = Number(/matchMedia\('\(max-width: (\d+)px\)'\)/.exec(interactions)[1]);
+  const tokens = JSON.parse(readFileSync(new URL('./jaryo/tokens.json', import.meta.url), 'utf8'));
+  const decision = readFileSync(new URL('./jaryo/decision.mjs', import.meta.url), 'utf8');
+  const desktopMin = `${sheet + 1}px`;
+  assert.equal(tokens.interaction.desktopMin, desktopMin);
+  assert.match(decision, new RegExp(`"desktopMin": "${desktopMin}"`));
+});
+
 test('sheet and phone thumb bar have separate presentation breakpoints', () => {
   assert.match(patterns, /@media \(max-width: 1199px\)\s*\{\s*\.jp-workbench\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\)/);
   assert.match(patterns, /@media \(max-width: 1199px\)[\s\S]*?\.jp-inspector\[open\]\s*\{[^}]*position:\s*fixed/);

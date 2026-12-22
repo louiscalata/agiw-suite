@@ -28,20 +28,30 @@ export function reduceGpuLinkState(state, action) {
 }
 
 export function createGpuLinkState(status = 'idle') {
-  const initial = Object.freeze({ status: 'idle', transport: 'connected', layout: 'mixed', fixture: GPU_LINK_FIXTURE });
+  const initial = Object.freeze({ status: 'idle', transport: 'connected', layout: 'mixed', fixture: GPU_LINK_FIXTURE, answer: null });
   return reduceGpuLinkState(initial, { type: status });
 }
 
 export function deriveGpuLinkView(state) {
   const transport = state.status === 'paused' ? 'paused' : state.transport;
+  const frameLabel = state.status === 'answering' ? 'A · breathing' : state.status[0].toUpperCase() + state.status.slice(1);
+  const fixtureAnswer = state.fixture.ledger.find(({ label }) => label === 'Answer')?.value ?? '';
+  const replaced = typeof state.answer === 'string';
+  const answer = replaced ? state.answer : fixtureAnswer;
+  const ledger = replaced
+    ? Object.freeze(state.fixture.ledger.map((row) => (row.label === 'Answer' ? Object.freeze({ ...row, value: answer }) : row)))
+    : state.fixture.ledger;
   return Object.freeze({
     status: state.status,
-    frameLabel: state.status === 'answering' ? 'A · breathing' : state.status[0].toUpperCase() + state.status.slice(1),
+    frameLabel,
+    markLabel: replaced ? `${frameLabel} · Rewritten sample` : frameLabel,
     frameState: state.status === 'idle' ? 'queued' : state.status,
     transport,
     bandLabel: transport === 'paused' ? 'Paused' : 'Connected',
-    ledger: state.fixture.ledger,
-    coverLedger: Object.freeze(state.fixture.ledger.filter(({ label }) => ['Model', 'Answer', 'Time', 'Rate'].includes(label))),
+    answer,
+    rewriteUndo: replaced,
+    ledger,
+    coverLedger: Object.freeze(ledger.filter(({ label }) => ['Model', 'Answer', 'Time', 'Rate'].includes(label))),
   });
 }
 
@@ -55,7 +65,6 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
   let pendingNote = null;
   let noteTimer = null;
   let returnFocus = null;
-  let priorAnswer = null;
 
   function openSheet(name, opener) {
     const dialog = root.querySelector(`[data-gl-sheet="${name}"]`);
@@ -88,7 +97,13 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
       return;
     }
     if (event.target.closest('[data-gl-cable-pull]')) {
-      state = Object.freeze({ ...state, status: state.status === 'paused' ? 'idle' : 'paused', transport: state.status === 'paused' ? 'connected' : 'paused' });
+      // The cable follows transport. A later model state stays put when the cable is plugged back in.
+      const pulled = state.transport === 'paused';
+      state = Object.freeze({
+        ...state,
+        transport: pulled ? 'connected' : 'paused',
+        status: pulled ? (state.status === 'paused' ? 'idle' : state.status) : 'paused',
+      });
       render();
       return;
     }
@@ -143,28 +158,14 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
       return;
     }
     if (event.target.closest('[data-gl-replace]')) {
-      priorAnswer = root.querySelector('[data-gl-answer]')?.textContent || 'A compact answer appears here.';
-      const answer = root.querySelector('[data-gl-answer]');
       const proposedText = root.querySelector('[data-gl-proposed]')?.textContent || 'A concise sample answer, ready to keep.';
-      if (answer) answer.textContent = proposedText;
-      for (const ledger of root.querySelectorAll('[data-gl-ledger]')) {
-        const answerRow = [...ledger.children].find((row) => row.querySelector('dt')?.textContent === 'Answer');
-        if (answerRow?.querySelector('dd')) answerRow.querySelector('dd').textContent = proposedText;
-      }
-      root.querySelectorAll('[data-gl-label]').forEach((label) => { label.textContent = 'Rewritten sample'; });
-      root.querySelector('[data-gl-rewrite-undo]').hidden = false;
+      state = Object.freeze({ ...state, answer: proposedText });
+      render();
       return;
     }
     if (event.target.closest('[data-gl-undo-rewrite]')) {
-      const answer = root.querySelector('[data-gl-answer]');
-      if (answer && priorAnswer !== null) answer.textContent = priorAnswer;
-      for (const ledger of root.querySelectorAll('[data-gl-ledger]')) {
-        const answerRow = [...ledger.children].find((row) => row.querySelector('dt')?.textContent === 'Answer');
-        if (answerRow?.querySelector('dd')) answerRow.querySelector('dd').textContent = priorAnswer;
-      }
-      priorAnswer = null;
-      root.querySelectorAll('[data-gl-label]').forEach((label) => { label.textContent = state.status[0].toUpperCase() + state.status.slice(1); });
-      root.querySelector('[data-gl-rewrite-undo]').hidden = true;
+      state = Object.freeze({ ...state, answer: null });
+      render();
       return;
     }
     const button = event.target.closest('[data-gl-state]');

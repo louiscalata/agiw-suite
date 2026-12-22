@@ -652,6 +652,28 @@ class MonitorServer(ThreadingHTTPServer):
         if timer is not None:
             timer.cancel()
 
+    def extend_deadline(self, request, seconds):
+        """Replace this request's connection timer with one measured from now."""
+
+        def expire():
+            try:
+                request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                request.close()
+            except OSError:
+                pass
+
+        deadline = threading.Timer(seconds, expire)
+        deadline.daemon = True
+        with self._active_lock:
+            previous = self._deadlines.get(id(request))
+            self._deadlines[id(request)] = deadline
+        if previous is not None:
+            previous.cancel()
+        deadline.start()
+
     def claim_stream(self):
         return self._streams.acquire(blocking=False)
 
@@ -696,10 +718,14 @@ class MonitorServer(ThreadingHTTPServer):
             deadline.start()
             super().process_request_thread(request, client_address)
         finally:
-            deadline.cancel()
             with self._active_lock:
-                self._deadlines.pop(id(request), None)
+                current = self._deadlines.pop(id(request), None)
                 self._active_connections -= 1
+            # extend_deadline replaces this timer. Cancel the armed one too,
+            # or a finished /api/suite request leaves the longer timer running.
+            deadline.cancel()
+            if current is not None and current is not deadline:
+                current.cancel()
             self._slots.release()
 
     def handle_error(self, *_):
@@ -752,6 +778,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/suite':
             try:
                 import suite_monitor
+                # The ordinary 2s cap closes the socket before a full collect can answer.
+                self.server.extend_deadline(self.request, suite_monitor.suite_request_deadline_seconds())
                 data = suite_monitor.cached_suite()
                 return self.reply(200, json.dumps(data, allow_nan=False).encode(), 'application/json')
             except (OSError, ValueError, TypeError):

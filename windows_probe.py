@@ -55,15 +55,15 @@ def _emit(value: dict) -> int:
 def probe_answered(output: object) -> bool:
     """True when the model produced the word READY.
 
-    The probe asks for that word. ``"READY" in text`` also matches ``NOT READY``,
-    which is a refusal and must not count as verification.
+    The probe asks for that word. ``NOT READY`` is a refusal, and a READY
+    inside another word (``ALREADY``, ``READYMADE``) is not an answer.
     """
     if not isinstance(output, str):
         return False
     text = output.upper()
     if re.search(r"\bNOT\s+READY\b", text):
         return False
-    return "READY" in text
+    return re.search(r"\bREADY\b", text) is not None
 
 
 def main(argv: list[str]) -> int:

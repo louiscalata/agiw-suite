@@ -97,7 +97,7 @@ export const IMPLEMENTATION = {
   },
   "interaction": {
     "phoneMax": "700px",
-    "desktopMin": "1100px",
+    "desktopMin": "1200px",
     "inspectorMin": "340px",
     "inspectorMax": "420px",
     "thumbBar": "56px",

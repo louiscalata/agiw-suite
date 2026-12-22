@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -449,6 +450,54 @@ class NisiV02ProjectionTests(unittest.TestCase):
                 nisi_v02._bounded_process([sys.executable, "-c", "import time; time.sleep(2)"], home, 0.1, 1024)
             with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "PROBE_OUTPUT_LIMIT"):
                 nisi_v02._bounded_process([sys.executable, "-c", "print('x'*4096)"], home, 1, 128)
+
+    def test_finished_nonzero_status_is_not_signaled(self):
+        signaled = []
+
+        def spy(pid, _sig):
+            signaled.append(pid)  # never sent: the pid may already belong to another process
+
+        with tempfile.TemporaryDirectory() as temp:
+            with mock.patch.object(os, "killpg", spy):
+                code, _output = nisi_v02._bounded_process(
+                    [sys.executable, "-c", "import sys; sys.exit(1)"], Path(temp), 2, 1024
+                )
+        self.assertEqual(code, 1)
+        self.assertEqual(signaled, [])
+
+    def test_symlink_node_in_a_bin_directory_resolves_to_its_regular_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "lib" / "node"
+            private_mkdir(real.parent)
+            real.write_bytes(b"node")
+            real.chmod(0o755)
+            link = root / "bin" / "node"
+            private_mkdir(link.parent)
+            link.symlink_to(real)
+            with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
+                nisi_v02._node_binary(link)
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True):
+                found = nisi_v02._node_binary(None)
+            self.assertEqual(found, Path(os.path.realpath(link)))
+            self.assertTrue(stat.S_ISREG(found.lstat().st_mode))
+            # A file this user may not run is passed over for the next candidate.
+            next_node = root / "next-node"
+            next_node.write_bytes(b"node")
+            next_node.chmod(0o755)
+            with (
+                mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link, next_node), create=True),
+                mock.patch.object(nisi_v02.os, "access", return_value=False),
+            ):
+                self.assertEqual(nisi_v02._node_binary(None), next_node)
+            broken = root / "bin" / "broken-node"
+            broken.symlink_to("../lib/missing/../node")
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (broken, next_node), create=True):
+                self.assertEqual(nisi_v02._node_binary(None), next_node)
+            real.chmod(0o777)
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True):
+                with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
+                    nisi_v02._node_binary(None)
 
     def test_status_timeout_kills_descendant_after_leader_exits(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -16,6 +16,7 @@ from pathlib import Path
 import suite_lanes_local
 
 try:
+    from suite_lanes_frontier import _lane as _frontier_lane
     from suite_lanes_frontier import collect_frontier_lanes, collect_tool_lanes
 except ImportError:
 
@@ -38,6 +39,21 @@ DEFAULT_TIERS = [
 ]
 LANE_TIERS = {lane: tier for tier, group in enumerate(DEFAULT_ORDER) for lane in group}
 LANE_TIERS.update({"claude-code": 2, "gemini-neon": 2})
+# A timed-out collector drops its whole group. These are the lanes that group
+# would have returned, so each one stays on the board.
+_TOOL_TIMEOUT_LANES = (
+    ("nisi", "tool", 0, "Nisi"),
+    ("jev", "tool", 0, "Jev"),
+    ("claude-code", "agent", 2, "Claude Code"),
+    ("agiw-suite", "tool", 0, "AGIW Suite"),
+)
+_FRONTIER_TIMEOUT_LANES = (
+    ("codex-cli", "frontier", 2, "Codex CLI"),
+    ("codex-free-pool", "frontier", 2, "Codex Free Pool"),
+    ("gemini-neon", "frontier", 2, "Gemini Neon"),
+    ("mythos", "frontier", 3, "Mythos"),
+    ("astra", "frontier", 3, "Astra"),
+)
 _CACHE = {"at": 0.0, "value": None}
 _LOCK = threading.Lock()
 _COLLECT_TIMEOUT_SECONDS = 2.5
@@ -112,6 +128,9 @@ def collect_suite(now=None, config=None):
         lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
         if not done[index].is_set():
             errors.append({"lane": lane_id, "error": "collector timed out"})
+            group = _TOOL_TIMEOUT_LANES if collector is collect_tool_lanes else _FRONTIER_TIMEOUT_LANES
+            for spec in group:
+                lanes.append(_frontier_lane(*spec, reason="collector timed out"))
             continue
         if failures[index] is not None:
             errors.append(_collector_errors(lane_id, failures[index]))
@@ -199,14 +218,27 @@ def collect_suite(now=None, config=None):
     )
 
 
+def suite_request_deadline_seconds():
+    """How long /api/suite may run before the connection cap closes the socket.
+
+    collect_suite waits out the inline router probe, the other local probes, and
+    both remote collectors. The ordinary 2s cap is shorter than that, so a slow
+    tree disconnects before the body is written.
+    """
+    return suite_lanes_local.TIMEOUT + suite_lanes_local.PROBE_WAIT_SECONDS + _COLLECT_TIMEOUT_SECONDS + 1.0
+
+
 def cached_suite():
     with _LOCK:
         now = time.monotonic()
         if _CACHE["value"] is None or now - _CACHE["at"] >= 2:
             # Keep each lane collector bounded independently: a stuck probe must not
             # hold the HTTP request open, and the two remote collectors run together.
-            _CACHE["value"] = collect_suite()
-            _CACHE["at"] = now
+            value = collect_suite()
+            # Stamp when collection finishes. A collect longer than the TTL would
+            # otherwise be stale as soon as it is stored, and the next poll collects again.
+            _CACHE["value"] = value
+            _CACHE["at"] = time.monotonic()
         return copy.deepcopy(_CACHE["value"])
 
 

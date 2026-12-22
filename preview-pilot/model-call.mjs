@@ -21,8 +21,8 @@ export function reasoningFields(cfg) {
   return {chat_template_kwargs: {enable_thinking: false}, reasoning_format: 'none', reasoning_effort: 'none'};
 }
 
-// Error name/code only (our own UPPER_CASE codes, Node error codes, AbortError/TimeoutError).
-// Never messages from servers, payloads, paths or headers.
+// Error name and code (our own UPPER_CASE codes, Node error codes, AbortError/TimeoutError),
+// plus sanitized message text. Raw payloads, headers, and unsanitized paths are not kept.
 const REDACTIONS = [
   [/(bearer|token|api[_-]?key|authorization|password|secret)\s*[:=]?\s*\S+/gi, '$1 [redacted]'],
   [/[A-Za-z]:\\[^\s'"]+/g, '[path]'],
@@ -113,27 +113,70 @@ export function responseFormatFor(mode, {name, schema, fallback}) {
 export const SCHEMA_REJECT_STATUSES = new Set([400, 422, 500, 501]);
 
 // One loopback POST. Errors carry httpStatus and the server's own error text (sanitized later).
+// A chunk boundary can split one UTF-8 character, so the bytes are decoded once.
 export function postJSON({port, path, body, timeoutMs, maxBytes = 16384, request}) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      settle(value);
+    };
+    const bytes = (chunk) => Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const decode = (chunks) => {
+      try {
+        return new TextDecoder('utf-8', {fatal: true}).decode(Buffer.concat(chunks));
+      } catch {
+        finish(reject, Error('UTF8_REFUSED'));
+        return null;
+      }
+    };
     const req = request({hostname: '127.0.0.1', port, path, method: 'POST', headers: {'Content-Type': 'application/json'},
       signal: AbortSignal.timeout(timeoutMs)}, res => {
+      const chunks = [];
+      let size = 0;
       if (res.statusCode !== 200) {
-        let b = '';
-        res.on('data', c => { if (b.length < 2048) b += c; });
-        res.on('end', () => {
-          const e = Object.assign(Error('HTTP_REFUSED'), {httpStatus: res.statusCode});
-          try { const j = JSON.parse(b); e.serverMessage = typeof j?.error?.message === 'string' ? j.error.message : (typeof j?.error === 'string' ? j.error : null); } catch { e.serverMessage = b.slice(0, 200); }
-          reject(e);
+        res.on('data', chunk => {
+          const buf = bytes(chunk);
+          size += buf.length;
+          if (size <= maxBytes) chunks.push(buf);
         });
-        res.on('error', reject);
+        res.on('end', () => {
+          const error = Object.assign(Error('HTTP_REFUSED'), {httpStatus: res.statusCode, serverMessage: null});
+          // A cut body can end inside an echoed prompt, so an error body over the limit is not quoted.
+          if (size <= maxBytes) {
+            let text = '';
+            try { text = new TextDecoder('utf-8', {fatal: true}).decode(Buffer.concat(chunks)); } catch { /* not text, so not quoted */ }
+            try {
+              const parsed = JSON.parse(text);
+              if (typeof parsed?.error?.message === 'string') error.serverMessage = parsed.error.message;
+              else if (typeof parsed?.error === 'string') error.serverMessage = parsed.error;
+            } catch { error.serverMessage = text.slice(0, 200) || null; }
+          }
+          finish(reject, error);
+        });
+        res.on('error', error => finish(reject, error));
         return;
       }
-      let s = '';
-      res.on('data', c => { s += c; if (Buffer.byteLength(s) > maxBytes) { res.destroy(); reject(Error('RESPONSE_CAP')); } });
-      res.on('end', () => resolve(s));
-      res.on('error', reject);
+      res.on('data', chunk => {
+        if (settled) return;
+        const buf = bytes(chunk);
+        chunks.push(buf);
+        size += buf.length;
+        if (size > maxBytes) {
+          res.destroy();
+          finish(reject, Error('RESPONSE_CAP'));
+        }
+      });
+      res.on('end', () => {
+        if (settled) return;
+        const text = decode(chunks);
+        if (text === null) return;
+        finish(resolve, text);
+      });
+      res.on('error', error => finish(reject, error));
     });
-    req.on('error', reject);
+    req.on('error', error => finish(reject, error));
     req.end(JSON.stringify(body));
   });
 }

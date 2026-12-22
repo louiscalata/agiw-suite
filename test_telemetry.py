@@ -3174,6 +3174,56 @@ class LiveRouteTests(unittest.TestCase):
             {"id": "pipeline-router", "state": "live", "detail": "x"},
         )
 
+    def test_only_an_exact_anonymous_marker_is_the_legacy_routes_call(self):
+        now = time.time()
+        base = {
+            "kind": "codemode.nisi.pending.v1",
+            "started_unix": now - 5,
+            "input_sha256": "f" * 64,
+        }
+        legacy = {"layout": "legacy", "runId": "legacy-live"}
+        per_run = {"layout": "per-run", "runId": "run-x"}
+
+        def project(marker, primary):
+            pipeline, source = telemetry._pipeline_initial()
+            pipeline.update(runId=primary["runId"], status="unresolved")
+            telemetry._pipeline_marker(pipeline, source, primary, marker, {primary["runId"]}, now)
+            telemetry._mark_live_route(pipeline, source, {"state": "processing", "routeId": primary["runId"]})
+            return pipeline
+
+        own = project(dict(base), legacy)
+        self.assertEqual(
+            (own["status"], own["recoveryRequired"], own["pendingMarkerForeign"], own["pendingMarkerOwner"]),
+            ("running", False, False, "anonymous (legacy)"),
+        )
+        foreign_markers = (
+            dict(base, note="kept"),
+            dict(base, runId="legacy-live.draft", operation="draft", note="kept"),
+            {},
+            dict(base, kind="other"),
+            dict(base, started_unix=now + 3600),
+            dict(base, input_sha256=None),
+            dict(base, input_sha256="F" * 64),
+        )
+        for marker in foreign_markers:
+            with self.subTest(keys=sorted(marker)):
+                pipeline = project(marker, legacy)
+                self.assertEqual(
+                    (pipeline["status"], pipeline["recoveryRequired"], pipeline["pendingMarkerForeign"]),
+                    ("running", True, True),
+                )
+        beside = project(dict(base), per_run)
+        self.assertEqual((beside["recoveryRequired"], beside["pendingMarkerForeign"]), (True, True))
+        unattributed = project(dict(base, runId="other.draft", operation="draft"), legacy)
+        self.assertEqual(
+            (
+                unattributed["recoveryRequired"],
+                unattributed["pendingMarkerForeign"],
+                unattributed["pendingMarkerAttributedTo"],
+            ),
+            (True, True, None),
+        )
+
     def test_verified_live_owner_turns_the_record_into_a_running_route(self):
         pipeline, source = self.pipeline()
         telemetry._mark_live_route(pipeline, source, {"state": "processing", "routeId": "run-1"})
@@ -5087,6 +5137,7 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         calls = []
 
         class Lingering:
+            pid = 424242
             stdout = os.fdopen(read_end, "rb")
             returncode = None
 
@@ -5106,12 +5157,48 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         with (
             mock.patch.object(telemetry, "_find_lms", return_value="/nonexistent/lms"),
             mock.patch.object(telemetry.subprocess, "Popen", return_value=Lingering()),
+            mock.patch.object(telemetry.os, "killpg") as killpg,
             self.assertRaises(TimeoutError) as raised,
         ):
             telemetry._bounded_lms_json(["server", "status", "--json"], 4096, timeout=60.0)
         self.assertEqual(str(raised.exception), "lms status timed out")
-        self.assertEqual(calls, [("wait", True), ("kill",), ("wait", False)])
+        self.assertEqual(calls, [("wait", True), ("wait", True)])
+        killpg.assert_called_once_with(Lingering.pid, signal.SIGKILL)
         self.assertTrue(Lingering.stdout.closed)
+
+    def test_bounded_lms_json_returns_when_sigkill_does_not_reap(self):
+        # Uninterruptible sleep ignores SIGKILL, so an unbounded wait never returns.
+        read_end, write_end = os.pipe()
+        os.close(write_end)
+        killed = []
+
+        class Stuck:
+            pid = 424242
+            stdout = os.fdopen(read_end, "rb")
+            returncode = None
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                if timeout is None:
+                    time.sleep(3)
+                    return None
+                raise subprocess.TimeoutExpired("lms", timeout)
+
+            def kill(self):
+                killed.append("kill")
+
+        started = time.monotonic()
+        with (
+            mock.patch.object(telemetry, "_find_lms", return_value="/nonexistent/lms"),
+            mock.patch.object(telemetry.subprocess, "Popen", return_value=Stuck()),
+            mock.patch.object(telemetry.os, "killpg", side_effect=lambda pid, sig: killed.append(("killpg", pid, sig))),
+            self.assertRaisesRegex(TimeoutError, "lms status timed out"),
+        ):
+            telemetry._bounded_lms_json(["server", "status", "--json"], 4096, timeout=0.05)
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertIn(("killpg", Stuck.pid, signal.SIGKILL), killed)
 
     def test_bounded_lms_json_does_not_wait_for_a_descendant_that_keeps_the_pipe_open(self):
         # `lms` can wake a service that inherits its output.  The answer is complete once the

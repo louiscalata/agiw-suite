@@ -79,7 +79,13 @@ export async function run(argv, io = {}) {
         stderr('demo needs --port <0-65535>');
         return 2;
       }
-      const running = await startServer(port, kitRoot());
+      let running;
+      try {
+        running = await startServer(port, kitRoot());
+      } catch (error) {
+        stderr(error.message);
+        return 2;
+      }
       stdout(`Jaryo demo at http://127.0.0.1:${running.port}/`);
       stdout(`Pipeline page http://127.0.0.1:${running.port}/demo/index.html`);
       await new Promise((resolve) => {

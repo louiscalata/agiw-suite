@@ -751,6 +751,12 @@ class WindowsProbeScriptTests(unittest.TestCase):
                 self.assertIs(value["answered"], False)
                 self.assertNotIn(output, json.dumps(value))
 
+    def test_ready_inside_another_word_is_not_a_verification(self):
+        for output in ("ALREADY", "UNREADY", "NOTREADY", "READYMADE", "READINESS", "already"):
+            with self.subTest(output=output):
+                self.assertIs(windows_probe.probe_answered(output), False)
+        self.assertIs(windows_probe.probe_answered("ALREADY\nREADY"), True)
+
     def test_ready_word_still_counts_when_extra_text_is_hidden(self):
         for output in ("READY", "ready", "READY secret"):
             with self.subTest(output=output):
