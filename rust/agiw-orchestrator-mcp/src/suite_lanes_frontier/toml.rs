@@ -35,11 +35,16 @@ struct Parser<'a> {
 
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
 pub(crate) fn project_field(text: &str, field: &str) -> Result<Value, Failure> {
+    project_field_at(text, field, 0)
+}
+
+// suite_lanes_frontier.py: def collect_tool_lanes(now, config)
+pub(super) fn project_field_at(text: &str, field: &str, callers: usize) -> Result<Value, Failure> {
     let mut parser = Parser {
         text,
         rest: text,
         tables: vec![HashMap::new()],
-        frames: COLLECTOR_VALUE_FRAMES,
+        frames: COLLECTOR_VALUE_FRAMES + callers,
     };
     parser.document()?;
     let ty = match parser.tables[0].get("project") {

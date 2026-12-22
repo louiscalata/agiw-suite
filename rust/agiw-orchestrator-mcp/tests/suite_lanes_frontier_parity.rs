@@ -354,7 +354,11 @@ fn project_check() -> impl FnMut(&str) {
         fs::write(oracle.home.join("pyproject.toml"), project).unwrap();
         let tools = collection(lanes::collect_tool_lanes(checkout::root(), NOW, &config));
         let actual = Array(vec![Array(vec![s("ok"), tools]), s(""), s("")]);
-        assert_eq!(actual, oracle.ask(&config), "{project:?}");
+        assert_eq!(
+            actual,
+            oracle.ask(&Value::object(vec![("project_worker", config.clone())])),
+            "{project:?}"
+        );
     }
 }
 
@@ -428,6 +432,13 @@ fn project_toml_document() {
 // suite_lanes_frontier.py: def collect_tool_lanes(now, config)
 fn project_toml_limits() {
     let mut check = project_check();
+    for depth in [495, 496] {
+        check(&format!(
+            "project.version='test'\nother={}0{}",
+            "[".repeat(depth),
+            "]".repeat(depth)
+        ));
+    }
     for (open, value, close, limit) in [
         ("[", "1", "]", 496),
         ("[", "\"\\u00e9\"", "]", 494),

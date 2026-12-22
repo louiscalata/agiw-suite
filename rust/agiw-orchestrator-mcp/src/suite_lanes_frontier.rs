@@ -1176,7 +1176,7 @@ fn suite_version(root: &Path, config: &Value) -> Result<Value, Failure> {
     }
     let bytes = fs::read(&source).map_err(|e| file_error(&source, e))?;
     let text = crate::python_str::utf8_decode(&bytes).map_err(|msg| ("UnicodeDecodeError", msg))?;
-    match project_field(&crate::python_str::universal_newlines(&text), "version")? {
+    match toml::project_field_at(&crate::python_str::universal_newlines(&text), "version", 2)? {
         Null => Ok(s("1.1.0")),
         version => Ok(version),
     }

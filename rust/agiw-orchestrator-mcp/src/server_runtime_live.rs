@@ -96,13 +96,7 @@ impl Readers {
                 })
             }),
             clients: Box::new(|now| {
-                Ok(client_models::collect_clients(
-                    Some(now),
-                    None,
-                    None,
-                    None,
-                    false,
-                ))
+                client_models::collect_clients(Some(now), None, None, None, false)
             }),
             fetch: Box::new(fetch),
             remote: BackgroundProbes::new(remote_machines::PROBE_INTERVAL),

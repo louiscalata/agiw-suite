@@ -89,6 +89,12 @@ def run(kind,a):
         return list(map(str,m._recent_files(root,codex=False,deadline=float("inf"))))
     if kind=="opencode":
         return database(*a)
+    if kind=="source_sql":
+        return database([],[],a[0])
+    if kind=="source_tail":
+        path = fixture(bytes.fromhex(a[0]))
+        m._safe = lambda *a,**kw:True
+        return m._tail_records(path,None)
     if kind=="session_sql":
         try: return database([],[],a[0])
         except TypeError: return {"raised":"TYPEERROR"}
@@ -117,7 +123,7 @@ for line in sys.stdin:
         answer=run(kind,args)
     except KeyError as exc:
         answer={"raised":type(exc).__name__.upper()}
-    except (OverflowError,ValueError,TypeError) as exc:
+    except (OverflowError,ValueError,TypeError,RecursionError) as exc:
         answer={"raised":type(exc).__name__.upper(),"message":str(exc)}
     print(json.dumps(answer,sort_keys=True,separators=(",",":")))
 "#;
@@ -617,9 +623,10 @@ fn observations(items: &[Observation]) -> Value {
 
 // client_models.py: def _tail_records(path: Path, root: Path, limit: int = _MAX_TAIL) -> list[dict[str, Any]]
 fn tail(cases: &mut Cases, raw: &[u8], truncated: bool) {
-    let records = m::parse_tail(raw, truncated);
+    let records = m::parse_tail(raw, truncated).unwrap();
     let codex = m::codex_turn_contexts(&records);
-    let claude = m::session_observations(&records, "claude", || panic!("unexpected deep scan"));
+    let claude =
+        m::session_observations(&records, "claude", || panic!("unexpected deep scan")).unwrap();
     let deep = [
         parse(r#"{"type":"turn_context","timestamp":1700000002,"payload":{"model":"first"}}"#),
         parse(r#"{"type":"turn_context","timestamp":1700000001,"payload":{"model":"last"}}"#),
@@ -628,8 +635,9 @@ fn tail(cases: &mut Cases, raw: &[u8], truncated: bool) {
     let mut scanned = false;
     let session = m::session_observations(&records, "codex", || {
         scanned = true;
-        m::codex_turn_contexts(&deep).pop()
-    });
+        Ok(m::codex_turn_contexts(&deep).pop())
+    })
+    .unwrap();
     cases.add(
         "tail",
         vec![hex(raw), Value::Bool(truncated), Value::Array(deep.into())],
@@ -1111,13 +1119,7 @@ fn isolated_clients_and_paths_match_python() {
         cases.add(
             "clients",
             vec![Value::Float(now), paths(&fixture)],
-            rows(m::collect_clients(
-                Some(now),
-                Some(&fixture),
-                None,
-                None,
-                false,
-            )),
+            rows(m::collect_clients(Some(now), Some(&fixture), None, None, false).unwrap()),
         );
     }
     assert!(m::tail_records(&file, &root, m::MAX_TAIL)
@@ -1251,4 +1253,51 @@ fn safe_hard_link_requires_single_link() {
     fs::remove_file(&first).unwrap();
     fs::remove_file(&second).unwrap();
     fs::remove_dir(&root).unwrap();
+}
+
+// client_models.py: def collect_clients(now=None, **kwargs)
+fn source_error(client: &str, result: std::io::Result<Vec<Observation>>) -> Value {
+    match m::project_source(client, result, 1704067201.0) {
+        Err(e) => Value::object(vec![
+            ("raised", Value::string(e.code)),
+            ("message", Value::String(e.message)),
+        ]),
+        Ok((_, source)) => source,
+    }
+}
+
+#[test]
+// client_models.py: def _opencode_observations(path, deadline)
+fn mixed_session_times_escape_collection() {
+    let mut cases = Cases::default();
+    for times in [
+        "1704067200),(2,NULL,'bad'",
+        "'s'),(2,NULL,1.5",
+        "X'01'),(2,NULL,1",
+    ] {
+        let sql = format!("INSERT INTO session VALUES(1,NULL,{times});");
+        cases.add(
+            "source_sql",
+            vec![Value::string(&sql)],
+            source_error("opencode", query_opencode(&sql)),
+        );
+    }
+    cases.compare();
+}
+
+#[test]
+// client_models.py: def _tail_records(path, root, limit=_MAX_TAIL)
+fn recursive_tail_escapes_collection() {
+    let mut cases = Cases::default();
+    for (open, close) in [("[", "]"), (r#"{"a":"#, "}")] {
+        let line = format!("{}0{}", open.repeat(10001), close.repeat(10001));
+        let result = m::parse_tail(line.as_bytes(), false)
+            .map(|records| m::record_observations(&records, "claude"));
+        cases.add(
+            "source_tail",
+            vec![hex(line.as_bytes())],
+            source_error("claude", result),
+        );
+    }
+    cases.compare();
 }

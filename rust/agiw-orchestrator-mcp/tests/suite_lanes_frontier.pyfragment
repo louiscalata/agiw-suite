@@ -5,6 +5,15 @@ import suite_lanes_frontier as lanes
 
 def run(case):
     now = dt.datetime.fromtimestamp(1735689600, dt.timezone.utc)
+    if isinstance(case, dict) and "project_worker" in case:
+        import threading
+        result = []
+        def worker():
+            result.append(lanes.collect_tool_lanes(now, case["project_worker"]))
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join()
+        return result[0]
     if isinstance(case, dict) and "deep_suite" in case:
         import suite_monitor as suite
         from unittest.mock import patch
