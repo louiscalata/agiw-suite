@@ -508,18 +508,19 @@ fn deep_finished_http_status_and_job() -> std::io::Result<()> {
     let script = format!("{SCRIPT}\n{}", include_str!("eci_jobs/depth.pyfragment"));
     let answers = oracle(&script, &cases);
     on_two_mib_stack(|| {
-        let dir = Temp::new();
-        let live = live_services(&dir.0, &dir.0).unwrap();
-        let config = dir.0.join("config.json");
-        let path = dir.0.join("jobs.jsonl");
-        let root = dir.0.display();
-        fs::write(&config, format!(r#"{{"state_dir":"{root}","dataset_dir":"{root}/dataset","allowed_targets":[],"max_wall_budget_s":"120","default_wall_budget_s":"60","sample_sets":{{"screen":["{root}/sample"]}}}}"#)).unwrap();
         for (case, answer) in cases.iter().zip(&answers) {
             let [raw, id, direct, threaded] = array(answer) else {
                 unreachable!()
             };
-            fs::write(&path, text(raw)).unwrap();
             for (worker, expected) in [(false, direct), (true, threaded)] {
+                // A child forked by another test can hold the previous host's engine.lock until exec.
+                let dir = Temp::new();
+                let live = live_services(&dir.0, &dir.0).unwrap();
+                let config = dir.0.join("config.json");
+                let path = dir.0.join("jobs.jsonl");
+                let root = dir.0.display();
+                fs::write(&config, format!(r#"{{"state_dir":"{root}","dataset_dir":"{root}/dataset","allowed_targets":[],"max_wall_budget_s":"120","default_wall_budget_s":"60","sample_sets":{{"screen":["{root}/sample"]}}}}"#)).unwrap();
+                fs::write(&path, text(raw)).unwrap();
                 let host = if worker {
                     live.open_monitor_host(&config)
                 } else {
