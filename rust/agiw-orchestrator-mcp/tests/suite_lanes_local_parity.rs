@@ -120,6 +120,33 @@ fn slot_division() {
 
 #[test]
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
+fn suite_response_limits() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let url = "http://127.0.0.1:0/stats";
+    for (interim, headers) in [(99, 99), (100, 0), (0, 100)] {
+        let wire = "HTTP/1.1 100 Continue\r\n\r\n".repeat(interim)
+            + "HTTP/1.1 200 OK\r\n"
+            + &"X: y\r\n".repeat(headers)
+            + "\r\n{}";
+        let expected = oracle.ask(&Array(vec![s("get"), s(url), Float(1.), s(&wire)]));
+        let mut trace = Vec::new();
+        let reply = local::get_with(url, 1., |_, _| {
+            Ok(Fixture {
+                wire: Cursor::new(wire.into_bytes()),
+                trace: &mut trace,
+                failure: None,
+            })
+        });
+        let actual = match reply {
+            Ok((value, code)) => Array(vec![s("ok"), Array(vec![value, num(code as usize)])]),
+            Err(e) => Array(vec![s(e.code), Value::string(e.message)]),
+        };
+        assert_eq!(actual, array(&expected)[0]);
+    }
+}
+
+#[test]
+// suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn get() {
     let mut oracle = Oracle::new(SCRIPT);
     let (mut rng, count) = corpus(128);

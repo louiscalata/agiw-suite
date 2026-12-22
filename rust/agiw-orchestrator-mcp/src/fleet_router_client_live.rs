@@ -297,6 +297,7 @@ fn chunked(reader: &mut impl BufRead) -> Option<Vec<u8>> {
 // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
 fn response(mut reader: impl BufRead) -> Result<(i64, Value), FleetError> {
     let invalid = || raised("HTTPEXCEPTION");
+    let mut remaining = http_client::MAX_INTERIM_RESPONSES;
     let (status, headers) = loop {
         let raw = line(&mut reader).ok_or_else(invalid)?;
         let (version, status) = http_client::parse_status(&raw).ok_or_else(invalid)?;
@@ -306,6 +307,10 @@ fn response(mut reader: impl BufRead) -> Result<(i64, Value), FleetError> {
         let raw = inference_collect::read_headers(&mut reader).map_err(|_| invalid())?;
         if status != 100 {
             break (status as i32, http_client::parse_headers(&raw));
+        }
+        remaining -= 1;
+        if remaining == 0 {
+            return Err(invalid());
         }
     };
     let header = |key: &str| {
@@ -468,4 +473,49 @@ pub fn main<N: std::fmt::Display>(
         pilot::emit(&json::dumps(&result, json::DUMPS_DEFAULT_SORTED)),
         String::new(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet_repo_patch_live::suite_oracle::Oracle;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
+    fn compare_responses(wires: [String; 2]) {
+        let mut oracle = Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
+        for wire in wires {
+            let expected = oracle.ask(&Value::object(vec![("wire", Value::string(wire.as_str()))]));
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            writer.write_all(wire.as_bytes()).unwrap();
+            drop(writer);
+            let probe =
+                http_client::read_response(OwnedFd::from(reader).into(), fleet::READ_LIMIT, None);
+            let live = response(wire.as_bytes());
+            assert_eq!(
+                [Value::Bool(probe.is_ok()), Value::Bool(live.is_ok())],
+                [expected.clone(), expected]
+            );
+        }
+    }
+
+    #[test]
+    // CPython 3.13, Lib/http/client.py: def begin(self)
+    fn response_interim() {
+        compare_responses(
+            [99, 100]
+                .map(|n| "HTTP/1.1 100 Continue\r\n\r\n".repeat(n) + "HTTP/1.1 200 OK\r\n\r\n{}"),
+        );
+    }
+
+    #[test]
+    // CPython 3.13, Lib/http/client.py: def _read_and_discard_trailer(self)
+    fn response_trailers() {
+        compare_responses([100, 101].map(|n| {
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n".to_owned()
+                + &"X: y\r\n".repeat(n)
+                + "\r\n"
+        }));
+    }
 }

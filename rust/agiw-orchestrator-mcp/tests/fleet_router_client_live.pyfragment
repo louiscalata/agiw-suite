@@ -30,6 +30,14 @@ def cli(argv):
 
 # agiw/fleet_router_client.py: def load_workers(path)
 def compare(case):
+    if "wire" in case:
+        import http.client
+        response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *_: io.BytesIO(case["wire"].encode())))
+        try:
+            response.begin()
+            return response.read(65537) == b"{}"
+        except http.client.HTTPException:
+            return False
     if "argv" in case:
         return cli(case["argv"])
     try:

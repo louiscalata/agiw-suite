@@ -385,7 +385,7 @@ pub fn get_with_context<S: Read + Write>(
         stream,
         failure: None,
     });
-    let (status, headers) = loop {
+    let mut read_line = |kind| {
         let mut line = Vec::new();
         reader
             .by_ref()
@@ -395,9 +395,14 @@ pub fn get_with_context<S: Read + Write>(
         if line.len() > http_client::MAX_LINE {
             return Err(refusal(
                 "LINETOOLONG",
-                "got more than 65536 bytes when reading status line",
+                &format!("got more than 65536 bytes when reading {kind} line"),
             ));
         }
+        Ok(line)
+    };
+    let mut remaining = http_client::MAX_INTERIM_RESPONSES;
+    let (status, headers) = loop {
+        let line = read_line("status")?;
         if line.is_empty() {
             return Err(refusal(
                 "REMOTEDISCONNECTED",
@@ -410,9 +415,25 @@ pub fn get_with_context<S: Read + Write>(
                 &line.iter().copied().map(char::from).collect::<String>(),
             )
         })?;
-        let headers =
-            transport::read_headers(&mut reader).map_err(|e| read_error(reader.get_mut(), e))?;
+        let mut headers = Vec::new();
+        for index in 0..=http_client::MAX_HEADERS {
+            let raw = read_line("header")?;
+            if index == http_client::MAX_HEADERS {
+                return Err(refusal("HTTPEXCEPTION", "got more than 100 headers"));
+            }
+            if matches!(raw.as_slice(), b"\r\n" | b"\n" | b"") {
+                break;
+            }
+            headers.extend(raw);
+        }
         if status == 100 {
+            remaining -= 1;
+            if remaining == 0 {
+                return Err(refusal(
+                    "HTTPEXCEPTION",
+                    "got more than 100 interim responses",
+                ));
+            }
             continue;
         }
         if version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
