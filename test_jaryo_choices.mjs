@@ -140,6 +140,24 @@ test('mounted spine exposes IDs and real neighbours, with fork chooser rather th
   branches.querySelector('button').click();assert.equal(host.querySelectorAll('.jp-step')[1].getAttribute('aria-pressed'),'true');
   assert.equal(host.querySelector('.jp-inspector').open,true);
 });
+test('phone station keys keep focus on the spine until activation opens the sheet',()=>{
+  const {doc,host}=dom(true);
+  mountChoicePipeline(host,{steps:sample});
+  const spine=host.querySelector('.jp-spine'), stations=host.querySelectorAll('.jp-step');
+  const sheet=host.querySelector('.jp-inspector');
+  stations[0].focus();
+  for (const [key,index] of [['ArrowDown',1],['ArrowRight',2],['Home',0],['End',2],['ArrowUp',1],['ArrowLeft',0]]) {
+    spine.dispatch('keydown',{key});
+    assert.equal(sheet.open,false,key);
+    assert.ok(doc.activeElement===stations[index],key);
+    assert.equal(stations[index].getAttribute('aria-pressed'),'true');
+  }
+  doc.activeElement.click();
+  assert.equal(sheet.modal,true);
+  assert.ok(doc.activeElement===host.querySelector('.jp-inspector-title'));
+  sheet.close();
+  assert.ok(doc.activeElement===stations[0]);
+});
 test('phone thumb bar is reachable before selection, sheets restore focus and desktop keeps a column',()=>{
   const {doc,host,resize}=dom(true);mountChoicePipeline(host,{steps:sample});
   const pager=host.querySelector('.jp-pager');assert.equal(pager.parentElement,host);

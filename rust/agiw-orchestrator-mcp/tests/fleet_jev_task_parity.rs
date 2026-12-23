@@ -580,3 +580,40 @@ fn post_conversion_errors() {
         l18::oracle(include_str!("fleet_jev_task.pyfragment"), &cases)
     );
 }
+
+#[test]
+// fleet_jev_task.py: def _timeout_seconds(timeout)
+fn timeouts_fit_poll_and_overflow_is_unavailable() {
+    let limits = vec![
+        V::string("inf"),
+        V::Float(1e100),
+        V::Integer("9".repeat(500)),
+        V::Float(2147483.648),
+        V::Float(2147483.647),
+    ];
+    let values: Vec<_> = limits
+        .iter()
+        .map(|v| j::timeout_seconds(v, &V::Null))
+        .collect();
+    assert_eq!(values, [30.0, 30.0, 30.0, 30.0, 2147483.647]);
+    let cases = [V::Array(vec![V::string("wait"), V::Array(limits)])];
+    let mut run =
+        |_: j::Invocation<'_>| SurrogateOutcome::NotStarted(std::io::ErrorKind::InvalidInput);
+    let env = V::object(vec![]);
+    let mut pair = j::make_analyzers(
+        Some(&file!().into()),
+        &V::Null,
+        "python3",
+        &env,
+        false,
+        &mut run,
+    );
+    let answer = pair.pre("test").unwrap();
+    assert_eq!(
+        l18::oracle(include_str!("fleet_jev_task.pyfragment"), &cases),
+        [V::Array(vec![
+            V::Array(values.into_iter().map(V::Float).collect()),
+            answer
+        ])]
+    );
+}

@@ -448,6 +448,16 @@ fn http_responses() {
     let fixed = [
         (deep.as_str(), false, true),
         ("HTTP/1.0 200 OK\r\n\r\n{}", false, false),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{}",
+            false,
+            false,
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{",
+            false,
+            false,
+        ),
         ("HTTP/1.1 200 OK\r\n\r\n[]", false, true),
         ("HTTP/1.1 200 OK\r\n\r\n[]", false, false),
         ("HTTP/1.1 200 OK\r\n\r\n{\"a\":1,\"a\":2}", false, false),

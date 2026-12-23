@@ -91,8 +91,8 @@ fn hashable(value: &Value) -> Result<()> {
 // eci_tuning.py: def comparability(row, hint=None)
 pub fn comparability(row: &Value, hint: Option<&str>) -> Result<Value> {
     let settings = get(mapping(row)?, "settings");
-    if settings.truthy() {
-        mapping(settings)?;
+    if !matches!(settings, Value::Object(_) | Value::Null) {
+        return Err(Error::validation("settings must be an object"));
     }
     let configuration = get(row, "configuration_label");
     let fallback = match configuration {
@@ -272,9 +272,6 @@ pub(super) fn validate_provenance_at(
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 fn settings(row: &Value) -> Result<Value> {
     let source = get(row, "settings");
-    if source.truthy() && !matches!(source, Value::Object(_)) {
-        return Err(Error::validation("settings must be an object"));
-    }
     let mut settings = Value::object(
         SETTINGS
             .into_iter()

@@ -2,8 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {EventEmitter} from 'node:events';
 // Execute only the actual text audit. Never load Playwright or start the observer.
 const source=readFileSync('checks/forced-colors-emulation.mjs','utf8');
+test('observer spawn errors reject startup and clear its timeout', async () => {
+  const child = Object.assign(new EventEmitter(), {stdout: new EventEmitter()});
+  const start = source.slice(source.indexOf('function startObserver('), source.indexOf('const grabStyle'));
+  const timer = {};
+  let cleared;
+  const {port} = runInNewContext(start + '; startObserver()', {
+    root: '.', spawn: () => child, setTimeout: () => timer, clearTimeout: id => { cleared = id; },
+  });
+  const error = new Error('spawn python3 ENOENT');
+  child.emit('error', error);
+  await assert.rejects(port, reason => reason === error);
+  assert.equal(cleared, timer);
+});
 const functionSource=source.slice(source.indexOf('async function hiddenText('),source.indexOf('\nconst pages ='));
 function element(tagName, {parent = null, open = false, painted = true, style = {}} = {}) {
   const node = {tagName, parentElement:parent, children:[], open,

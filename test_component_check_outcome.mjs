@@ -8,7 +8,8 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('./web/components.js', import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 
-function page(post) {
+function page(post, onRead = () => null) {
+  const reads = new Map();
   const els = {}, handlers = {}, posts = [];
   const element = id => ({
     id, textContent: '', disabled: false, title: '', open: false, isConnected: true,
@@ -22,6 +23,9 @@ function page(post) {
   const components = { nisi: { integrity: 'verified', version: '0.2.1', entry: '/x/nisi.mjs' }, node: { found: true }, check: { state: 'not-run' } };
   const fetch = async (path, options = {}) => {
     if (options.method === 'POST') { posts.push(path); return post(path); }
+    reads.set(path, (reads.get(path) || 0) + 1);
+    const reply = onRead(path, reads.get(path));
+    if (reply) return reply;
     if (path === '/api/components') return { ok: true, status: 200, json: async () => components };
     if (path === '/api/components/jev') return { ok: true, status: 200, json: async () => ({ configured: true, state: 'idle' }) };
     throw new Error('unexpected path ' + path);
@@ -65,4 +69,33 @@ for (const [name, button, result] of [['self-check', 'check', 'result'], ['conne
 
 test('the source no longer claims a check could not start after a lost answer', () => {
   assert.doesNotMatch(source, /could not start/);
+});
+
+test('A failed Nisi preflight preserves the observer failure through refresh', async () => {
+  const p = page(refused, (path, read) => path === '/api/components' && read === 2 ? lostAnswer() : null);
+  await p.run('check');
+  assert.deepEqual(p.posts, []);
+  assert.match(p.els.result.textContent, /observer is unavailable/);
+});
+
+test('Saved configuration cannot enable checks with unknown Jev availability', async () => {
+  for (const state of ['unavailable', 'unknown', undefined]) {
+    const unavailable = {ok: true, json: async () => ({configured: true, state})};
+    const p = page(refused, path => path === '/api/components/jev' && unavailable);
+    await tick();
+    assert.equal(p.els.jevCheck.disabled, true);
+    const q = page(refused, (path, read) => path === '/api/components/jev' && read === 2 && unavailable);
+    await q.run('jevCheck');
+    assert.deepEqual(q.posts, []);
+  }
+});
+
+test('Jev preflight distinguishes read failure from changed settings', async () => {
+  for (const [reply, expected] of [[lostAnswer, /unavailable/],
+    [() => ({ok: true, json: async () => ({configured: false, state: 'not-configured'})}), /state changed/]]) {
+    const p = page(refused, (path, read) => path === '/api/components/jev' && read === 2 && reply());
+    await p.run('jevCheck');
+    assert.deepEqual(p.posts, []);
+    assert.match(p.els.jevResult.textContent, expected);
+  }
 });

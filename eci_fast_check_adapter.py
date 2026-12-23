@@ -562,6 +562,7 @@ class OpenAIAdapter:
             if response.status != 200:
                 error = RetryableResponseError if response.status in (408, 429, 500, 502, 503, 504) else ResponseError
                 raise error("unexpected HTTP status")
+            declared = getattr(response, "length", None)
             chunks, size = [], 0
             while True:
                 remaining = deadline - time.monotonic()
@@ -578,6 +579,8 @@ class OpenAIAdapter:
                 if not chunk:
                     break
                 chunks.append(chunk)
+            if declared is not None and size != declared:
+                raise ResponseError("incomplete HTTP response")
             try:
                 value = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=fast.unique_object)
                 fast.json_value(value)

@@ -12,7 +12,8 @@ from importlib.machinery import PathFinder
 from pathlib import Path
 from unittest import mock
 
-from windows.agiw_win import probes
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agiw_win import probes
 
 NOW = 1_700_000_000.0
 

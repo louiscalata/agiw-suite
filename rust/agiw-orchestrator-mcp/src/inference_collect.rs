@@ -819,7 +819,7 @@ pub fn read_veritas(fetch: &Fetch<'_, PyStr>, observed: &Value, url: &PyStr) -> 
     if url.is_empty() {
         return absent("not_configured");
     }
-    let Some(port) = transport::veritas_port(url)? else {
+    let Ok(Some(port)) = transport::veritas_port(url) else {
         return absent("url_not_loopback");
     };
     let endpoint = Value::string(format!("127.0.0.1:{port}"));

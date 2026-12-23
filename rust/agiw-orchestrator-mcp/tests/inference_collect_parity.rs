@@ -749,8 +749,10 @@ fn readers() {
             "http://127.0.0.1:19196/health?x=y",
             "http://localhost:19196",
             "http://127.0.0.1:bad",
-            "http://127.0.0.1:19196/health",
-        ][i % 8];
+            "http://@127.0.0.1:19196/health",
+            "http://:x@127.0.0.1:19196/health",
+            "http://:@127.0.0.1:19196/health",
+        ][i % 10];
         let reason = if i % 2 == 0 { "refused" } else { "timeout" };
         let message = soup(&mut rng, 8);
         let error = ProbeError::new(&message);
@@ -880,6 +882,9 @@ fn collection_and_attachment() {
         let mut options = parse(
             r#"{"now":1000.0,"veritas_url":"http://127.0.0.1:19196/health","tunnel":{"reason":"host_unconfigured"},"vram":{"usedMiB":7,"totalMiB":99}}"#,
         );
+        if i == 2 || i == 5 {
+            options.set("veritas_url", s("http://127.0.0.1:bad/health"));
+        }
         if i % 4 == 2 {
             options.set("targets",parse(r#"[{"id":"pc:test","base":"http://127.0.0.1:19194","service":"127.0.0.1:19193"}]"#));
         }

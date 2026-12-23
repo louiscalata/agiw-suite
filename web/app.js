@@ -208,7 +208,7 @@ function renderFleetAttention(){
   const root=$('attentionReasons');if(!root)return;const rows=[];if(!hasRegistry())rows.push('Lane evidence unavailable; endpoint coverage cannot be determined.');
   for(const lane of fleetLanes(snapshot))if(lane.state!=='endpoint answering')rows.push(`${fleetMachines(snapshot).find(machine=>machine.id===lane.parentId)?.label||lane.parentId} · ${lane.label||lane.id}: ${String(lane.reason||'observation_missing').replaceAll('_',' ')} · ${fleetAge(lane)}`);
   for(const issue of collectorIssues)rows.push(`Collector ${issue.stage}: ${issue.code} · ${new Date(issue.failedAt*1000).toISOString()} · ${ageText(Date.now()/1000-issue.failedAt)}`);
-  const pipeline=snapshot?.pipeline;if(pipeline?.status==='blocked')rows.push(`Nisi Inference: ${String(pipeline.reason||pipeline.detail||'workflow blocked').replaceAll('_',' ')}`);
+  const pipeline=currentPipeline();if(pipeline?.status==='blocked')rows.push(`Nisi Inference: ${String(pipeline.reason||pipeline.detail||'workflow blocked').replaceAll('_',' ')}`);
   root.replaceChildren();if(rows.length){const list=el('ul');for(const text of rows)list.append(el('li',null,`× ${text}`));root.append(list);}else root.append(el('p',null,'No lane issues reported in the available observations.'));
 }
 
@@ -335,7 +335,7 @@ function traceGraph(){
 // On the Windows monitor, slot/decode readings also follow the lane's age. Process/caller readings
 // follow the full feed because they are sampled independently. Mac telemetry qualification is unchanged.
 function windowsLaneLiveRows(m){const md=m.metadata||{},live=fresh()&&!paused,onWindows=snapshot?.host==='windows',laneLive=live&&(!onWindows||modelFreshness(m).current),activityKnown=laneLive&&['idle','busy','generating'].includes(m.state),at=v=>live?v:`${v} (at last sample)`,laneAt=v=>laneLive?v:`${v} (at last sample)`,callers=md.callers;
-  return[['Slots',Number.isInteger(md.slotsTotal)&&(!onWindows||Number.isInteger(md.slotsBusy))?laneAt(`${md.slotsBusy}/${md.slotsTotal} busy`):'Unknown'],
+  return[['Slots',Number.isSafeInteger(md.slotsTotal)&&md.slotsTotal>=0&&((!onWindows&&md.slotsBusy===null)||(Number.isSafeInteger(md.slotsBusy)&&md.slotsBusy>=0&&md.slotsBusy<=md.slotsTotal))?laneAt(`${md.slotsBusy}/${md.slotsTotal} busy`):'Unknown'],
     ['Live decode',!activityKnown?'Unknown':Number.isFinite(md.liveTokensPerSecond)?laneAt(`${md.liveTokensPerSecond} tok/s (between two slot polls)`):'Not generating, or not measurable yet'],
     ['Server process',md.process?at(lanePcProcessText(md.process)):'Unknown'],
     [live?'Connected now':'Connected (at last sample)',callers==null?'Unknown (connections not checked)':callers.length?callers.map(c=>`${c.name}${c.connections>1?` ×${c.connections}`:''}`).join(', '):'No local process connected']];}
@@ -616,18 +616,18 @@ async function fetchAutoUnload(enabled){
     return result;
   }finally{clearTimeout(timer);}
 }
-async function pollAutoUnload(force=false){
+async function pollAutoUnload(force=false,keepError=false){
   // Auto-unload manages Mac LM Studio models only; the Windows edition has no such control to read.
   if(snapshot?.host==='windows')return;
   if(autoUnloadPolling||autoUnloadPosting)return;
   autoUnloadPolling=true;const revision=autoUnloadRevision;
   if(force)autoUnloadState=null;
-  autoUnloadError='';renderAutoUnload();
+  if(!keepError)autoUnloadError='';renderAutoUnload();
   try{
     const state=await fetchAutoUnload();
     if(revision===autoUnloadRevision&&!autoUnloadPosting)autoUnloadState=state;
   }catch(error){
-    if(revision===autoUnloadRevision&&!autoUnloadPosting){autoUnloadState=null;autoUnloadError=error.status===501?'Available only in the Monitor app.':'Could not verify the app setting.';}
+    if(revision===autoUnloadRevision&&!autoUnloadPosting){autoUnloadState=null;if(!keepError||!autoUnloadError)autoUnloadError=error.status===501?'Available only in the Monitor app.':'Could not verify the app setting.';}
   }finally{autoUnloadPolling=false;if(revision===autoUnloadRevision&&!autoUnloadPosting)renderAutoUnload();}
 }
 async function requestAutoUnload({reviewedEnabled}={}){
@@ -644,8 +644,8 @@ async function requestAutoUnload({reviewedEnabled}={}){
     const saved=await fetchAutoUnload(desired);
     if(saved.enabled!==desired)throw new Error('Setting not confirmed');
     autoUnloadState=saved;
-  }catch(_){autoUnloadState=null;autoUnloadError='Could not confirm the setting. Reading it again; no retry was sent.';}
-  finally{if(revision===autoUnloadRevision){autoUnloadPosting=false;renderAutoUnload();if(refresh)pollAutoUnload();}}
+  }catch(_){autoUnloadState=null;autoUnloadError='Could not confirm the setting. No retry was sent.';}
+  finally{if(revision===autoUnloadRevision){autoUnloadPosting=false;renderAutoUnload();if(refresh)pollAutoUnload(false,true);}}
 }
 async function requestModelAction({reviewedModelId,reviewedAction}={}){const n=inspectorNodeFor(selected);if(n?.kind!=='model')return;const state=modelActionState(n.model);if(!state.action||modelControlPosting)return;if(reviewedModelId===undefined){const modelId=n.model.id,action=state.action;return openActionReview({title:action==='unload'?'Unload model':'Load model',target:`${snapshot?.host==='windows'?'This PC':'This Mac'} · ${modelId}`,effects:action==='unload'?'Unloads this model from the local runtime, subject to the existing idle and ownership guards.':'Loads this model into local runtime memory, subject to the existing capacity and ownership guards.',duration:'Completion time is not measured. Closing this view does not cancel the request.'},()=>requestModelAction({reviewedModelId:modelId,reviewedAction:action}));}if(reviewedModelId!==n.model.id||reviewedAction!==state.action)return;modelControlPosting=true;modelControlError='';renderModelAction();try{const response=await submitModelControl(fetch,state.action,n.model.id),result=response.result;if(!response.ok){modelControlError=result.message||`Request rejected (${response.statusCode}).`;modelControlStatus=result;}else if(result.status==='running'){modelControlStatus=result;}else{modelControlError=result.message||'The server did not confirm a running operation.';modelControlStatus=result;}}catch(_){modelControlError=MODEL_CONTROL_UNKNOWN;}finally{modelControlPosting=false;}renderModelAction();pollModelControl();}
 function headlessText(h,view){if(!view||view.headless.label==='Headless unknown')return'Unknown';return[view.headless.label,typeof h?.grantedBy==='string'?`granted by ${h.grantedBy}`:null,typeof h?.reason==='string'?h.reason:null].filter(Boolean).join(' · ');}
@@ -709,8 +709,8 @@ function inspectorBody(n,body,{firstBuild=true}={}){if(n.registryLane||n.registr
     return null;
   }
   if(n.kind==='model'){const m=n.model,current=modelFreshness(m).current&&liveNow(),meta=m.metadata&&typeof m.metadata==='object'?m.metadata:{},activity=modelActivity(m),phase=STATE[m.state]||'Unknown';
-    const title=activity.active?`${phase} now`:paused&&ACTIVE.has(m.state)?`Paused · last reported ${phase.toLowerCase()}`:ACTIVE.has(m.state)?'Activity unverified':m.state==='stale'?'Evidence stale':typeof m.loaded!=='boolean'?'Loaded unknown · activity unknown':{idle:'Loaded · idle',loaded:'Loaded · activity unknown',unloaded:'Not loaded',stale:'Evidence stale'}[m.state]||'State unknown';
-    const meaning=activity.active?`Runtime reported ${phase.toLowerCase()} ${modelObservationAge(m)}. The aura repeats every ${(activity.periodMs/1000).toFixed(1)} s in this phase; completion progress is not reported.`:paused&&ACTIVE.has(m.state)?'This is the last reported phase before the view was paused. Resume for current activity.':ACTIVE.has(m.state)?'A current per-model activity signal cannot be verified.':m.loaded===true?'Resident in memory. Only a fresh, verified busy or generating signal animates this model.':m.state==='unloaded'?'Installed on this Mac, not in memory.':'The runtime has not reported this model recently.';
+    const title=activity.active?`${phase} now`:paused&&ACTIVE.has(m.state)?`Paused · last reported ${phase.toLowerCase()}`:ACTIVE.has(m.state)?'Activity unverified':m.state==='stale'?'Evidence stale':typeof m.loaded!=='boolean'?'Loaded unknown · activity unknown':m.loaded===false?'Not loaded':{idle:'Loaded · idle',loaded:'Loaded · activity unknown',unloaded:'Not loaded',stale:'Evidence stale'}[m.state]||'State unknown';
+    const meaning=activity.active?`Runtime reported ${phase.toLowerCase()} ${modelObservationAge(m)}. The aura repeats every ${(activity.periodMs/1000).toFixed(1)} s in this phase; completion progress is not reported.`:paused&&ACTIVE.has(m.state)?'This is the last reported phase before the view was paused. Resume for current activity.':ACTIVE.has(m.state)?'A current per-model activity signal cannot be verified.':m.loaded===true?'Resident in memory. Only a fresh, verified busy or generating signal animates this model.':m.loaded===false?'The runtime reports this model is not in memory.':'The runtime has not reported this model recently.';
     panelSummary(body,activity.active?'live':paused?'muted':m.loaded===true?'ok':'muted',title,meaning);
     factTiles(body,[['State',phase],['Queued',formatTokens(m.queued)],['Size',meta.parameters?String(meta.parameters):m.sizeBytes?(m.sizeBytes/1e9).toFixed(1)+' GB':'Unknown'],['Capabilities',n.visual?.capabilityLabel||'Unknown'],['Context',formatTokens(m.context??meta.maxContext)]]);
     const box=tech();detailPairs(box,[['Model ID',m.id],['Host',m.host==='mac'?'This Mac':m.host==='windows'?'Windows':'Unknown'],['Friendly name',m.name],...(m.host==='windows'&&m.metadata?.lane?[['Lane',`${m.metadata.lane} · ${Number.isInteger(m.metadata.port)?`port ${m.metadata.port}`:'not configured'} · ${m.metadata.device==='none'?'CPU':m.metadata.device||'device unknown'}`],['Served model',m.metadata.servedModel||'Unknown'],...windowsLaneLiveRows(m),['Lane detail',fresh()&&!paused&&['idle','busy'].includes(m.metadata.laneStatus)?m.metadata.detail||'OK':'Unknown']]:[]),['Model key',m.modelKey],['Instance ID',m.instanceId],['Type',meta.type],['Publisher',meta.publisher],['Architecture',meta.architecture],['Quantization',meta.quantization],['Bits per weight',meta.bitsPerWeight],['Parameters',meta.parameters],['Star size basis',n.visual?.value],['Format',meta.format],['Capabilities',capabilityDetail(meta.capabilities)],['Loaded instances',current?meta.loadedInstances:'Unknown; observation unavailable or stale'],['Loaded instance IDs',current?m.loadedInstanceIds:'Unknown'],['Loaded instance count',current?meta.loadedInstanceCount:'Unknown'],['TTL',m.ttl??meta.ttl],['Configuration',m.config??meta.config],['Queued requests',formatTokens(m.queued)],['Parallel slots',current?formatTokens(m.parallel):'Unknown'],['Observation age',modelObservationAge(m)],['Model size',m.sizeBytes?(m.sizeBytes/1e9).toFixed(2)+' GB':'Unknown'],['Source',m.source],['Completion progress','Not reported'],['Tokens / second','Unknown']]);box.append(el('p','detail-note','Aura speed follows the reported busy or generating phase. It does not represent a completion percentage. Loaded means resident in memory; only a fresh, verified activity signal animates the node.'));return null;}
@@ -757,9 +757,9 @@ function inspectorBody(n,body,{firstBuild=true}={}){if(n.registryLane||n.registr
     const box=tech();detailPairs(box,[['Host','Windows'],['Worker state',condition==='degraded'?'Degraded: no model lane answers':condition==='stopped'?'Stopped':workerUnknown?'Unknown: lane availability':advertised?'Advertised':'Unverified'],['Heartbeat age',heartbeatFresh?ageText(heartbeatAge):'Unknown (stale or unverified)'],['Advertised models',modelIds],['Worker detail',heartbeatFresh?worker.detail:'Unknown (stale or unverified)'],['Last validated inference',last?`${last.model} · ${last.elapsedSeconds.toFixed(1)} s · ${ageText(last.ageSeconds)}${jobs.current?'':' · not current'}`:jobFeedKnown?'None journaled on this Mac':'Unknown'],['Jobs in flight',liveJobFeedKnown?String(jobs.inFlight.length):liveNow()&&jobEvidence().current&&jobs.complete&&jobs.inFlightTruncated?`at least ${jobs.inFlight.length}`:'Unknown (live feed unavailable)'],['PC headless',heartbeatFresh?headlessText(worker.headless,n.windowsLanes):'Unknown (stale heartbeat)'],...gpu.rows.filter(([label])=>label!=='Worker version'),...windowsLaneRows(lanesFresh?lanes:{...lanes,visible:false,beat:false})]);
     box.append(el('p','detail-note',last||jobs.running?'Jobs come from the Mac dispatcher journal. A validated result shows that the Windows worker returned an answer for that job at that time; it does not prove the worker is currently generating.':workerUnknown?'The heartbeat is fresh, but its lane availability is unknown.':advertised?'A recent worker heartbeat advertises inventory only. It does not establish Windows inference, model residency, or native monitor availability.':'This observer has not verified a fresh worker heartbeat. The dashed link marks a configured lane, not a verified live connection.'));return null;}
   if(n.kind==='windows-lane'){const lane=n.lane,jobs=graph.nodes.find(node=>node.kind==='windows-worker')?.windowsJobs,speeds=laneSpeeds(jobs,lane.id),jobFeedKnown=jobs?.feedAvailable===true&&jobEvidence().current,liveJobFeedKnown=jobs?.liveAvailable===true&&jobEvidence().inFlightComplete&&liveNow(),current=liveJobFeedKnown&&jobs?.running?jobs.inFlight.find(row=>row.lane===lane.id):null,last=jobFeedKnown?[...(jobs?.recent||[])].filter(row=>row.lane===lane.id&&row.state==='success'&&Number.isFinite(row.elapsedSeconds)).sort((a,b)=>a.ageSeconds-b.ageSeconds)[0]:null;
-    const summary=windowsLaneActivitySummary(lane);
-    panelSummary(body,summary.tone,summary.title,lane.up===false?'The worker reports this lane’s model server is not answering.':lane.up===null?'The worker could not establish whether this lane is answering.':lane.total===null||lane.busy===null?'The server is reachable, but slot activity is unknown.':'Slots come from a fresh worker heartbeat; speeds from the newest answer.');
-    factTiles(body,[['Model',lane.label.slice(lane.id.length+3)],['Slots',lane.total!==null?`${lane.busy} of ${lane.total} busy`:'Unknown'],['Current job',liveJobFeedKnown?current?`${Math.floor(current.ageSeconds)} s so far`:'None in flight':'Unknown'],['Last answer',last?`${last.elapsedSeconds.toFixed(1)} s · ${ageText(last.ageSeconds)}`:'Unknown'],['Last measured speed',speeds.text?`${speeds.text} · ${ageText(speeds.ageSeconds)}`:'Unknown']]);
+    const summary=windowsLaneActivitySummary(lane),slotsKnown=lane.total!=null&&lane.busy!=null;
+    panelSummary(body,summary.tone,summary.title,lane.up===false?'The worker reports this lane’s model server is not answering.':lane.up===null?'The worker could not establish whether this lane is answering.':!slotsKnown?'The server is reachable, but slot activity is unknown.':'Slots come from a fresh worker heartbeat; speeds from the newest answer.');
+    factTiles(body,[['Model',lane.label.slice(lane.id.length+3)],['Slots',slotsKnown?`${lane.busy} of ${lane.total} busy`:'Unknown'],['Current job',liveJobFeedKnown?current?`${Math.floor(current.ageSeconds)} s so far`:'None in flight':'Unknown'],['Last answer',last?`${last.elapsedSeconds.toFixed(1)} s · ${ageText(last.ageSeconds)}`:'Unknown'],['Last measured speed',speeds.text?`${speeds.text} · ${ageText(speeds.ageSeconds)}`:'Unknown']]);
     if(speeds.limitHit){const flag=el('p','panel-line');flag.append(el('span','flag-badge','hit token limit'),document.createTextNode(' The newest answer stopped at its token limit.'));body.append(flag);}
     const box=tech();detailPairs(box,[['Lane',lane.id==='fast'?'Fast':'Deep'],['Model alias',lane.label.slice(lane.id.length+3)],['Last measured speed',speeds.text?`${speeds.text} · ${ageText(speeds.ageSeconds)}`:jobFeedKnown?'No successful job journaled':'Unknown (job feed unavailable)'],['PC headless',n.headless.label]]);box.append(el('p','detail-note','Lane state comes from a fresh Windows worker heartbeat relayed by the Mac dispatcher. Client lines come from the dispatcher journal; a dashed line is a recent job, a moving line a job in flight.'));return null;}
   if(n.kind==='client'){const c=n.client;
@@ -802,13 +802,13 @@ function onlineCodeSummary(mode,{macOwner,actionState,action,isFresh,hasFeed=tru
   if(paused)return{tone:'muted',line:'Route at capture',meaning:`Captured ${captureTime()}. ${mode.taskLabel}. Resume to verify current progress.`};
   if(!macOwner)return{tone:'muted',line:'Evidence only on this PC',meaning:'Run checks and repairs from the Mac owner.'};
   if(['submitting','running','uncertain'].includes(actionState))return{tone:'busy',line:onlineActionStatusLabel(actionState,action),meaning:'One bounded check is in progress; another request will not start.'};
-  const said=action==='fix-nisi'?fixNisiMessage(message,actionState):message,detail=typeof said==='string'&&said.trim()?said.trim():'No detail was returned.',route={processing:mode.queuedOnly?'A routed task is queued.':'A routed task is processing.',unfinished:'An unfinished router task is open.',ready:'Route idle.',inactive:'Route idle.'}[mode.state]||'Route state unknown.',named=action&&action!=='readiness'?onlineActionName(action):null;
+  const said=action==='fix-nisi'?fixNisiMessage(message,actionState):message,detail=typeof said==='string'&&said.trim()?said.trim():'No detail was returned.',route={processing:mode.partialCounts?mode.countsLabel:mode.queuedOnly?'A routed task is queued.':'A routed task is processing.',unfinished:'An unfinished router task is open.',ready:'Route idle.',inactive:'Route idle.'}[mode.state]||'Route state unknown.',named=action&&action!=='readiness'?onlineActionName(action):null;
   if(actionState==='error')return{tone:'bad',line:named?`${named} failed`:'The latest check failed',meaning:`${detail} ${route}`};
   if(actionState==='needs-action')return{tone:'warn',line:named?`${named} needs action`:'The latest check needs action',meaning:`${detail} ${route}`};
+  if(mode.countsConflict)return{tone:'warn',line:'Route evidence inconsistent',meaning:`The route reports processing, but the complete counts show ${mode.countsLabel}.`};
   if(mode.state==='installing')return{tone:'warn',line:'Router install in progress',meaning:'The router refuses every command until its install or rollback finishes; route state is shown again then.'};
   // Only queued runs (waiting for admission or a lane) never read as processing: nothing is running yet.
-  if(mode.state==='processing'&&mode.queuedOnly&&mode.runCountsComplete===false)return{tone:'live',line:'A routed task is queued',meaning:'A task is waiting for admission or a lane; other route activity is unknown.'};
-  if(mode.state==='processing'&&mode.runsTruncated)return{tone:'live',line:'Observed routed tasks',meaning:`${mode.countsLabel}. The route listing is incomplete.`};
+  if(mode.state==='processing'&&mode.partialCounts)return{tone:'live',line:'Observed routed tasks',meaning:`${mode.countsLabel}. The route listing is incomplete.`};
   // Only a complete inventory with zero running routes establishes queued-only work.
   if(mode.state==='processing'&&mode.queuedOnly)return{tone:'live',line:mode.runCounts.queued>1?'Routed tasks are queued':'A routed task is queued',meaning:`${mode.runCounts.queued>1?`${mode.runCounts.queued} coding tasks are`:'A coding task is'} waiting for admission or a lane on the Nisi Inference route; nothing is running yet.`};
   if(mode.state==='processing'&&mode.runCounts&&mode.runCountsComplete!==false&&mode.runCounts.running+mode.runCounts.queued>1)return{tone:'live',line:'Routed tasks are processing',meaning:`${mode.runCounts.running} running and ${mode.runCounts.queued} queued through the Nisi Inference route now; each is listed below.`};
@@ -844,7 +844,7 @@ function updateOnlineCodeMode(){
   const summary=onlineCodeSummary(mode,{macOwner,actionState,action,isFresh:fresh(),hasFeed:Boolean(snapshot),message:onlineCodeActionStatus?.message});
   $('onlineCodeSummary').dataset.tone=summary.tone;$('onlineCodeStatus').textContent=trim(summary.line,60);$('onlineCodeMeaning').textContent=summary.meaning;
   const nisi=Array.isArray(snapshot?.components)?snapshot.components.find(component=>component.id==='nisi'):null;
-  fillTiles($('onlineCodeTiles'),[['Route',{processing:mode.runsTruncated?mode.countsLabel:mode.runCounts.running+mode.runCounts.queued>1?mode.countsLabel:mode.queuedOnly?'Queued':'Processing',unfinished:'Unfinished',ready:'Idle',inactive:'Idle',installing:'Installing'}[mode.state]||'Unknown'],['Setup',/^Checked/.test(mode.setupLabel)?mode.setupLabel:{'Not checked recently':'Not checked'}[mode.setupLabel]||(/expired/.test(mode.setupLabel)?'Expired':/invalid/.test(mode.setupLabel)?'Invalid':'Unknown')],['Nisi',fresh()?compLabel(nisi):'Unknown'],['PC LLM',registryPc()?.detail||headlessShort(headlessView())]]);
+  fillTiles($('onlineCodeTiles'),[['Route',{processing:mode.partialCounts?mode.countsLabel:mode.runCounts.running+mode.runCounts.queued>1?mode.countsLabel:mode.queuedOnly?'Queued':'Processing',unfinished:'Unfinished',ready:'Idle',inactive:'Idle',installing:'Installing'}[mode.state]||'Unknown'],['Setup',/^Checked/.test(mode.setupLabel)?mode.setupLabel:{'Not checked recently':'Not checked'}[mode.setupLabel]||(/expired/.test(mode.setupLabel)?'Expired':/invalid/.test(mode.setupLabel)?'Invalid':'Unknown')],['Nisi',fresh()?compLabel(nisi):'Unknown'],['PC LLM',registryPc()?.detail||headlessShort(headlessView())]]);
   const result=$('onlineCodeResult'),statusLabel=!macOwner?'Mac owner only':onlineActionStatusLabel(actionState,action),steps=Array.isArray(onlineCodeActionStatus?.steps)?onlineCodeActionStatus.steps.map(step=>stepText(step,action)).filter(Boolean):[];
   // A finished check leads the summary with its own message, so its result block would only repeat it.
   result.hidden=!macOwner||['ready','needs-action','error'].includes(actionState)||!(onlineCodeActionPosting||onlineCodeActionStatus&&(onlineCodeActionStatus.status!=='idle'||onlineCodeActionStatus.message));
@@ -886,7 +886,7 @@ function onlineCodeTabLabel(mode,tight=false){if(mode.state==='ready'||mode.stat
   // "Install in progress" covers a rollback too (the spec's umbrella term), as on every other surface.
   if(mode.state==='installing')return tight?'Install in progress':'Router install in progress';
   // Only queued runs: the tab says queued, never processing.
-  if(mode.state==='processing'&&mode.runsTruncated)return `${tight?'':'Observed · '}${mode.countsLabel}`;
+  if(mode.state==='processing'&&mode.partialCounts)return `${tight?'':'Observed · '}${mode.countsLabel}`;
   if(mode.state==='processing'&&mode.queuedOnly)return mode.runCountsComplete!==false&&mode.runCounts.queued>1?(tight?`${mode.runCounts.queued} queued`:`Queued · ${mode.runCounts.queued} tasks`):mode.client&&!tight?`Queued · ${mode.client}`:'Task queued';
   const several=mode.state==='processing'&&mode.runCounts&&mode.runCountsComplete!==false&&mode.runCounts.running+mode.runCounts.queued>1;
   if(several)return tight?`${mode.runCounts.running} running · ${mode.runCounts.queued} queued`:`Processing · ${mode.runCounts.running} running · ${mode.runCounts.queued} queued`;
@@ -1068,18 +1068,18 @@ function recordOnlineCodeAction(result,{submitted=false}={}){
 }
 // The action status is read once when the first Mac snapshot arrives (a check may already be running), then
 // only while Online Code or Fix inference is open or a check is running or uncertain: an idle page makes no GETs.
-let onlineCodeActionChecked=false;
-const onlineCodePollWanted=()=>!onlineCodeActionChecked||!$('onlineCodeDetails').hidden||!$('fixInferenceDetails').hidden||['running','uncertain'].includes(onlineCodeActionStatus?.status);
+let onlineCodeActionChecked=false,onlineCodeInitialAttempts=0;
+const onlineCodePollWanted=()=>!onlineCodeActionChecked&&onlineCodeInitialAttempts<2||!$('onlineCodeDetails').hidden||!$('fixInferenceDetails').hidden||['running','uncertain'].includes(onlineCodeActionStatus?.status);
 async function pollOnlineCodeAction(){
   if(snapshot?.host!=='mac')return;
   if(onlineCodeActionPolling||!onlineCodePollWanted())return;
-  onlineCodeActionPolling=true;onlineCodeActionChecked=true;
+  onlineCodeActionPolling=true;if(!onlineCodeActionChecked)onlineCodeInitialAttempts++;
   const revision=onlineCodeActionRevision,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),3000);
   try{
     const response=await fetch('/api/online-code-mode/entry',{cache:'no-store',credentials:'same-origin',signal:controller.signal});
     if(!response.ok)throw new Error('Entry status unavailable');
     const result=await response.json();
-    if(revision===onlineCodeActionRevision&&!onlineCodeActionPosting)recordOnlineCodeAction(result);
+    if(revision===onlineCodeActionRevision&&!onlineCodeActionPosting){recordOnlineCodeAction(result);onlineCodeActionChecked=true;}
   }catch(_){
     if(revision===onlineCodeActionRevision&&!onlineCodeActionPosting&&onlineCodeActionStatus?.status==='running'){
       onlineCodeActionStatus={...onlineCodeActionStatus,status:'uncertain',message:'The local check may still be running. Waiting for its status; no second request was sent.'};updateOnlineCodeMode();

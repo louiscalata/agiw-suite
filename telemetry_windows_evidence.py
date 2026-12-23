@@ -155,7 +155,7 @@ def _fold_windows_journal(lines: list[bytes], now: float) -> tuple[dict[str, dic
 
     jobs: dict[str, dict[str, Any]] = {}
     latest: float | None = None
-    read_complete = True
+    read_complete = len(lines) <= 2000
     for line in lines[-2000:]:
         if not line.strip():
             continue

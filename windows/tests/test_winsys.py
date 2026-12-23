@@ -54,6 +54,18 @@ class LaneProcessesTest(unittest.TestCase):
             },
         )
 
+    def test_late_tcp_table_uses_update_time(self):
+        def delayed_table():
+            self.lp.table_fn = lambda: self.table
+            self.clock.now += 2
+            self.lp.sample({1234: "deep"})
+            self.clock.now += 1
+            return self.table
+
+        self.lp.table_fn = delayed_table
+        _, callers, _ = self.lp.sample({1234: "deep"})
+        self.assertEqual(callers[0]["connectedSeconds"], 1.0)
+
     def test_servers_callers_and_cpu_share(self):
         servers, callers, source = self.lp.sample({1234: "deep", 1235: "fast"})
         self.assertEqual(servers["deep"]["pid"], 11)

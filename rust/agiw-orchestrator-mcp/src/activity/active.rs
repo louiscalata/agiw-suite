@@ -233,7 +233,15 @@ pub(crate) fn active_rows_with_observation<T: std::borrow::Borrow<Value>>(
         }
         let exists = match string(layout) {
             Some("note") => true,
-            Some("legacy") => root.join("active.json").symlink_metadata().is_ok(),
+            Some("legacy") => {
+                super::read_retry(&root.join("active.json"))
+                    .1
+                    .is_some_and(|legacy| {
+                        legacy.get("runId") == observed.get("runId")
+                            && legacy.get("inputSha256") == observed.get("inputSha256")
+                            && crate::telemetry::valid_active_route(&legacy, false).is_some()
+                    })
+            }
             Some("per-run") => root
                 .join("active")
                 .join(format!("{run_id}.json"))

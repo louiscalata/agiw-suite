@@ -42,6 +42,7 @@ async function refresh(){
     $('result').textContent=data.check?.message||'Self-check not run.';
     $('command').textContent=(data.node?.path?quote(data.node.path):'node')+' '+quote(data.nisi?.entry||'')+' --version';
     if(running)timer=setTimeout(refresh,750);
+    return true;
   }catch{
     nisiIdentity=null;
     $('integrity').textContent='Unknown · observer unavailable';
@@ -53,7 +54,7 @@ async function refresh(){
 async function requestNisiCheck(identity){
   if(nisiPosting)return;nisiPosting=true;let message=null;
   try{
-    await refresh();
+    if(!await refresh()){message=$('result').textContent;return;}
     if(!nisiAvailable||identity===null||identity!==nisiIdentity){message='The package state changed. Review its current status before retrying.';return;}
     const response=await fetch('/api/components/nisi/check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'self-check'}),signal:AbortSignal.timeout(4000)}).catch(()=>null);
     message=checkOutcomeMessage('The self-check','Self-check',response);
@@ -79,10 +80,12 @@ async function refreshJev(){
     if(!response.ok)throw new Error('unavailable');
     const data=await response.json();
     $('jevStatus').textContent=data.state==='unavailable'?'Keychain can\'t be read right now, so whether a key is saved is unknown. Unlock your login keychain, then reopen this page to retry.':data.configured?'API key saved in Keychain.':'Not configured. '+(!bridge?'Open this page in the installed AGIW app to set it up.':'Set up a connection with your own TypeSafe key.');
-    $('jevCheck').disabled=jevPosting||!data.configured||data.state==='checking';
-    jevAvailable=data.configured===true&&data.state!=='checking';
+    const known=['idle','ready','passed','connected','auth-failed','rate-limited','network-error','invalid-response','error'].includes(data.state);
+    jevAvailable=data.configured===true&&known;
+    $('jevCheck').disabled=jevPosting||!jevAvailable;
     $('jevResult').textContent=data.message||'No connection check has run.';
     if(data.state==='checking')jevTimer=setTimeout(refreshJev,750);
+    return data.state==='checking'||data.state==='not-configured'||(known&&typeof data.configured==='boolean');
   }catch{jevAvailable=false;$('jevStatus').textContent='Jev connection status is unavailable.';$('jevCheck').disabled=true;}
 }
 $('jevConfigure').addEventListener('click',()=>{bridge?.postMessage({action:'jev-configure'});});
@@ -91,7 +94,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshJev
 async function requestJevCheck(){
   if(jevPosting)return;jevPosting=true;let message=null;
   try{
-    await refreshJev();
+    if(!await refreshJev()){message='Jev connection status is unavailable. No connection check was sent.';return;}
     if(!jevAvailable){message='The connection state changed. Review its current status before retrying.';return;}
     const response=await fetch('/api/components/jev/check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'connection-check'}),signal:AbortSignal.timeout(6000)}).catch(()=>null);
     message=checkOutcomeMessage('The connection check','Connection check',response);

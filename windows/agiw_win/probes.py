@@ -134,6 +134,7 @@ from .probes_peers import _peer_models as _peer_models
 from .probes_peers import _peer_presence_summary as _peer_presence_summary
 from .probes_peers import _peer_report_entries as _peer_report_entries
 from .probes_peers import _read_peer_link_file as _read_peer_link_file
+from .probes_peers import _redirected_share_directory as _redirected_share_directory
 from .probes_peers import _validate_peer as _validate_peer
 from .probes_peers import configured_mac_identity as configured_mac_identity
 from .probes_peers import configured_mac_name as configured_mac_name

@@ -426,4 +426,8 @@ def public_map(document):
             copied.append(node)
     except (KeyError, TypeError, ValueError):
         return None
-    return {"schema": MAP_SCHEMA, "nodes": copied, "edges": edges_for(copied)}
+    projected = edges_for(copied)
+    result = {"schema": MAP_SCHEMA, "nodes": copied, "edges": projected[:MAX_MAP_EDGES]}
+    if len(projected) > MAX_MAP_EDGES:
+        result["edgesTruncated"] = True
+    return result

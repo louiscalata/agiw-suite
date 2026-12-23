@@ -378,7 +378,7 @@ pub fn fold_windows_journal(
     let mut jobs: Vec<(json::PyStr, Value)> = Vec::new();
     let mut positions = HashMap::new();
     let mut latest = None;
-    let mut read_complete = true;
+    let mut read_complete = lines.len() <= 2000;
     for line in &lines[lines.len().saturating_sub(2000)..] {
         let raw = line.as_ref();
         if raw.iter().all(|b| matches!(b, b' ' | b'\t'..=b'\r')) {

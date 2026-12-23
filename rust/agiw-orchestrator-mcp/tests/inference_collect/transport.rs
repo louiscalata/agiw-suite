@@ -236,6 +236,8 @@ fn loopback_get_parity() {
         "http://example：7/",
         "http://user@127.0.0.1:80",
         "http://:pwd@127.0.0.1:80",
+        "http://@127.0.0.1:80",
+        "http://:@127.0.0.1:80",
         "http://127.0.0.1:80/?k",
         "http://127.0.0.1:80/#k",
         "http://127.0.0.1:80/é",
@@ -314,7 +316,7 @@ fn loopback_get_parity() {
         }
         cases.add(Some(URL), &wire, rng.below(12), strict, "");
     }
-    cases.check(count + 64);
+    cases.check(count + 66);
 }
 
 #[test]

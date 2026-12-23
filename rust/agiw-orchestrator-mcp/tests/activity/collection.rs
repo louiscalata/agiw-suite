@@ -460,3 +460,32 @@ fn collector_against_real_journal_and_receipts() {
         }
     }
 }
+
+#[test]
+// activity.py: def _active_rows(sampled)
+fn legacy_observation_cannot_follow_replaced_record() {
+    let mut oracle = Oracle::new();
+    let root = oracle.home().join(".local/state/codemode-router");
+    fs::create_dir_all(&root).unwrap();
+    let digest = "a".repeat(64);
+    save(
+        &root.join("active.json"),
+        &checkpoint("new", &digest, false, 1.0),
+        0,
+    );
+    let sample = Value::object(vec![
+        ("root", path_value(&root)),
+        ("observedAt", Float(NOW)),
+        (
+            "rows",
+            Array(vec![observed("old", &digest, "legacy", "running", 1.0)]),
+        ),
+    ]);
+    check_active(&mut oracle, &root, &sample);
+    for name in ["_live_rows", "_active_rows"] {
+        assert_eq!(oracle.counts.remove(name), Some(1));
+    }
+    let (rows, _, _) = activity::active_rows(&root, &sample, NOW).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("runId"), Some(&Value::string("new")));
+}

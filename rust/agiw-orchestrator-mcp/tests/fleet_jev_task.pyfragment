@@ -27,6 +27,11 @@ def run(argv, **kw):
 
 for line in sys.stdin:
     case = json.loads(line)
+    if case[0] == "wait":
+        with patch.object(j.subprocess, "run", side_effect=OverflowError):
+            result = j._invoke("fixture", "pre", "test", 1, "id")
+        print(json.dumps([[j._timeout_seconds(x) for x in case[1]], result]))
+        continue
     if case[0] == "analyze":
         from agiw import fleet_repo_patch as p
         _, out, path = case

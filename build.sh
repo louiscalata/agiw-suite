@@ -30,7 +30,7 @@ if [[ ! "$sign_identity" =~ ^[0-9a-fA-F]{40}$ ]]; then
     exit 1
 fi
 
-project_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+project_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 applications_dir="$HOME/Applications"
 app_path="$applications_dir/Inference Monitor.app"
 python_path="/opt/homebrew/bin/python3"

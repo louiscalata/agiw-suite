@@ -112,7 +112,7 @@ pub(crate) fn loopback_port(url: &str, check_password: bool) -> Probe<Option<(u1
 // inference_collect.py: def _read_veritas(fetch, observed, url)
 pub(super) fn veritas_port(url: &PyStr) -> Probe<Option<u16>> {
     let parts = urlsplit_text(url).map_err(|_| url_error(url))?;
-    Ok(loopback_parts(parts, false, Some(url))?.map(|(port, _)| port))
+    Ok(loopback_parts(parts, true, Some(url))?.map(|(port, _)| port))
 }
 
 // inference_collect.py: def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False)
@@ -156,8 +156,8 @@ fn loopback_parts(
     else {
         return Ok(None);
     };
-    if parts.username().is_some_and(|u| !u.is_empty())
-        || (check_password && parts.password().is_some_and(|p| !p.is_empty()))
+    if parts.username().is_some()
+        || (check_password && parts.password().is_some())
         || !parts.query.is_empty()
         || !parts.fragment.is_empty()
     {

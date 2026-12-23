@@ -1322,7 +1322,10 @@ test('orb web: a spoke toward every child; fillers close every gap wider than 45
         const edge = g.edges.find(e => e.a === hub.id && e.b === near.id), dashed = spoke.back || Boolean(edge && (edge.dim || edge.flow));
         assert.equal(spoke.back, id === hub.parent || spoke.targets.includes(hub.parent));
         if (dashed) assert.ok(Math.abs(reach - Math.min(rim, hub.radii[0])) < 1e-6, `${hub.id} > ${id}: stops at the first ring`);
-        else assert.ok(Math.abs(reach - rim) < 1e-6 && reach >= Math.hypot(child.x - hub.x, child.y - hub.y) - child.r - 1.001, `${hub.id} > ${id}: reaches its child`);
+        else if (g.edges.some(e => e.a === hub.id && e.b === id && (e.flow || e.dim))) {
+          assert.ok(reach < Math.hypot(child.x - hub.x, child.y - hub.y), 'solid spoke ends before the farther dashed child');
+          assert.equal(web.edgeBends[g.edges.findIndex(e => e.a === hub.id && e.b === id)], null);
+        } else assert.ok(Math.abs(reach - rim) < 1e-6 && reach >= Math.hypot(child.x - hub.x, child.y - hub.y) - child.r - 1.001, `${hub.id} > ${id}: reaches its child`);
       }
     }
   }
@@ -1972,4 +1975,81 @@ test('represented catalog is retained in telemetry but excluded from runtime sta
     assert.equal(roster.hidden.length, 0);
   }
   assert.equal(rows.length, 2);
+});
+
+test('Job running follows Windows evidence across source clocks and snapshot age', () => {
+  const jobs = {schemaVersion: 1, journal: 'recorded', complete: true, unsettled: 1, recent: [],
+    inFlight: [{id: 'job', ageSeconds: 2, timeoutSeconds: 60}]};
+  for (const clocks of [{ageSeconds: 30}, {observedAgeSeconds: 31, observationAgeSeconds: 1},
+    {ageSeconds: 29}, {}, {observedAgeSeconds: -1}]) {
+    const source = {id: 'windows-jobs', state: 'live', ...clocks};
+    const options = {feedFresh: true, snapshotAge: 1, source};
+    const expected = layoutModule.windowsJobsEvidence(jobs, source, options).current;
+    assert.equal(windowsJobsView(jobs, options).running, expected, JSON.stringify(clocks));
+  }
+});
+
+test('A lane speed age includes snapshot time exactly once for raw and projected jobs', () => {
+  const jobs = {schemaVersion: 1, complete: true, inFlight: [], recent: [
+    {state: 'success', lane: 'fast', predictedPerSecond: 80, ageSeconds: 10}]};
+  const options = {feedFresh: true, snapshotAge: 2};
+  assert.equal(windowsLaneView(laneWorker(), {currentEvidence: false}, options).lanes[0].rateAgeSeconds, null);
+  for (const input of [jobs, windowsJobsView(jobs, options), {recent: jobs.recent}]) {
+    assert.equal(windowsLaneView(laneWorker(), input, options).lanes[0].rateAgeSeconds, 12);
+  }
+});
+
+test('Registry details separate degraded lane counts from unknown lanes', () => {
+  const row = registryFixture();
+  row.lanes.forEach(lane => { lane.health = 'degraded'; });
+  assert.equal(layoutModule.registryMachineView(row, {now: 100}).detail, '3 lanes degraded');
+  row.lanes[1].health = 'unknown';
+  assert.equal(layoutModule.registryMachineView(row, {now: 100}).detail, '2 lanes degraded · 1 unknown');
+});
+
+test('Mixed route ages keep current and last-sample contributions separate', () => {
+  const rows = ['in-flight', 'in-flight-stale', 'in-flight-stale'].map(state => ({kind: 'route', state}));
+  const active = activitySummary(rows, {live: true, liveJobsAvailable: false});
+  assert.match(active.line, /1 route running now.*2 routes in flight at the last sample/);
+  assert.match(active.meaning, /2 Nisi Inference routes were in flight/);
+  const withJobs = activitySummary(rows, {live: true, liveJobsAvailable: true});
+  assert.equal(withJobs.line, active.line);
+  assert.equal(Object.fromEntries(withJobs.tiles)['In flight'], '1');
+  const paused = activitySummary(rows, {live: false, liveJobsAvailable: false});
+  assert.equal(paused.line, '3 routes in flight at the last sample');
+});
+
+test('Mixed solid and dashed children keep independent spoke lengths across the angle seam', () => {
+  const hub = {id: 'h', kind: 'runtime', x: 0, y: 0, r: 10};
+  for (const y of [3, -3, 0]) for (const dim of [true, false]) {
+    const nodes = [hub, {id: 'near', kind: 'model', x: 80, y: 0, r: 5}, {id: 'far', kind: 'model', x: 180, y, r: 5}];
+    const web = orbWebLayout(nodes, [{a: 'h', b: 'near', dim}, {a: 'h', b: 'far', flow: !dim}]);
+    const [layout] = web.hubs;
+    for (const node of nodes.slice(1)) {
+      const spoke = layout.spokes.find(s => s.targets.includes(node.id));
+      const short = node.id === 'near' ? dim : !dim;
+      if (!y && node.id === 'far') {
+        assert.equal(web.edgeBends[1], null);
+        continue;
+      }
+      const expected = short ? layout.inner : Math.hypot(node.x, node.y) - node.r - 1;
+      assert.ok(Math.abs(Math.hypot(...spoke.to) - expected) < 1e-6, node.id);
+    }
+  }
+});
+
+test('Web motion rejects invalid durations and stays stopped when draw clears the plan', () => {
+  const frames = [], timers = [];
+  const loop = createWebMotion({now: () => 1, requestFrame: fn => frames.push(fn), setTimer: fn => timers.push(fn),
+    draw: state => { if (state) loop.stop(); }});
+  for (const duration of [undefined, null, NaN, Infinity, -1, 0]) {
+    const plan = {duration, strands: [{}]};
+    loop.poke(plan);
+    loop.pulse(plan);
+    assert.equal(frames.length + timers.length, 0);
+  }
+  loop.poke({duration: 1, strands: [{}]});
+  frames.shift()();
+  assert.equal(frames.length, 0);
+  assert.equal(loop.state.framePending, false);
 });

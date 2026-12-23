@@ -33,6 +33,7 @@ class ArchitectureTests(unittest.TestCase):
         explicit_identity=None,
         expected_sign_calls=None,
         server=None,
+        linked_checkout=False,
     ):
         repo = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory(prefix="agiw-architecture-test-") as temporary:
@@ -155,6 +156,10 @@ else:
             )
             if explicit_identity is not None:
                 environment["MONITOR_SIGN_IDENTITY"] = explicit_identity
+            if linked_checkout:
+                link = root / "checkout"
+                link.symlink_to(repo, target_is_directory=True)
+                repo = link
             result = subprocess.run(
                 ["/bin/bash", str(repo / script)], cwd=repo, env=environment, capture_output=True, text=True, timeout=20
             )
@@ -194,6 +199,11 @@ else:
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("native arm64 macOS terminal", result.stderr)
                 self.assertTrue(all(call[0] == "uname" for call in calls), calls)
+
+    def test_installer_freezes_inputs_through_a_checkout_symlink(self):
+        result, calls = self.run_script("build.sh", linked_checkout=True)
+        self.assertEqual(result.returncode, 97, result.stderr)
+        self.assertTrue(any(call[:2] == ["cargo", "build"] for call in calls))
 
     def test_native_installer_compiles_only_arm64(self):
         result, calls = self.run_script("build.sh")

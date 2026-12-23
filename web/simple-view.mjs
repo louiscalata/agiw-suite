@@ -157,9 +157,10 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
   let pendingView = null;
   let latestRequest = 0;
   const applyView = (next, echo, animate = false) => {
+    if (stopped) return;
     const mine = ++latestRequest;
     const run = () => {
-      if (mine !== latestRequest) return; // a newer request replaced this one before its swap landed
+      if (stopped || mine !== latestRequest) return;
       pendingView = null;
       const changed = root.dataset.view !== next;
       root.dataset.view = next;
@@ -186,11 +187,12 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
   const switcher = document.getElementById('advancedSwitch');
   if (switcher) switcher.addEventListener('click', onSwitch);
   else document.addEventListener?.('click', onSwitch);
-  window.addEventListener('agiw:view', event => {
+  const onView = event => {
     if (event.detail !== 'simple' && event.detail !== 'advanced') return;
     if ((pendingView ?? root.dataset.view) === event.detail) return;
     applyView(event.detail, false, true);
-  });
+  };
+  window.addEventListener('agiw:view', onView);
 
   const studioLive = () => (snapshot?.sources || []).some(source => source.id === 'lmstudio-api' && source.state === 'live');
   const inventoryRows = () => {
@@ -393,6 +395,7 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
   return {
     destroy() {
       stopped = true;
+      window.removeEventListener?.('agiw:view', onView);
       unsubscribe();
       request?.abort();
       clearInterval(timer);

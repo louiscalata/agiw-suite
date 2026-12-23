@@ -423,6 +423,51 @@ fn lone_surrogate_replacement() {
 
 #[test]
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+fn literal_parent_run_id() {
+    let mut oracle = Oracle::new();
+    let doc = parse(r#"{"ingested_at":"then","results":[{"model_id":"m","status":"OK"}]}"#);
+    for name in [
+        "../results.json",
+        "a/../results.json",
+        "a/./results.json",
+        "results.json",
+    ] {
+        oracle.check(
+            "ingest_documents",
+            vec![s(name), doc.clone()],
+            e::ingest_documents(&[(Path::new(name), &doc)], None, false),
+        );
+    }
+    oracle.finish(&[("ingest_documents", 4)]);
+}
+
+#[test]
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
+fn trailing_dot_run_id() {
+    let mut oracle = Oracle::new();
+    let doc = parse(
+        r#"{"ingested_at":"then","model_id":"m","raw_score":0.5,"benchmark":"task","status":"OK"}"#,
+    );
+    for name in [
+        "score.",
+        "score..",
+        ".hidden.",
+        "...",
+        "score.json",
+        "..hidden",
+        "..",
+    ] {
+        oracle.check(
+            "ingest_documents",
+            vec![s(name), doc.clone()],
+            e::ingest_documents(&[(Path::new(name), &doc)], None, false),
+        );
+    }
+    oracle.finish(&[("ingest_documents", 7)]);
+}
+
+#[test]
+// eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
 fn surrogate_run_identifiers_and_input_paths() {
     use agiw_orchestrator_mcp::python_str::{fsdecode, fsencode};
     let mut oracle = Oracle::new();

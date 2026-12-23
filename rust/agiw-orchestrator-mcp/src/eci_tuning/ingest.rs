@@ -51,6 +51,15 @@ pub fn rejected_entry(entry: &Value) -> Result<Value> {
     ]))
 }
 
+// CPython 3.13, Lib/pathlib/_local.py: def name(self)
+fn path_name(path: &Path) -> json::PyStr {
+    match path.components().next_back() {
+        Some(std::path::Component::ParentDir) => json::PyStr::from(".."),
+        Some(std::path::Component::Normal(name)) => python_str::fsdecode(name),
+        _ => json::PyStr::new(),
+    }
+}
+
 #[derive(Default)]
 struct Dataset<'a> {
     frames: usize,
@@ -172,8 +181,7 @@ impl Dataset<'_> {
                 }
             }
         } else if let Some(results) = data.get("results") {
-            let parent =
-                python_str::fsdecode(path.parent().and_then(Path::file_name).unwrap_or_default());
+            let parent = path.parent().map(path_name).unwrap_or_default();
             for row in iter(results)?.iter() {
                 mapping(row)?;
                 let model = row
@@ -269,9 +277,12 @@ fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) 
                 .get("model_id")
                 .filter(|v| v.truthy())
                 .unwrap_or_else(|| get(row, "model"));
-            Value::string(
-                python_str::fsdecode(path.file_stem().unwrap_or_default()) + "::" + &py_str(model),
-            )
+            let name = path_name(path);
+            let stem = match name.rsplit_once(".") {
+                Some((stem, suffix)) if !stem.is_empty() && !suffix.is_empty() => stem,
+                _ => name,
+            };
+            Value::string(stem + "::" + &py_str(model))
         }
         v @ (Value::Object(_) | Value::Array(_)) => {
             return Err(Error::new(

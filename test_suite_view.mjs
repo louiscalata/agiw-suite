@@ -20,6 +20,15 @@ test('retry countdown uses observed_at and clamps at zero', () => {
   assert.equal(formatRetry({limited:true, retry_after_s:2, observed_at:'2026-11-30T20:00:00Z'}, now), '429 retry 0s');
 });
 
+test('retry countdown accepts Unix seconds on the limit or its lane, including zero', () => {
+  const rate = {limited:true, retry_after_s:60};
+  const seconds = now / 1000 - 5;
+  assert.equal(formatRetry({...rate, observed_at:seconds}, now), '429 retry 55s');
+  assert.equal(formatRetry(rate, now, seconds), '429 retry 55s');
+  assert.equal(formatRetry({...rate, observed_at:0}, 5000, 4), '429 retry 55s');
+  assert.equal(formatRetry({...rate, observed_at:seconds}, now + 60000), '429 retry 0s');
+});
+
 test('retry countdown humanizes all duration ranges without zero leading units', () => {
   const expected = [[0,'0s'],[59,'59s'],[3599,'59m'],[3600,'1h 0m'],[90000,'1d 1h']];
   for (const [seconds, label] of expected) {

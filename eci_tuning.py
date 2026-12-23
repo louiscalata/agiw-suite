@@ -133,7 +133,11 @@ def validate_manifest(manifest):
 
 def comparability(row, hint=None):
     # Lenient extraction can never be admitted into the baseline class by a flag.
-    settings = row.get("settings") or {}
+    settings = row.get("settings")
+    if settings is None:
+        settings = {}
+    if not isinstance(settings, dict):
+        raise ValidationError("settings must be an object")
     marker = " ".join(str(row.get(key, "")) for key in ("model_id", "model", "scoring", "protocol", "scorer_id"))
     marker += " " + str(settings.get("scorer_id", ""))
     configuration = str(row.get("configuration_label") or "")
@@ -244,8 +248,6 @@ def normalize_run(row, hint=None, run_id=None):
     if result["machine"] is not None:
         result["machine"] = result["machine"].lower()
     source_settings = row.get("settings") or {}
-    if not isinstance(source_settings, dict):
-        raise ValidationError("settings must be an object")
     result["settings"] = {key: row.get(key, source_settings.get(key)) for key in SETTINGS}
     scorer = result["settings"]["scorer_id"]
     if scorer is not None and scorer not in SCORERS:

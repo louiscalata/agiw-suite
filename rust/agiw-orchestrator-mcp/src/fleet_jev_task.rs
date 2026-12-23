@@ -85,7 +85,8 @@ pub fn timeout_seconds(timeout: &Value, env: &Value) -> f64 {
         Value::Bool(b) => Some(f64::from(*b)),
         v => crate::mem_guard_common::number(Some(v)),
     };
-    n.filter(|s| *s > 0.0).unwrap_or(DEFAULT_TIMEOUT)
+    n.filter(|s| *s > 0.0 && *s <= f64::from(i32::MAX) / 1000.0)
+        .unwrap_or(DEFAULT_TIMEOUT)
 }
 
 // fleet_jev_task.py: def _command(bin_path, args)

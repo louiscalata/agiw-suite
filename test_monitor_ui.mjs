@@ -107,7 +107,7 @@ const canonicalRuntimeGraph=runtimeGraph;runtimeGraph=()=>snapshot?.fleetState?c
   get monitorState(){return {snapshot, connected, paused, graph, monitors: desk()?.monitors};},
   renderActivity,renderActivitySummary,renderVitals,renderSummary,vitalsInput,syncCompactUI,toggleActivity,toggleAbout,closeCompactSidebar,setSidebarOpen,
   rebuildPanel,disclosure,onlineCodeSummary,liveNow,renderInspector,modelControlPollWanted,onlineCodePollWanted,pollOnlineCodeAction,
-  renderModelScope,renderList,setModelScope,
+  renderFleetAttention,renderModelScope,renderList,setModelScope,
   renderAutoUnload,pollAutoUnload,requestAutoUnload,requestModelAction,openActionReview,closeActionReview,confirmActionReview,get autoUnloadState(){return autoUnloadState;},
   requestOnlineCodeAction,updateOnlineCodeMode,updateInferenceFix,openFixInference,closeFixInference,renderMemoryBanner,dismissMemoryBanner,
   get memoryDismissed(){return memoryDismissed;},
@@ -720,7 +720,8 @@ test('Follow-up 2: a paused view never says a PC job is running, even on a 0 s o
   api.renderVitals();
   assert.equal($('vitalActivity').dataset.tone, 'live');
   assert.match($('activityList').querySelector('small').textContent, /^Running now · /);
-  assert.deepEqual([$('activitySummary').dataset.tone, $('activityStatus').textContent], ['live', '1 job running now']);
+  assert.deepEqual([$('activitySummary').dataset.tone, $('activityStatus').textContent], ['live', 'At least 1 job running now']);
+  assert.match($('activityTiles').textContent, /In flightAt least 1/);
 });
 
 test('C: activity rows show both speeds, a hit-token-limit badge and "Answer rejected (invalid)"', () => {
@@ -2368,6 +2369,13 @@ test('auto-unload preflight refuses a stale toggle and an uncertain write is rea
   await settle();
   assert.deepEqual(uncertain.calls.map(call => call.options.method), ['GET', 'GET', 'POST', 'GET']);
   assert.equal(uncertain.$('autoUnloadMode').textContent, 'On');
+  assert.match(uncertain.$('autoUnloadStatus').textContent, /Could not confirm the setting/);
+  const offline = autoUnloadHarness([{status: 200, body: off}, {status: 200, body: off}, new Error('lost'), new Error('offline')]);
+  await offline.api.pollAutoUnload(true);
+  await offline.api.requestAutoUnload({reviewedEnabled: true});
+  await settle();
+  assert.match(offline.$('autoUnloadStatus').textContent, /Could not confirm the setting/);
+  assert.equal(offline.$('autoUnloadToggle').disabled, true);
   assert.equal(uncertain.$('autoUnloadToggle').disabled, false);
 });
 
@@ -3060,4 +3068,70 @@ test('Activity keeps established lower bounds and names truncated history as the
   assert.equal($('activityTiles').textContent,'In flightUnknownAnsweredUnknownFailedUnknownRoutesUnknown');
   assert.match($('activityMeaning').textContent,/Run inventory is stale, ahead of this clock, or has no timestamp\./);
   assert.doesNotMatch($('activityStatus').textContent+$('activityMeaning').textContent,/Nothing running now|Fresh complete router inventory/);
+});
+
+test('Fleet attention drops a blocked pipeline when its source expires', () => {
+  const {api, $} = harness();
+  const source = {id: 'pipeline-router', state: 'live', observationAgeSeconds: 1};
+  api.setFeed({sampledAt: nowSeconds(), sources: [source], pipeline: {status: 'blocked'}});
+  api.renderFleetAttention();
+  assert.match($('attentionReasons').textContent, /workflow blocked/);
+  source.observationAgeSeconds = 31;
+  api.renderFleetAttention();
+  assert.doesNotMatch($('attentionReasons').textContent, /workflow blocked/);
+});
+
+test('Lane inspector rejects impossible slot counts on both hosts', () => {
+  for (const host of ['windows', 'mac']) {
+    for (const [slotsBusy, slotsTotal] of [[3, 2], [-1, 2], [0, -1], [1, 2 ** 53], [1.5, 2]]) {
+      const row = laneModel();
+      Object.assign(row.metadata, { slotsBusy, slotsTotal });
+      assert.equal(laneInspector(row, {host}).pairs.Slots, 'Unknown');
+    }
+  }
+});
+
+test('Lane inspector never calls an explicitly unloaded model loaded', () => {
+  for (const state of ['idle', 'loaded']) {
+    const { body } = laneInspector({ ...laneModel(), state, loaded: false });
+    assert.match(body.querySelector('.panel-summary').textContent, /^Not loaded/);
+  }
+});
+
+test('Windows lane tile shares the summary fallback for a missing busy count', () => {
+  const { api, body } = drawerHarness();
+  api.setFeed({ ...pcSnapshot(nowSeconds(), {}), windowsWorker: pcWorker() });
+  api.select('windows-lane:fast');
+  const {lane} = api.graph.nodes.find(node => node.id === 'windows-lane:fast');
+  lane.busy = null;
+  api.renderInspector();
+  assert.match(body.textContent, /Up · activity unknown/);
+  assert.match(body.textContent, /SlotsUnknown/);
+});
+
+test('A processing signal with complete zero route counts is inconsistent', () => {
+  const {api, $} = harness();
+  api.setFeed({...pcSnapshot(nowSeconds(), {}), onlineCodeMode: {...concurrentMode(),
+    runCountsComplete: true, runCounts: {running: 0, queued: 0}, activeRuns: [], queuedRuns: []}});
+  api.updateOnlineCodeMode();
+  assert.match($('onlineCodeStatus').textContent, /inconsistent/i);
+  assert.match($('onlineCodeMeaning').textContent, /0 running · 0 queued/);
+  assert.doesNotMatch($('onlineCodeLabel').textContent + $('onlineCodeTiles').textContent, /processing/i);
+  assert.doesNotMatch($('onlineCodeMode').className, /blinking/);
+});
+
+test('The initial action status gets one bounded retry on the polling interval', async () => {
+  for (const recover of [true, false]) {
+    const {api, reply, fetches, $} = netHarness();
+    api.setFeed(pcSnapshot(nowSeconds(), {}));
+    reply.status = 'invalid';
+    await api.pollOnlineCodeAction();
+    assert.equal(api.onlineCodePollWanted(), true);
+    if (recover) reply.status = 'idle';
+    for (let i = 0; i < 4; i++) await api.pollOnlineCodeAction();
+    assert.equal(fetches.length, 2);
+    $('onlineCodeDetails').hidden = false;
+    await api.pollOnlineCodeAction();
+    assert.equal(fetches.length, 3);
+  }
 });

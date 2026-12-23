@@ -442,6 +442,7 @@ fn windows_evidence_parity() {
         vec![s(r#"{"v":1,"v":1}"#)],
         vec![s(r#"{"v":1,"event":[]}"#)],
         vec![s(r#"{"v":1,"unix":NaN}"#), Null],
+        vec![serialized(&enqueued); 2001],
         tail,
     ] {
         compare(&mut oracle, &case(&mut rng, lines));

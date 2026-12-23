@@ -221,13 +221,18 @@ fn response(stream: impl Read, optional: bool, array: bool, head: bool) -> Adapt
         chunked(&mut reader)?
     } else {
         let limit = MAX_RESPONSE_BYTES + 1;
-        let size = header("content-length")
+        let declared = header("content-length")
             .and_then(python_str::int_from_str)
+            .filter(|&n| n >= 0);
+        let size = declared
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or(limit)
             .min(limit);
         let mut bytes = vec![];
         reader.take(size as u64).read_to_end(&mut bytes)?;
+        if declared.is_some() && bytes.len() < size {
+            return Err(AdapterError::response("incomplete HTTP response"));
+        }
         bytes
     };
     if body.len() > MAX_RESPONSE_BYTES {

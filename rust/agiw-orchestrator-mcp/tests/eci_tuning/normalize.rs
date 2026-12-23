@@ -93,6 +93,8 @@ fn run_row(rng: &mut XorShift64Star, base: &Value, i: usize, value: &Value) -> V
         }
         30 => row.set("reason", s("AGIW_FAST_CHECK")),
         31 => row.set("scoring", s("pipecfg")),
+        32 => row.set("settings", Value::Array(vec![])),
+        33 => row.set("settings", Value::Array(vec![num(1)])),
         _ => {
             score_maps(rng, &mut row);
             let key = match rng.below(5) {

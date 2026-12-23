@@ -301,6 +301,26 @@ fn validation_matches_python() {
 
 #[test]
 // inference_stats.py: def public_map(document)
+fn projected_edge_limit() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    let mut router = lane("pc:router", "pc", "router");
+    let model = parse(r#"{"id":"m","upstream":"http://host:19196"}"#);
+    router.set("models", Array(vec![model; 16]));
+    let mut nodes = vec![router];
+    for i in 1..=17 {
+        let mut node = lane(&i.to_string(), "pc", "llama");
+        node.set("endpoint", Value::string("host:19196"));
+        nodes.push(node);
+        if i >= 16 {
+            public(&mut cases, document(nodes.clone(), vec![]));
+        }
+    }
+    cases.compare();
+}
+
+#[test]
+// inference_stats.py: def public_map(document)
 fn public_map_matches_python() {
     python_version::require_python();
     let (mut rng, n) = corpus();

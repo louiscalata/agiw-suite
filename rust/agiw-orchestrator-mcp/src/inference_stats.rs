@@ -679,12 +679,18 @@ pub fn public_map(document: &Value) -> Option<Value> {
         }
         copied.push(node);
     }
-    let edges = edges_for(&copied).expect("validated map nodes");
-    Some(Value::object(vec![
+    let mut edges = edges_for(&copied).ok()?;
+    let truncated = edges.len() > MAX_MAP_EDGES;
+    edges.truncate(MAX_MAP_EDGES);
+    let mut result = Value::object(vec![
         ("schema", Value::string(MAP_SCHEMA)),
         ("nodes", Array(copied)),
         ("edges", Array(edges)),
-    ]))
+    ]);
+    if truncated {
+        result.set("edgesTruncated", Value::Bool(true));
+    }
+    Some(result)
 }
 
 // inference_stats.py: def expire_map(document, now)
