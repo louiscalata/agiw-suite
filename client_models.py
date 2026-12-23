@@ -22,11 +22,16 @@ from typing import Any
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}\Z")
 _MAX_FILES = 4
 _MAX_TAIL = 512 * 1024
-# Busy Codex sessions write a turn_context (the model identity) far less often
-# than tool records. One deeper bounded scan per session file finds the latest
-# one; the result is remembered by file identity because sessions only append.
+# Directory order is not recency. Compare every name, and stop as unknown once
+# the listing is no longer a complete order.
+_MAX_SCAN_ENTRIES = 4096
+# One sample budget, split so one large folder cannot spend the next reader's time.
+_SAMPLE_BUDGET_SECONDS = 0.35
+_CLIENTS = ("claude", "codex", "opencode", "cursor", "grok")
+# Last turn_context and the file size it covered. Sessions append, so a larger
+# file may hold a newer context past the previous end; the same size is not reread.
 _MAX_CODEX_DEEP_TAIL = 8 * 1024 * 1024
-_CODEX_DEEP: dict[tuple[int, int], list[tuple[str, float, str]]] = {}
+_CODEX_DEEP: dict[tuple[int, int], tuple[int, list[tuple[str, float, str]]]] = {}
 _MAX_LINE = 256 * 1024
 _CACHE_SECONDS = 2.5
 _cache: tuple[float, tuple[list[dict], list[dict]]] | None = None
@@ -279,51 +284,124 @@ def _timestamp(value: Any) -> float | None:
         return None
 
 
-def _recent_files(root: Path, *, codex: bool, deadline: float) -> list[Path]:
+class _ScanIncompleteError(Exception):
+    """The listing stopped before every name could be ordered by mtime."""
+
+
+def _lstat_candidate(path: Path, root: Path, *, directory: bool = False):
+    """Return lstat for an accepted path. None means the path is rejected.
+
+    OSError propagates. `_safe` hides that failure, and a skipped name can be
+    newer than every file that was readable.
+    """
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return None
+    current = root
+    info = current.lstat()
+    if stat.S_ISLNK(info.st_mode) or _is_windows_reparse_point(current):
+        return None
+    if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+        return None
+    for part in relative.parts:
+        current /= part
+        info = current.lstat()
+        if stat.S_ISLNK(info.st_mode) or _is_windows_reparse_point(current):
+            return None
+        if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+            return None
+    if directory:
+        return info if stat.S_ISDIR(info.st_mode) else None
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+        return info
+    return None
+
+
+def _bounded_entries(directory: Path, deadline: float):
+    """Yield a complete listing, or raise when the cap or the deadline hits."""
+    try:
+        with os.scandir(directory) as entries:
+            for index, entry in enumerate(entries):
+                if index >= _MAX_SCAN_ENTRIES or time.monotonic() >= deadline:
+                    raise _ScanIncompleteError
+                yield entry
+    except OSError:
+        raise _ScanIncompleteError from None
+
+
+def _child_directories(root: Path, deadline: float) -> list[Path]:
+    found = []
+    for entry in _bounded_entries(root, deadline):
+        path = Path(entry.path)
+        try:
+            info = _lstat_candidate(path, root, directory=True)
+        except OSError:
+            raise _ScanIncompleteError from None
+        if info is not None:
+            found.append(path)
+    return found
+
+
+def _jsonl_candidates(directory: Path, root: Path, deadline: float) -> list[tuple[float, Path]]:
+    found = []
+    for entry in _bounded_entries(directory, deadline):
+        if not entry.name.endswith(".jsonl"):
+            continue
+        path = Path(entry.path)
+        try:
+            info = _lstat_candidate(path, root)
+        except OSError:
+            raise _ScanIncompleteError from None
+        if info is not None:
+            found.append((info.st_mtime, path))
+    return found
+
+
+def _recent_files(root: Path, *, codex: bool, deadline: float) -> list[Path] | None:
+    """Newest session files, or None when their order is not fully known."""
     if not _safe(root, root, directory=True):
         return []
     candidates: list[tuple[float, Path]] = []
-    if codex:
-        dates = [dt.date.today() - dt.timedelta(days=i) for i in range(4)]
-        directories = [root / d.strftime("%Y/%m/%d") for d in dates]
-    else:
-        directories = []
-        try:
-            with os.scandir(root) as entries:
-                for i, entry in enumerate(entries):
-                    if i >= 128 or time.monotonic() >= deadline:
-                        break
-                    directory = Path(entry.path)
-                    if _safe(directory, root, directory=True):
-                        directories.append(directory)
-        except OSError:
-            return []
-    for directory in directories:
-        if time.monotonic() >= deadline:
-            break
-        # Codex day directories need not be contiguous. A missing current day
-        # must not hide yesterday's otherwise valid session records.
-        if not _safe(directory, root, directory=True):
-            continue
-        try:
-            with os.scandir(directory) as entries:
-                for i, entry in enumerate(entries):
-                    if i >= 256 or time.monotonic() >= deadline:
-                        break
-                    if not entry.name.endswith(".jsonl"):
-                        continue
-                    path = Path(entry.path)
-                    if _safe(path, root):
-                        candidates.append((entry.stat(follow_symlinks=False).st_mtime, path))
-        except OSError:
-            continue
+    try:
+        if codex:
+            directories = []
+            today = dt.date.today()
+            for offset in range(4):
+                if time.monotonic() >= deadline:
+                    raise _ScanIncompleteError
+                day = root / (today - dt.timedelta(days=offset)).strftime("%Y/%m/%d")
+                # A missing day is normal. A stat failure is not: another day
+                # could be older than the one that could not be read.
+                try:
+                    info = _lstat_candidate(day, root, directory=True)
+                except FileNotFoundError:
+                    continue
+                except NotADirectoryError:
+                    continue
+                except OSError:
+                    raise _ScanIncompleteError from None
+                if info is not None:
+                    directories.append(day)
+        else:
+            directories = _child_directories(root, deadline)
+        for directory in directories:
+            candidates.extend(_jsonl_candidates(directory, root, deadline))
+    except _ScanIncompleteError:
+        return None
     candidates.sort(reverse=True)
     return [path for _, path in candidates[:_MAX_FILES]]
 
 
-def _tail_records(path: Path, root: Path, limit: int = _MAX_TAIL) -> list[dict[str, Any]]:
+def _read_bounded_tail(path: Path, root: Path, limit: int) -> tuple[list[dict[str, Any]], int | None]:
+    """Records from the last `limit` bytes, and the size that window ended at.
+
+    The size is None when the file is not an accepted regular file. Callers
+    that remember a Codex context store this size so a later append can start
+    after the bytes already covered.
+    """
     if not _safe(path, root):
-        return []
+        return [], None
     before = path.lstat()
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
@@ -334,9 +412,9 @@ def _tail_records(path: Path, root: Path, limit: int = _MAX_TAIL) -> list[dict[s
             or not stat.S_ISREG(info.st_mode)
             or info.st_nlink != 1
         ):
-            return []
+            return [], None
         if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
-            return []
+            return [], None
         size = info.st_size
         os.lseek(fd, max(0, size - limit), os.SEEK_SET)
         chunks, total = [], 0
@@ -361,12 +439,50 @@ def _tail_records(path: Path, root: Path, limit: int = _MAX_TAIL) -> list[dict[s
                     records.append(value)
             except (UnicodeError, ValueError):
                 continue
+    return records, size
+
+
+def _tail_records(path: Path, root: Path, limit: int = _MAX_TAIL) -> list[dict[str, Any]]:
+    records, _size = _read_bounded_tail(path, root, limit)
     return records
 
 
-def _file_observations(root: Path, client: str, deadline: float) -> list[tuple[str, float, str]]:
+def _codex_deep_context(path: Path, root: Path, deadline: float) -> list[tuple[str, float, str]]:
+    """Last remembered turn_context. Reread only when the covered size changes."""
+    info = path.lstat()
+    key = (info.st_dev, info.st_ino)
+    size = info.st_size
+    cached = _CODEX_DEEP.get(key)
+    if cached is not None and cached[0] == size:
+        return cached[1]
+    # The tail no longer matches the remembered file. Reusing it would keep
+    # the older context after a model change that has already scrolled off.
+    if time.monotonic() >= deadline:
+        return []
+    previous = cached[1] if cached is not None else []
+    if cached is None or size < cached[0] or size - cached[0] > _MAX_CODEX_DEEP_TAIL:
+        limit = _MAX_CODEX_DEEP_TAIL
+        from_scratch = True
+    else:
+        # The added bytes plus one maximum parsed line, so a record split
+        # across the previous end is still inside the window.
+        limit = min(_MAX_CODEX_DEEP_TAIL, size - cached[0] + _MAX_LINE)
+        from_scratch = False
+    _records, scanned = _read_bounded_tail(path, root, limit)
+    if scanned is None:
+        return []
+    found = _codex_turn_contexts(_records)
+    chosen = found[-1:] if from_scratch or found else previous
+    _CODEX_DEEP[key] = (scanned, chosen)
+    return chosen
+
+
+def _file_observations(root: Path, client: str, deadline: float) -> list[tuple[str, float, str]] | None:
+    selected = _recent_files(root, codex=client == "codex", deadline=deadline)
+    if selected is None:
+        return None
     observations = []
-    for path in _recent_files(root, codex=client == "codex", deadline=deadline):
+    for path in selected:
         if time.monotonic() >= deadline:
             break
         try:
@@ -375,12 +491,7 @@ def _file_observations(root: Path, client: str, deadline: float) -> list[tuple[s
             continue
         if client == "codex" and not any(r.get("type") == "turn_context" for r in records):
             try:
-                info = path.lstat()
-                key = (info.st_dev, info.st_ino)
-                if key not in _CODEX_DEEP and time.monotonic() < deadline:
-                    deep = _codex_turn_contexts(_tail_records(path, root, _MAX_CODEX_DEEP_TAIL))
-                    _CODEX_DEEP[key] = deep[-1:]
-                observations.extend(_CODEX_DEEP.get(key, []))
+                observations.extend(_codex_deep_context(path, root, deadline))
             except OSError:
                 pass
             continue
@@ -587,10 +698,13 @@ def collect_clients(
                     source["state"] = "recorded"
             return clients, sources
     paths = _roots() if roots is None else roots
-    deadline = time.monotonic() + 0.35
     results = []
     sources = []
-    for client in ("claude", "codex", "opencode", "cursor", "grok"):
+    share = _SAMPLE_BUDGET_SECONDS / len(_CLIENTS)
+    finish = time.monotonic() + _SAMPLE_BUDGET_SECONDS
+    # Claude has the largest folders, so it is read last and gets all the time the others left.
+    for client in sorted(_CLIENTS, key=lambda name: name == "claude"):
+        deadline = finish if client == "claude" else time.monotonic() + share
         try:
             if client == "opencode":
                 observations = _opencode_observations(paths[client], deadline)
@@ -601,6 +715,8 @@ def collect_clients(
                 observations = []
             else:
                 observations = _file_observations(paths[client], client, deadline)
+            if observations is None:
+                observations = []
             row, source = _project(client, observations, sampled)
             if client == "cursor":
                 cursor_path = paths.get(client)
@@ -632,6 +748,8 @@ def collect_clients(
         )
         results.append(row)
         sources.append(source)
+    results.insert(0, results.pop())
+    sources.insert(0, sources.pop())
     if roots is None and subagent_feed_path is None:
         _cache = (time.monotonic(), copy.deepcopy((results, sources)))
     return results, sources
