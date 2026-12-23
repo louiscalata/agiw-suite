@@ -1,0 +1,32 @@
+import codecs
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+assert Path.home() == Path(sys.argv[2])
+for line in sys.stdin:
+    signal.alarm(15)
+    binary, encoding, start, end = json.loads(line)
+    points = range(start, end)
+    summary = "\x01\x02".join(map(chr, points))
+    data = {"machines": [], "fleetState": {"summary": summary}}
+    Path("summary.json").write_bytes(json.dumps(data).encode())
+    env = dict(os.environ, PYTHONIOENCODING=encoding + ":namereplace")
+    child = subprocess.run([binary, "--fixture"], input=b"", capture_output=True,
+                           env=env, timeout=5, check=True)
+    assert not child.stderr and child.stdout.endswith(b"\n")
+    output = child.stdout[:-1].split(b"\x01\x02")
+    differences = []
+    for point, actual in zip(points, output, strict=True):
+        char = chr(point)
+        expected = char.encode(encoding, "namereplace")
+        if point >= (128 if encoding == "ascii" else 256):
+            error = UnicodeEncodeError(encoding, char, 0, 1, "ordinal not in range")
+            replacement, stop = codecs.namereplace_errors(error)
+            assert stop == 1 and replacement.encode("ascii") == expected, f"U+{point:04X}"
+        if actual != expected and len(differences) < 8:
+            differences.append([f"U+{point:04X}", expected.hex(" "), actual.hex(" ")])
+    print(json.dumps(differences), flush=True)

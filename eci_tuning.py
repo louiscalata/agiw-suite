@@ -133,7 +133,11 @@ def validate_manifest(manifest):
 
 def comparability(row, hint=None):
     # Lenient extraction can never be admitted into the baseline class by a flag.
-    settings = row.get("settings") or {}
+    settings = row.get("settings")
+    if settings is None:
+        settings = {}
+    if not isinstance(settings, dict):
+        raise ValidationError("settings must be an object")
     marker = " ".join(str(row.get(key, "")) for key in ("model_id", "model", "scoring", "protocol", "scorer_id"))
     marker += " " + str(settings.get("scorer_id", ""))
     configuration = str(row.get("configuration_label") or "")
@@ -244,8 +248,6 @@ def normalize_run(row, hint=None, run_id=None):
     if result["machine"] is not None:
         result["machine"] = result["machine"].lower()
     source_settings = row.get("settings") or {}
-    if not isinstance(source_settings, dict):
-        raise ValidationError("settings must be an object")
     result["settings"] = {key: row.get(key, source_settings.get(key)) for key in SETTINGS}
     scorer = result["settings"]["scorer_id"]
     if scorer is not None and scorer not in SCORERS:
@@ -301,7 +303,7 @@ def normalize_run(row, hint=None, run_id=None):
     normalized = row.get("normalized_scores") or {}
     if not all(isinstance(obj, dict) for obj in (components, raw, normalized)):
         raise ValidationError("component score maps must be objects")
-    for name in components.keys() | raw.keys() | normalized.keys():
+    for name in sorted(components.keys() | raw.keys() | normalized.keys()):
         component = components.get(name, {})
         if not isinstance(component, dict):
             component = {"score": component}
@@ -323,17 +325,34 @@ def normalize_run(row, hint=None, run_id=None):
             and not row.get("partial", False),
         }
     if result["benchmark"] and result["aggregate_score"] is not None:
-        result["components"][result["benchmark"]] = {
+        admitted = result["source_status"] == "OK" and result["admitted_score"] is not None and not result["partial"]
+        entry = {
             "score": result["aggregate_score"],
             "normalized_score": None,
             "n": result["n"],
             "stderr": result["stderr"],
             "scorer_id": scorer,
             "prompt_template_id": result["settings"]["prompt_template_id"],
-            "admitted": result["source_status"] == "OK"
-            and result["admitted_score"] is not None
-            and not result["partial"],
+            "admitted": admitted,
         }
+        explicit = result["components"].get(result["benchmark"])
+        if explicit is not None:
+            declared = components.get(result["benchmark"])
+            excluded = isinstance(declared, dict) and declared.get("admitted") is False
+            agrees = explicit["score"] in (None, result["aggregate_score"])
+            # A score that disagrees must not displace an admitted aggregate or bring its own values along.
+            if agrees or not admitted or excluded:
+                entry["normalized_score"] = explicit["normalized_score"]
+                if explicit["score"] is not None:
+                    entry["score"] = explicit["score"]
+                for key in ("n", "stderr"):
+                    if explicit[key] is not None or not agrees:
+                        entry[key] = explicit[key]
+                for key in ("scorer_id", "prompt_template_id"):
+                    if explicit[key] is not None:
+                        entry[key] = explicit[key]
+                entry["admitted"] = admitted and not excluded
+        result["components"][result["benchmark"]] = entry
     return result
 
 
@@ -457,7 +476,7 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     items.append(normalize_item(row))
                 elif "raw_score" in row:
                     # Validate every source component before aggregation can drop it.
-                    comparability(row, hint)
+                    component_class = comparability(row, hint)
                     component_protocol = eci_protocol(row)
                     model = row.get("model_id") or row.get("model")
                     key = row.get("run_id") or f"{path.stem}::{model}"
@@ -473,6 +492,10 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     name = text(row.get("benchmark"), "benchmark", True)
                     if name in target["components"]:
                         raise ValidationError("duplicate extra score benchmark")
+                    if component_class != "unclassified":
+                        if comparability(target, hint) not in ("unclassified", component_class):
+                            raise ValidationError("extra-score comparability conflict")
+                        target["comparability_class"] = component_class
                     if target["components"]:
                         # The run was copied from its first row; these belong to components only.
                         # scorer_id stays: comparability() reads it to keep lenient runs out of baseline.
@@ -1105,7 +1128,10 @@ def main(argv=None):
             p.add_argument("--write", action="store_true", help="Explicitly write the displayed diff")
     args = parser.parse_args(argv)
     try:
-        data = ingest(args.inputs or [CATALOG], args.comparability)
+        data = None
+        # A bare status reports the configured or bundled source; a named class still asserts over the catalog.
+        if args.command != "status" or args.inputs or args.comparability:
+            data = ingest(args.inputs or [CATALOG], args.comparability)
         if getattr(args, "manifest", None):
             manifest = load(args.manifest)
             validate_manifest(manifest)

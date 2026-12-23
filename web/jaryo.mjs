@@ -293,8 +293,11 @@ export function mountChoicePipeline(host, config) {
       const group=groups.get(step.group); group.body.hidden=false; group.toggle.setAttribute('aria-expanded','true');
     }
   };
-  const select = (step, focus=false) => {
+  const updateSelection = step => {
     reveal(step); selected=step; paint(); config.onSelect?.(step.id);
+  };
+  const select = (step, focus=false) => {
+    updateSelection(step);
     if (media.matches) { opener=buttons.get(step.id); inspector.append(controls); if (!inspector.open) inspector.showModal(); title.focus(); }
     else if (focus) buttons.get(step.id)?.focus();
   };
@@ -394,7 +397,9 @@ export function mountChoicePipeline(host, config) {
     if (!['ArrowDown','ArrowRight','ArrowUp','ArrowLeft','Home','End'].includes(event.key)) return;
     const current=steps.findIndex(step => buttons.get(step.id)===doc.activeElement); if(current<0) return;
     event.preventDefault(); const delta=['ArrowDown','ArrowRight'].includes(event.key)?1:-1;
-    const next=event.key==='Home'?0:event.key==='End'?steps.length-1:(current+delta+steps.length)%steps.length; select(steps[next],true);
+    const next=event.key==='Home'?0:event.key==='End'?steps.length-1:(current+delta+steps.length)%steps.length;
+    updateSelection(steps[next]);
+    buttons.get(steps[next].id).focus();
   });
   if (selected) reveal(selected);
   paint(); layout(); media.addEventListener?.('change',layout);

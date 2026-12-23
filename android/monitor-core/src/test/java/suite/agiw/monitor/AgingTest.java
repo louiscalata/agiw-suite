@@ -9,6 +9,12 @@ public final class AgingTest {
         long observed = Instant.parse("2026-11-06T20:00:00Z").toEpochMilli();
         Board sample = Board.read("{\"schemaVersion\":1,\"observedAt\":\"2026-11-06T20:00:00Z\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]}}", Instant.ofEpochMilli(observed));
         String payload = "{\"schemaVersion\":1,\"observedAt\":\"2026-11-06T20:00:00Z\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]}}";
+        Board unsupported = Board.read(payload.replace(sample.observed, Instant.MAX.toString()), Instant.EPOCH);
+        check(unsupported.process.equals("UNKNOWN") && unsupported.connect.equals("NONE"), "observation outside epoch milliseconds");
+        check(Board.read(payload, Instant.MIN).process.equals("UNKNOWN"), "clock outside epoch milliseconds");
+        check(Board.read(payload, Instant.ofEpochMilli(Long.MIN_VALUE)).process.equals("UNKNOWN"), "sample age overflow");
+        Instant last = Instant.ofEpochMilli(Long.MAX_VALUE);
+        check(Board.read(payload.replace(sample.observed, last.toString()), last).process.equals("IDLE"), "last supported millisecond");
         check(Board.read(payload, Instant.ofEpochMilli(observed + 30_000L)).process.equals("IDLE"), "parse freshness boundary");
         Board parsedStale = Board.read(payload, Instant.ofEpochMilli(observed + 30_001L));
         check(parsedStale.process.equals("STALE") && parsedStale.detail.equals("Sample is 30s from the clock used by this client. Stale is not idle and not unknown."), "parse stale words");

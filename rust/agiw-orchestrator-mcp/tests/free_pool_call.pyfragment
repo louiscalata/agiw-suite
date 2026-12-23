@@ -1,0 +1,301 @@
+import contextlib
+import datetime
+import http.client
+import io
+import json
+import os
+import stat
+from types import SimpleNamespace
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch
+from agiw import free_pool_call as f
+
+class Clock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2024, 1, 1, 0, 0, 0, 123456, tz)
+
+f.datetime = SimpleNamespace(datetime=Clock, timezone=datetime.timezone)
+f.time.time_ns = lambda: 1704067200123456000
+f.os.getpid = lambda: 42
+os.environ["COLUMNS"] = "80"
+sys.argv[0] = "free_pool_call.py"
+
+def result(fn, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            value = ["ok", fn(*args)]
+        except f.Refused as ex:
+            value = [type(ex).__name__.upper(), str(ex), ex.code, ex.exit_code, ex.detail]
+        except SystemExit as ex:
+            value = ["SYSTEMEXIT", str(ex), ex.code]
+        except Exception as ex:
+            value = [type(ex).__name__.upper(), str(ex)]
+    return [value, out.getvalue(), err.getvalue()]
+
+def logic(c):
+    cfg, req, state, row, body = [c[k] for k in ("cfg", "req", "state", "row", "body")]
+    model, key, group = c["model"], c["key"], c["group"]
+    t, path, meta = c["t"], c["path"], c["meta"]
+    with patch.object(f, "load_routing", return_value=cfg):
+        return [
+            result(f._contains_secret,t),result(f.check_name,path),result(f._is_log_line,t),
+            result(f.check_text,t),result(f.canon_project,t),result(f.gate,[path],t,meta),
+            result(f.content_gate,path,t,meta),result(f.model_base,model),
+            result(f.hard_block_reason,cfg,model),result(f.resolve_model,cfg,model),
+            result(f.classify_group,cfg,model),result(f.normalize_group,cfg,group),
+            result(f.request_caps,cfg,key),result(f.utc_day),result(f._row_day,row),
+            result(f._row_tokens,row),result(f._pools,cfg,group),result(f.estimate_input,t,cfg),
+            result(f.worst_cost,cfg,key,req["est_in"],req["max_out"]),
+            result(f.candidates,cfg,req["kind"],req["model"]),result(f.block_reason,cfg,key,req,state),
+            result(f.size_or_budget_reason,cfg,key,req,state),result(f.plan,cfg,req,state),
+            result(f._credit_error,c["status"],body),result(f.output_text,body),
+            result(f._served_ok,cfg["models"][key],model),result(f.check_model,model,state["disabled"]),
+            result(f._NoRedirect().redirect_request, None,None,None,None,None,None),
+        ]
+
+def fake_send(request, timeout):
+    conn = http.client.HTTPConnection("fixture.invalid")
+    conn.putrequest(request.get_method(), request.selector)
+    for name, value in request.header_items():
+        conn.putheader(name, value)
+    assert request.get_header("Authorization") == "Bearer fixture"
+    trace.append([request.get_method(),request.full_url,request.data.decode(),timeout,request.get_header("Openai-project"),request.get_header("Openai-organization")])
+    payload = io.BytesIO(c["answer"].encode() * c.get("repeat", 1))
+    if c["status"] == -1:
+        raise TimeoutError()
+    if c["status"] == -2:
+        raise urllib.error.URLError("offline")
+    if c["status"] == -3:
+        raise urllib.error.URLError(TimeoutError())
+    if c["status"] != 200:
+        headers = {"Content-Length": str(len(payload.getbuffer()))}
+        raise urllib.error.HTTPError("fixture", c["status"], "", headers, payload)
+    return payload
+
+def text_cases(c):
+    return [result(f.check_text, c["t"]), result(f._row_day, c["row"])]
+
+def headers(c):
+    with patch.object(f, "_urlopen", fake_send), patch.object(f, "load_api_key", return_value=c.get("sample", "fixture")):
+        return [result(f.post, c["machine"], "a", "sample", 500, 120.0), trace]
+
+def cli(c):
+    os.environ["COLUMNS"] = c.get("columns", "80")
+    directory = Path(c["dir"])
+    directory.mkdir()
+    f.HERE = directory
+    f.ROUTING_FILE = directory / "routing.json"
+    f.MACHINE_FILE = directory / "machine.json"
+    f.ROUTING_FILE.write_text(c["routing"])
+    f.MACHINE_FILE.write_text(c["machine"])
+    for name, value in c["files"].items():
+        (directory / name).write_text(value)
+    f._urlopen = fake_send
+    f.load_api_key = lambda machine: "fixture" if c["availability"] else ""
+    args = c["argv"]
+    parsed = result(lambda: vars(f.parse_args(args)))
+    if c["op"] == "call":
+        cfg = f.load_routing()
+        machine = f.load_machine(cfg)
+        opts = f.parse_args(args)
+        req = f._request(cfg, opts, opts.prompt, {"project":"nisi"})
+        opts.record = ["a","12"]
+        reservation = result(f._reserve,cfg,machine,req)
+        route = [{"model":"a","chosen":True}]
+        response = result(f._record_response,cfg,machine,req,"a","sample",route,c["response"])
+        send = result(f.post,machine,"a",opts.prompt,500,120.0,"low")
+        called = result(f.call,cfg,machine,req)
+        external = result(f._record_external,cfg,machine,opts)
+        ran = result(f.run,["--budget-only"])
+        return [reservation,response,send,called,external,ran,trace,{p.name:p.read_bytes().decode() for p in directory.iterdir() if p.is_file()}]
+    if c.get("no_home"):
+        with patch.dict(os.environ, {}, clear=True), patch("pwd.getpwuid", side_effect=KeyError):
+            os.environ["COLUMNS"] = "80"
+            executed = result(f.main, args)
+    else:
+        executed = result(f.main, args)
+    return [parsed,executed,trace,{p.name:p.read_bytes().decode() for p in directory.iterdir() if p.is_file()}]
+
+def files(c):
+    root = Path(c["dir"])
+    root.mkdir()
+    f.HERE = root
+    f.ROUTING_FILE = root / "routing.json"
+    f.MACHINE_FILE = root / "machine.json"
+    f.ROUTING_FILE.write_text(c["routing"])
+    f.MACHINE_FILE.write_text(c["machine"])
+    for name, value in c["files"].items():
+        (root / name).write_text(value)
+    cfg = c["cfg"]
+    machine = f.load_machine(cfg)
+    args = f.parse_args(c["argv"])
+    names, prompt = f._read_prompt(args)
+    req = f._request(cfg,args,prompt,{})
+    reservation = "sample"
+    with f._Lock(root):
+        def conflict():
+            with f._Lock(root,0):
+                pass
+        busy = result(conflict)
+    return [result(f.load_routing),result(f.load_machine,cfg),result(f.load_task_json,c["dir"]+"/task.json"),
+            result(f._local_path,"./spec/../text"),result(lambda:list(f.load_routing_kinds())),
+            result(f._read_rows,root / "legacy"),result(f.ledger_paths,machine),result(f.usage_today,cfg,machine),
+            result(f.load_disabled,machine),result(f.credit_blocked,machine),result(f._budget_report,cfg,machine),
+            result(f._read_prompt,args),result(f._request,cfg,args,prompt,{}),result(f._check_real_call,args,req),
+            result(f._offline,cfg,machine,args,req),result(f._base_row,cfg,machine,req,"a"),busy,
+            result(f._write,req),result(f._append,root / "appended",req),
+            result(f.disable_for_day,machine,"b",{"cause":"fixture"}),result(f.mark_credit_exhausted,machine,402),
+            result(f.credit_blocked,machine),result(f.load_disabled,machine),
+            result(f._finish,cfg,machine,req,"a",reservation),result(f.usage_today,cfg,machine),
+            result(lambda:f.utc_now().isoformat()),{p.name:p.read_bytes().decode() for p in root.iterdir()}]
+
+def disable(c):
+    from concurrent.futures import ThreadPoolExecutor
+    from tempfile import TemporaryDirectory
+    from threading import Barrier
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "disabled.json"
+        machine = {"disabled_file": str(path), "receipts_dir": str(root / "one")}
+        peer = dict(machine, receipts_dir=str(root / "two"))
+        detail = c["detail"]
+        observed = []
+
+        def snapshot():
+            return {p.name: p.read_text() for p in root.iterdir()}
+
+        if c["mode"] == "unreadable":
+            # A symlink loop fails even when the tests run as root.
+            path.symlink_to(path.name)
+            observed.append(result(f.disable_for_day, machine, "a", detail))
+            observed.append(path.is_symlink())
+            path.unlink()
+        elif c["mode"] == "invalid-utf8":
+            path.write_bytes(b"\xff")
+            observed.append(result(f.disable_for_day, machine, "a", detail))
+        elif c["mode"] == "replace":
+            path.write_text(c["before"])
+            exclusive = f._exclusive
+
+            def fail(src, dst):
+                observed.append(src == f"{path}.{os.getpid()}.{f.time.time_ns()}.tmp" and dst == str(path))
+                observed.append(Path(src).read_text())
+                with patch.object(f, "_exclusive", lambda p: exclusive(p, wait_s=0.05)):
+                    observed.append(result(f.disable_for_day, peer, "b", detail))
+                raise FileNotFoundError()
+
+            with patch.object(f.os, "replace", side_effect=fail):
+                observed.append(result(f.disable_for_day, machine, "a", detail))
+            observed.append(snapshot())
+            observed.append(result(f.disable_for_day, peer, "b", detail))
+        else:
+            path.write_text(c["before"])
+            ready = Barrier(2)
+
+            def writer(target, model):
+                ready.wait(timeout=5)
+                f.disable_for_day(target, model, detail)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                a = pool.submit(writer, machine, "A-2024-01-01")
+                b = pool.submit(writer, machine if c["mode"] == "same" else peer, "B")
+                a.result(timeout=20)
+                b.result(timeout=20)
+        return [observed, stat.S_IMODE((root / "disabled.json.lock").stat().st_mode), snapshot()]
+
+def surrogate_fields(c):
+    cfg, args, req, machine, state = (c[k] for k in ("cfg", "args", "req", "machine", "state"))
+    key = req["model"]
+    group = cfg["models"][key]["group"]
+    alias = cfg["groups"][group]["legacy_names"][0]
+    entry = cfg["models"][key]
+    f.HERE = Path(c["dir"])
+    bad_price = dict(cfg, models={key:dict(entry, price_usd_per_1m=[key,3])})
+    bad_ceiling = dict(cfg, groups={group:{"fleet_ceiling":key}})
+    bad_margin = dict(cfg, limits={"near_cap_margin":key})
+    bad_caps = dict(cfg, limits={"default_request_caps":{"max_output_tokens":key}})
+    return [
+        result(f.load_routing, f.HERE/"routing.json"), result(f.load_machine, cfg, f.HERE/"machine.json"),
+        result(f.normalize_group, cfg, alias), result(f._pools, cfg, group), result(f.classify_group, cfg, key),
+        result(f.usage_today, cfg, machine), result(f._budget_report, cfg, machine),
+        result(f._request, cfg, SimpleNamespace(**args), "example", {}),
+        result(f._request, cfg, SimpleNamespace(**args), key, {}),
+        result(f.gate, [key], key, args), result(f.check_name,key+".log"), result(f.check_name,key+".txt"), result(f._check_real_call, SimpleNamespace(**args), req),
+        result(f._read_prompt, SimpleNamespace(**args)), result(f._read_prompt, SimpleNamespace(**c["file_args"])),
+        result(f._served_ok, entry, key), result(f.resolve_model, cfg, key),
+        result(f.plan, cfg, req, state), result(f.plan, cfg, dict(req,kind=alias), state),
+        result(f.request_caps, bad_caps, key), result(f.size_or_budget_reason, bad_margin, key, req, state),
+        result(f.load_machine, {"fleet":{"default_share":key}}, f.HERE/"machine.json"),
+        result(f.worst_cost, bad_price, key, 2, 3), result(f.size_or_budget_reason, bad_ceiling, key, req, state)]
+
+def pricing(c):
+    cfg = c["cfg"]
+    return [result(f.worst_cost, cfg, "m", c["n"], c["n"]),
+            result(f.size_or_budget_reason, cfg, "m", c["req"], c["state"])]
+
+def program(c):
+    import subprocess
+    Path("routing.json").write_text(json.dumps(c["cfg"]))
+    Path("machine.json").write_text(json.dumps({"receipts_dir":"~/receipts","disabled_file":"~/disabled"}))
+    env = dict(os.environ, AGIW_FREE_POOL_ROUTING="routing.json", AGIW_FREE_POOL_MACHINE="machine.json")
+    def run(cmd):
+        p = subprocess.run([*cmd, *c["argv"]], capture_output=True, env=env, timeout=10)
+        err = p.stderr
+        if cmd[0] == sys.executable and err.startswith(b"Traceback (most recent call last):\n"):
+            err = err.splitlines(keepends=True)[0] + err.splitlines(keepends=True)[-1]
+        return [p.returncode, p.stdout.decode(), err.decode()]
+    return [run([c["binary"]]), run([sys.executable, "-I", "-B", f.__file__])]
+
+def default_path(c):
+    import runpy
+    with patch.dict(os.environ, HOME=c["home"]):
+        return runpy.run_path(f.__file__)["DEFAULT_KEY_ENV_PATH"]
+
+def clock(c):
+    instant = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(microseconds=c["us"])
+    with patch.object(f.datetime, "datetime") as mock:
+        mock.now.return_value = instant
+        return [f.utc_day(), f.utc_now().isoformat()]
+
+def row_day(c):
+    value, out, err = result(f._row_day, c)
+    if value[0] == "ok" and value[1]:
+        value[1] = value[1].zfill(10)
+    return [value, out, err]
+
+def usage(c):
+    return result(f.usage_today, c["cfg"], {"receipts_dir": c["dir"]})
+
+def private(c):
+    if "path" in c:
+        return [result(lambda:bool(f._read_private_key_file(c["path"])))]
+    def open_file(*args):
+        if c["mode"] == -1:
+            raise FileNotFoundError()
+        if c["mode"] == -2:
+            raise PermissionError()
+        return 0
+    info = SimpleNamespace(st_mode=(stat.S_IFREG if c["regular"] else stat.S_IFDIR) | c["mode"], st_uid=int(c["owner"]))
+    fake = SimpleNamespace(name="nt" if c["windows"] else "posix",open=open_file,O_RDONLY=0,fstat=lambda _:info,
+                           getuid=lambda:1,dup=lambda _:0,fdopen=lambda *a,**kw:io.StringIO("fixture"),close=lambda _:None)
+    with patch.object(f,"os",fake):
+        return [result(lambda:bool(f._read_private_key_file("fixture")))]
+
+def credentials(c):
+    with patch.dict(os.environ,{},clear=True),patch.object(f, "_read_private_key_file", return_value=c["assignment"]):
+        os.environ["CODEX_API_FREE_POOL_ENV"] = "fixture"
+        if c["free"]:
+            os.environ["OPENAI_FREE_POOL_API_KEY"]="fixture"
+        if c["paid"]:
+            os.environ["OPENAI_API_KEY"]="fixture"
+        return [result(lambda:bool(f._read_env_file("fixture"))),
+                result(lambda:bool(f._free_pool_key({}))),result(lambda:bool(f.load_api_key({})))]
+
+for line in sys.stdin:
+    c = json.loads(line)
+    trace = []
+    print(json.dumps({"program":program,"default_path":default_path,"pricing":pricing,"clock":clock,"surrogate_fields":surrogate_fields,"text":text_cases,"row_day":row_day,"usage":usage,"headers":headers,"logic":logic,"cli":cli,"call":cli,"private":private,"files":files,"disable":disable,"credentials":credentials}[c["op"]](c),sort_keys=True))

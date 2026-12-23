@@ -1,0 +1,33 @@
+import os, signal, sys, threading
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+signal.alarm(240)
+import server as m
+
+assert Path.home().resolve() == Path.cwd() == Path(os.environ["TMPDIR"]).resolve()
+m.ROOT = Path.cwd() / "assets" / "web"
+m.BundledComponents = m.JevConnection = SimpleNamespace
+m.mac_online_code_controls_enabled = lambda: False
+reserved = set(map(int, sys.argv[2:]))
+for _ in range(8):
+    server = m.MonitorServer(("127.0.0.1", 0), m.SnapshotStore(), control_capability="fixture")
+    if server.server_port not in reserved:
+        break
+    server.server_close()
+else:
+    raise AssertionError("no unreserved monitor port")
+with server:
+    server.auto_unloader = SimpleNamespace(set_enabled=lambda enabled: {"enabled": enabled})
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+    thread.start()
+    try:
+        print(server.server_port, flush=True)
+        for line in sys.stdin:
+            assert line == "pid\n" and thread.is_alive()
+            print(os.getpid(), flush=True)
+    finally:
+        server.stopping.set()
+        server.shutdown()
+        thread.join()

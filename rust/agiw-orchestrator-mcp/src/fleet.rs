@@ -1,11 +1,13 @@
 use crate::http_client::{self, illegal_header_value};
-use crate::json::{Parsed, Value, LOADS, LOADS_UNIQUE_FINITE};
+use crate::json::{Parsed, PyStr, Value, LOADS_UNIQUE_FINITE};
 use crate::json_bytes;
 use crate::posix_path;
 use crate::python_str::int_from_str;
 use crate::url_split::{urlsplit, VALUE_ERROR};
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::Duration;
 
 pub const WORKERS: [&str; 3] = ["m5-macbook-pro", "dual-gpu-pc", "monterey-mac-pro"];
@@ -16,15 +18,13 @@ pub const TIMEOUT: Duration = Duration::from_secs(3);
 pub const READ_LIMIT: usize = 65537;
 pub const TOKEN_LIMIT: usize = 4096;
 pub const TOKEN_MINIMUM: usize = 32;
-pub const ROUTER_CONFIG: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../preview-pilot/fleet-workers.json"
-));
+pub const KEYCHAIN_PREFIX: &str = "keychain:";
+pub const ROUTER_CONFIG: &str = "preview-pilot/fleet-workers.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
     pub name: String,
-    pub url: String,
+    pub url: PyStr,
     pub token: Vec<u8>,
 }
 
@@ -36,7 +36,15 @@ pub struct Evidence {
 
 // CPython 3.13, Objects/exceptions.c: static PyObject *OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds) errno_map
 pub fn os_error_code(error: &std::io::Error) -> &'static str {
-    match error.kind() {
+    io_error_code(error.kind()).unwrap_or_else(|| {
+        error.raw_os_error().expect("file errors carry an errno");
+        "OSERROR"
+    })
+}
+
+// CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+pub(crate) fn io_error_code(kind: ErrorKind) -> Option<&'static str> {
+    Some(match kind {
         ErrorKind::NotFound => "FILENOTFOUNDERROR",
         ErrorKind::PermissionDenied => "PERMISSIONERROR",
         ErrorKind::IsADirectory => "ISADIRECTORYERROR",
@@ -49,24 +57,62 @@ pub fn os_error_code(error: &std::io::Error) -> &'static str {
         ErrorKind::ConnectionRefused => "CONNECTIONREFUSEDERROR",
         ErrorKind::ConnectionReset => "CONNECTIONRESETERROR",
         ErrorKind::ConnectionAborted => "CONNECTIONABORTEDERROR",
-        _ => {
-            error.raw_os_error().expect("file errors carry an errno");
-            "OSERROR"
-        }
+        _ => return None,
+    })
+}
+
+// agiw-suite, agiw/windows_worker.py: def load_token(path)
+fn keychain_reference(path: &PyStr) -> bool {
+    path.len() >= KEYCHAIN_PREFIX.len()
+        && path.slice(0, KEYCHAIN_PREFIX.len()).as_str() == Some(KEYCHAIN_PREFIX)
+}
+
+// agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+fn service_valid(service: &str) -> bool {
+    let width = service.chars().count();
+    (1..=128).contains(&width)
+        && service
+            .chars()
+            .all(|c| matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '.' | '_' | '-'))
+}
+
+// agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+fn keychain_account() -> Result<OsString, &'static str> {
+    if let Some(user) = std::env::var_os("USER").filter(|user| !user.is_empty()) {
+        return Ok(user);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| agiw_posix_sys::passwd_home(None))
+        .filter(|home| !home.as_encoded_bytes().starts_with(b"~"))
+        .ok_or("RUNTIMEERROR")?;
+    Ok(match Path::new(&home).components().next_back() {
+        Some(std::path::Component::Normal(name)) => name.to_owned(),
+        Some(std::path::Component::ParentDir) => "..".into(),
+        _ => OsString::new(),
+    })
+}
+
+// agiw/orchestrator_mcp.py: def _error_code(exc: BaseException) -> str
+fn process_error(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::NotFound
+        | ErrorKind::PermissionDenied
+        | ErrorKind::IsADirectory
+        | ErrorKind::NotADirectory
+        | ErrorKind::AlreadyExists
+        | ErrorKind::Interrupted
+        | ErrorKind::WouldBlock
+        | ErrorKind::TimedOut
+        | ErrorKind::BrokenPipe
+        | ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted => os_error_code(&std::io::Error::new(kind, "security")),
+        _ => "OSERROR",
     }
 }
 
 // agiw-suite, agiw/windows_worker.py: def load_token(path)
-pub fn load_token(path: &str) -> Result<Vec<u8>, &'static str> {
-    if path.contains('\0') {
-        return Err(VALUE_ERROR);
-    }
-    let path = posix_path::pure(path);
-    let info = std::fs::symlink_metadata(&path).map_err(|error| os_error_code(&error))?;
-    if !info.file_type().is_file() || info.permissions().mode() & 0o7777 != 0o600 {
-        return Err(REFUSED);
-    }
-    let raw = std::fs::read(&path).map_err(|error| os_error_code(&error))?;
+fn bounded_token(raw: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     if raw.len() > TOKEN_LIMIT {
         return Err(REFUSED);
     }
@@ -77,15 +123,97 @@ pub fn load_token(path: &str) -> Result<Vec<u8>, &'static str> {
     Ok(token.to_vec())
 }
 
+// agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+fn keychain_token(
+    service: &str,
+    run: impl FnMut(&[OsString], Duration) -> crate::process::Output<Vec<u8>>,
+) -> Result<Vec<u8>, &'static str> {
+    bounded_token(find_generic_password(service, run)?)
+}
+
+// windows_worker.py: def find_generic_password(service)
+pub(crate) fn find_generic_password(
+    service: &str,
+    mut run: impl FnMut(&[OsString], Duration) -> crate::process::Output<Vec<u8>>,
+) -> Result<Vec<u8>, &'static str> {
+    if !service_valid(service) {
+        return Err(REFUSED);
+    }
+    let argv = vec![
+        "/usr/bin/security".into(),
+        "find-generic-password".into(),
+        "-a".into(),
+        keychain_account()?,
+        "-s".into(),
+        service.into(),
+        "-w".into(),
+    ];
+    let raw = match run(&argv, Duration::from_secs(15)) {
+        crate::process::Output::Exited {
+            code: Some(0),
+            stdout,
+            ..
+        } => stdout,
+        crate::process::Output::Exited { .. } => return Err("CALLEDPROCESSERROR"),
+        crate::process::Output::TimedOut => return Err("TIMEOUTEXPIRED"),
+        crate::process::Output::NotStarted(kind) => return Err(process_error(kind)),
+        crate::process::Output::Undecodable => return Err("UNICODEDECODEERROR"),
+    };
+    Ok(raw)
+}
+
+// agiw-suite, agiw/windows_worker.py: def load_token(path)
+pub fn load_token(path: impl Into<PyStr>) -> Result<Vec<u8>, &'static str> {
+    let path = path.into();
+    if keychain_reference(&path) {
+        if !cfg!(target_os = "macos") {
+            return Err(REFUSED);
+        }
+        let rest = path.slice(KEYCHAIN_PREFIX.len(), path.len());
+        let Some(service) = rest.as_str() else {
+            return Err(REFUSED);
+        };
+        return keychain_token(service, crate::process::run_inherited_bytes);
+    }
+    if path.contains("\0") {
+        return Err(VALUE_ERROR);
+    }
+    let path = crate::python_str::fsencode(&posix_path::pure_text(&path))?;
+    load_token_file(Path::new(&path)).map_err(|e| e.code)
+}
+
+// windows_worker.py: def load_token(path)
+pub(crate) fn load_token_file(path: &Path) -> Result<Vec<u8>, crate::fleet_state::FleetError> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let error = |e| crate::windows_worker_receipt_check::path_error(e, path);
+    let check = |info: std::fs::Metadata| {
+        crate::windows_worker::validate_token_file(info.is_file(), Some(info.permissions().mode()))
+    };
+    check(std::fs::symlink_metadata(path).map_err(error)?)?;
+    let input = std::fs::File::options()
+        .read(true)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+        .open(path)
+        .map_err(error)?;
+    check(input.metadata().map_err(error)?)?;
+    let mut bytes = Vec::new();
+    input
+        .take(TOKEN_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    crate::windows_worker::load_token_bytes(true, None, &bytes).map(Vec::from)
+}
+
 // agiw-suite, agiw/fleet_router_client.py: def worker_url(value, allow_lan=False)
-pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'static str> {
-    let Some(Value::String(text)) = value else {
+pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<PyStr, &'static str> {
+    let Some(text) = value.and_then(Value::as_pystr) else {
         return Err(REFUSED);
     };
     if text.is_empty() {
         return Err(REFUSED);
     }
-    let parts = urlsplit(text)?;
+    let parts = crate::url_split::urlsplit_text(text)?;
     let refused = parts.scheme != "http"
         || parts.username().is_some_and(|user| !user.is_empty())
         || parts
@@ -106,37 +234,20 @@ pub fn worker_url(value: Option<&Value>, allow_lan: bool) -> Result<String, &'st
         return Err(REFUSED);
     }
     Ok(if loopback {
-        format!("http://127.0.0.1:{port}")
+        format!("http://127.0.0.1:{port}").into()
     } else {
-        text.trim_end_matches('/').to_string()
+        let slashes = text
+            .codepoints()
+            .rev()
+            .take_while(|&c| c == u32::from('/'))
+            .count();
+        text.slice(0, text.len() - slashes)
     })
 }
 
 // agiw-suite, agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
-pub fn lane_defaults(name: &str) -> Result<Value, &'static str> {
-    let config = match crate::json::loads(ROUTER_CONFIG, LOADS) {
-        Parsed::Value(config) => config,
-        Parsed::Invalid => return Err("JSONDECODEERROR"),
-        Parsed::TooDeep => return Err("RECURSIONERROR"),
-    };
-    let lanes = match &config {
-        Value::Object(_) => config
-            .get("lanes")
-            .cloned()
-            .unwrap_or(Value::Object(Vec::new())),
-        _ => Value::Object(Vec::new()),
-    };
-    if !matches!(lanes, Value::Object(_)) {
-        return Err(REFUSED);
-    }
-    let lane = lanes
-        .get(name)
-        .cloned()
-        .unwrap_or(Value::Object(Vec::new()));
-    if !matches!(lane, Value::Object(_)) {
-        return Err(REFUSED);
-    }
-    Ok(lane)
+pub fn lane_defaults(root: &Path, name: &str) -> Result<Value, &'static str> {
+    crate::fleet_local_pilot::lane_defaults(root, name, None).map_err(|error| error.code)
 }
 
 // CPython 3.13, Objects/abstract.c: PyObject *PyNumber_Add(PyObject *v, PyObject *w) with w = 60
@@ -154,10 +265,22 @@ fn plus_sixty(value: &Value) -> Result<Value, &'static str> {
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def job_timeout(name, value=None)
-pub fn job_timeout(name: &str, value: Option<&Value>) -> Result<(), &'static str> {
+pub fn job_timeout(
+    root: impl AsRef<Path>,
+    name: &str,
+    value: Option<&Value>,
+) -> Result<(), &'static str> {
+    check_timeout(value, || lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_router_client.py: def job_timeout(name, value=None)
+fn check_timeout(
+    value: Option<&Value>,
+    defaults: impl FnOnce() -> Result<Value, &'static str>,
+) -> Result<(), &'static str> {
     let chosen = match value {
         None | Some(Value::Null) => {
-            let lane = lane_defaults(name)?;
+            let lane = defaults()?;
             if let Some(configured) = lane.get("job_timeout_s") {
                 configured.clone()
             } else if let Some(model) = lane.get("model_timeout_s") {
@@ -169,8 +292,8 @@ pub fn job_timeout(name: &str, value: Option<&Value>) -> Result<(), &'static str
         Some(value) => value.clone(),
     };
     let valid = match chosen {
-        Value::Integer(lexeme) => {
-            (1..=1200).contains(&int_from_str(&lexeme).expect("JSON integer"))
+        Value::Integer(ref lexeme) => {
+            (1..=1200).contains(&int_from_str(lexeme).expect("JSON integer"))
         }
         Value::Float(number) => (1.0..=1200.0).contains(&number),
         _ => false,
@@ -184,28 +307,50 @@ pub fn job_timeout(name: &str, value: Option<&Value>) -> Result<(), &'static str
 
 // agiw-suite, agiw/fleet_local_pilot.py: def response_format(worker_id, value=None) and def request_mode(worker_id, value=None)
 pub fn lane_choice(
+    root: impl AsRef<Path>,
     name: &str,
     value: Option<&Value>,
     key: &str,
     allowed: &[&str],
 ) -> Result<(), &'static str> {
+    check_choice(value, key, allowed, || lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_local_pilot.py: def response_format(worker_id, value=None) and def request_mode(worker_id, value=None)
+fn check_choice(
+    value: Option<&Value>,
+    key: &str,
+    allowed: &[&str],
+    defaults: impl FnOnce() -> Result<Value, &'static str>,
+) -> Result<(), &'static str> {
     let chosen = match value {
-        None | Some(Value::Null) => lane_defaults(name)?
-            .get(key)
-            .cloned()
-            .unwrap_or(Value::Null),
+        None | Some(Value::Null) => defaults()?.get(key).cloned().unwrap_or(Value::Null),
         Some(value) => value.clone(),
     };
-    match chosen {
+    match &chosen {
         Value::Null => Ok(()),
-        Value::String(text) if allowed.contains(&text.as_str()) => Ok(()),
+        Value::String(text) if text.as_str().is_some_and(|s| allowed.contains(&s)) => Ok(()),
         _ => Err(REFUSED),
     }
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path)
-pub fn load_workers(path: &str) -> Result<Vec<Worker>, &'static str> {
-    let raw = std::fs::read(posix_path::pure(path)).map_err(|error| os_error_code(&error))?;
+pub fn load_workers(
+    root: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+) -> Result<Vec<Worker>, &'static str> {
+    load_workers_with(path, |name| lane_defaults(root.as_ref(), name))
+}
+
+// agiw/fleet_router_client.py: def load_workers(path)
+pub(crate) fn load_workers_with(
+    path: impl AsRef<Path>,
+    defaults: impl Fn(&str) -> Result<Value, &'static str>,
+) -> Result<Vec<Worker>, &'static str> {
+    let name = crate::python_str::fsdecode(path.as_ref().as_os_str());
+    let path = crate::python_str::fsencode(&posix_path::pure_text(&name))?;
+    let raw =
+        std::fs::read(path).map_err(|error| io_error_code(error.kind()).unwrap_or("OSERROR"))?;
     let config = match json_bytes::loads(&raw, LOADS_UNIQUE_FINITE) {
         Parsed::Value(config @ Value::Object(_)) => config,
         _ => return Err(REFUSED),
@@ -221,8 +366,8 @@ pub fn load_workers(path: &str) -> Result<Vec<Worker>, &'static str> {
     };
     let mut workers = Vec::new();
     for (name, row) in rows {
-        if name.is_empty() || !matches!(row, Value::Object(_)) || !WORKERS.contains(&name.as_str())
-        {
+        let name = name.as_str().ok_or(REFUSED)?;
+        if name.is_empty() || !matches!(row, Value::Object(_)) || !WORKERS.contains(&name) {
             return Err(REFUSED);
         }
         let token_file = match row.get("token_file") {
@@ -234,21 +379,22 @@ pub fn load_workers(path: &str) -> Result<Vec<Worker>, &'static str> {
             row.get("url"),
             row.get("allow_lan") == Some(&Value::Bool(true)),
         )?;
-        job_timeout(name, row.get("job_timeout_s"))?;
-        lane_choice(
-            name,
+        let lane = || defaults(name);
+        check_timeout(row.get("job_timeout_s"), lane)?;
+        check_choice(
             row.get("response_format"),
             "response_format",
             &RESPONSE_FORMATS,
+            lane,
         )?;
-        lane_choice(
-            name,
+        check_choice(
             row.get("request_mode"),
             "request_mode",
             &REQUEST_MODES,
+            lane,
         )?;
         workers.push(Worker {
-            name: name.clone(),
+            name: name.to_owned(),
             url,
             token,
         });
@@ -270,13 +416,19 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
     if illegal_header_value(&authorization) {
         return None;
     }
-    let parts = urlsplit(&worker.url).expect("validated worker URL");
+    let url = crate::json::text::utf8(&worker.url).ok()?;
+    let parts = urlsplit(url).expect("validated worker URL");
     let port = parts
         .port()
         .expect("validated port")
         .expect("validated port");
-    let hostname = parts.hostname().expect("validated host");
-    let host = hostname.trim_start_matches('[').trim_end_matches(']');
+    let host = parts
+        .netloc
+        .rsplit_once(':')
+        .expect("validated port")
+        .0
+        .trim_start_matches('[')
+        .trim_end_matches(']');
     let response = http_client::get(
         host,
         &parts.netloc,
@@ -293,7 +445,7 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
         Parsed::Value(ready @ Value::Object(_)) => ready,
         _ => return None,
     };
-    if ready.get("worker_id") != Some(&Value::String(worker.name.clone())) {
+    if ready.get("worker_id") != Some(&Value::string(worker.name.clone())) {
         return None;
     }
     let Some(Value::Bool(busy)) = ready.get("busy") else {
@@ -303,4 +455,168 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
         model_ready: ready.get("model_ready") == Some(&Value::Bool(true)),
         busy: *busy,
     })
+}
+
+#[cfg(test)]
+#[path = "../tests/fleet_account/mod.rs"]
+mod fleet_account;
+
+#[cfg(test)]
+mod tests {
+    use super::{keychain_account, keychain_token, load_token, KEYCHAIN_PREFIX, REFUSED};
+    use crate::process::Output;
+    use std::ffi::OsString;
+    use std::time::Duration;
+
+    type KeychainRun = (
+        Result<Vec<u8>, &'static str>,
+        Option<(Vec<OsString>, Duration)>,
+    );
+
+    #[test]
+    // agiw/fleet_local_pilot.py: def lane_defaults(worker_id, path=None)
+    fn bundled_defaults_match_every_checkout_lane() -> Result<(), &'static str> {
+        for name in super::WORKERS {
+            let bundled =
+                crate::fleet_local_pilot::bundled_lane_defaults(name).map_err(|e| e.code)?;
+            assert_eq!(
+                bundled,
+                super::lane_defaults(crate::checkout::fixture::root(), name)?,
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+    fn run_case(service: &str, output: Output<Vec<u8>>) -> KeychainRun {
+        let mut seen = None;
+        let result = keychain_token(service, |argv, timeout| {
+            seen = Some((argv.to_vec(), timeout));
+            output.clone()
+        });
+        (result, seen)
+    }
+
+    #[test]
+    // agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_user_bytes() {
+        super::fleet_account::compare(
+            "USER",
+            &[
+                b"lo\xffu",
+                "élève".as_bytes(),
+                b"",
+                b"/",
+                b".",
+                b"..",
+                b"a/b/",
+            ],
+        );
+    }
+
+    #[test]
+    // agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_home_bytes() {
+        super::fleet_account::compare(
+            "HOME",
+            &[
+                b"/tmp/h\xffome",
+                b"home-\xff",
+                b"~\xff/last",
+                "/tmp/hôme/".as_bytes(),
+                b"",
+                b"/",
+                b".",
+                b"..",
+                b"relative",
+                b"relative/dir///",
+                b"dir/./",
+                b"./dir/../",
+                b"../dir",
+                b"/tmp/\xff/last/",
+                b"//tmp//h\xffome///./",
+            ],
+        );
+    }
+
+    #[test]
+    // agiw-suite, agiw/windows_worker.py: def find_generic_password(service)
+    fn keychain_runner() {
+        let service = "fleet.token-1";
+        let body = vec![b'k'; 32];
+        let mut padded = b" \t\x0b".to_vec();
+        padded.extend_from_slice(&body);
+        padded.extend_from_slice(b"\r\n\x0c");
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(0),
+                stdout: padded,
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result.expect("token"), body);
+        let (argv, timeout) = seen.expect("runner");
+        assert_eq!(timeout, Duration::from_secs(15));
+        assert_eq!(
+            argv,
+            vec![
+                "/usr/bin/security".into(),
+                "find-generic-password".into(),
+                "-a".into(),
+                keychain_account().expect("account"),
+                "-s".into(),
+                service.into(),
+                "-w".into(),
+            ]
+        );
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(0),
+                stdout: b"short\n".to_vec(),
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result, Err(REFUSED));
+        assert!(seen.is_some());
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(0),
+                stdout: vec![b'a'; 4097],
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result, Err(REFUSED));
+        assert!(seen.is_some());
+        let (result, seen) = run_case(
+            service,
+            Output::Exited {
+                code: Some(44),
+                stdout: body,
+                stderr: Vec::new(),
+            },
+        );
+        assert_eq!(result, Err("CALLEDPROCESSERROR"));
+        assert!(seen.is_some());
+        let (result, seen) = run_case(service, Output::TimedOut);
+        assert_eq!(result, Err("TIMEOUTEXPIRED"));
+        assert!(seen.is_some());
+        for reference in [
+            "keychain:".to_string(),
+            "keychain: ".to_string(),
+            "keychain:a/b".to_string(),
+            format!("keychain:{}", "a".repeat(129)),
+            "keychain:service\n".to_string(),
+        ] {
+            let service = reference.strip_prefix(KEYCHAIN_PREFIX).expect("prefix");
+            assert_eq!(
+                keychain_token(service, |_, _| panic!("runner")),
+                Err(REFUSED)
+            );
+            assert_eq!(load_token(reference), Err(REFUSED));
+        }
+    }
 }

@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -12,10 +13,9 @@ use agiw_orchestrator_mcp::telemetry_inventory::{
 use agiw_orchestrator_mcp::telemetry_records::{
     age, finite, finite_number, integer, json_object, metadata_label, text, TelemetryError,
 };
-use fuzz_support::{soup, XorShift64Star};
-use std::io::Write;
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import json, os, pathlib, sys
@@ -68,6 +68,11 @@ for line in sys.stdin:
             answer = inventory._parse_api(case["payload"], case["now"])
         elif kind == "parse_lms":
             answer = inventory._parse_lms(case["payload"], case["now"])
+        elif kind == "duplicate_key":
+            models = case["models"]
+            cli = inventory._parse_lms(case["cli"], 0.0)
+            inventory._merge_cli_rows(models, cli)
+            answer = models["inst"]
         elif kind == "merge":
             api_rows = inventory._parse_api(case["api"], 0.0)
             models = {row["id"]: row for row in api_rows}
@@ -123,40 +128,24 @@ macro_rules! run_oracle {
             .join("../..")
             .canonicalize()
             .expect("repository root");
-        let mut child = Command::new("python3")
-            .args(["-I", "-B", "-c", ORACLE])
-            .arg(root.to_str().expect("UTF-8 repository root"))
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("python3 is installed");
         let mut input = String::new();
         for case in $cases {
             input.push_str(&json::dumps(case, json::DUMPS_COMPACT));
             input.push('\n');
         }
-        child
-            .stdin
-            .take()
-            .expect("oracle stdin")
-            .write_all(input.as_bytes())
-            .expect("feed oracle");
-        let output = child.wait_with_output().expect("oracle output");
-        assert!(
-            output.status.success(),
-            "oracle failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("UTF-8 oracle output")
-            .lines()
-            .map(|line| match json::loads(line, json::LOADS) {
-                Parsed::Value(value) => value,
-                other => panic!("oracle line parsed as {other:?}: {line}"),
-            })
-            .collect::<Vec<Value>>()
+        oracle_batch::run(
+            Command::new(oracle_batch::python())
+                .args(["-I", "-B", "-c", ORACLE])
+                .arg(root.to_str().expect("UTF-8 repository root"))
+                .env("PYTHONIOENCODING", "utf-8"),
+            &input,
+        )
+        .lines()
+        .map(|line| match json::loads(line, json::LOADS) {
+            Parsed::Value(value) => value,
+            other => panic!("oracle line parsed as {other:?}: {line}"),
+        })
+        .collect::<Vec<Value>>()
     }};
 }
 
@@ -218,17 +207,20 @@ fn records_match_python() {
             ("now", Value::Float(now)),
         ]));
     }
-    let mut age_rng = XorShift64Star::new(0x4147_4552_4f55_4e44);
-    for _ in 0..256 {
-        let exponent = 970 + age_rng.below(101) as u64;
-        let fraction = age_rng.next_u64() & ((1u64 << 52) - 1);
-        let now = f64::from_bits((exponent << 52) | fraction);
-        cases.push(Value::object(vec![
-            ("kind", Value::string("age")),
-            ("value", Value::Float(0.0)),
-            ("now", Value::Float(now)),
-        ]));
-    }
+    let age_cases = |sweep: u64| {
+        let mut rng = XorShift64Star::new(0x4147_4552_4f55_4e44 ^ sweep);
+        (0..256).map(move |_| {
+            let exponent = 970 + rng.below(101) as u64;
+            let fraction = rng.next_u64() & ((1u64 << 52) - 1);
+            let now = f64::from_bits((exponent << 52) | fraction);
+            Value::object(vec![
+                ("kind", Value::string("age")),
+                ("value", Value::Float(0.0)),
+                ("now", Value::Float(now)),
+            ])
+        })
+    };
+    cases.extend(age_cases(0));
     let mut raw_cases: Vec<(Vec<u8>, usize)> = vec![
         (b"{}".to_vec(), 2),
         (b"{}".to_vec(), 1),
@@ -258,6 +250,10 @@ fn records_match_python() {
         "[".repeat(json::DEPTH_LIMIT + 1),
         "]".repeat(json::DEPTH_LIMIT + 1)
     );
+    for suffix in ["?", "NaN"] {
+        let raw = format!("{}{suffix}", "[".repeat(json::DEPTH_LIMIT)).into_bytes();
+        raw_cases.push((raw, json::DEPTH_LIMIT + 3));
+    }
     let constant_then_deep = format!("{{\"a\":NaN,\"b\":{deep}}}").into_bytes();
     let duplicate_then_deep = format!("{{\"a\":{{\"x\":1,\"x\":2}},\"b\":{deep}}}").into_bytes();
     let constant_then_deep_len = constant_then_deep.len();
@@ -268,7 +264,7 @@ fn records_match_python() {
         let hex: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
         cases.push(Value::object(vec![
             ("kind", Value::string("json_object")),
-            ("hex", Value::String(hex)),
+            ("hex", Value::string(hex)),
             ("limit", Value::integer(limit as i128)),
         ]));
     }
@@ -303,14 +299,17 @@ fn records_match_python() {
             ("maximum", Value::integer(maximum)),
         ]));
     }
-    let mut rng = XorShift64Star::new(0x5445_4c45_4d45_5452);
-    for _ in 0..96 {
-        cases.push(Value::object(vec![
-            ("kind", Value::string("metadata_label")),
-            ("value", Value::String(soup(&mut rng, 5))),
-            ("limit", Value::integer((rng.below(12) + 1) as i128)),
-        ]));
-    }
+    let label_cases = |sweep: u64| {
+        let mut rng = XorShift64Star::new(0x5445_4c45_4d45_5452 ^ sweep);
+        (0..96).map(move |_| {
+            Value::object(vec![
+                ("kind", Value::string("metadata_label")),
+                ("value", Value::string(soup(&mut rng, 5))),
+                ("limit", Value::integer((rng.below(12) + 1) as i128)),
+            ])
+        })
+    };
+    cases.extend(label_cases(0));
     for candidate in [
         Value::integer(0),
         Value::integer(100),
@@ -327,11 +326,12 @@ fn records_match_python() {
             ("maximum", Value::Float(100.0)),
         ]));
     }
+    if let Some(sweep) = sweep_seed() {
+        cases.extend(age_cases(sweep));
+        cases.extend(label_cases(sweep));
+    }
     assert_parity!(cases, |case: &Value| {
-        let kind = match case.get("kind") {
-            Some(Value::String(kind)) => kind.as_str(),
-            _ => panic!("case kind"),
-        };
+        let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
         let ok = |value| Value::object(vec![("ok", value)]);
         let error = |TelemetryError(code)| Value::object(vec![("error", Value::string(code))]);
         let number = |value: &Value| match value {
@@ -347,7 +347,7 @@ fn records_match_python() {
             )
             .map_or(Value::Null, Value::Float)),
             "json_object" => {
-                let Value::String(hex) = case.get("hex").expect("hex") else {
+                let Some(hex) = case.get("hex").expect("hex").as_str() else {
                     panic!("hex text")
                 };
                 let raw: Vec<u8> = (0..hex.len())
@@ -368,7 +368,7 @@ fn records_match_python() {
                     Some(Value::Integer(lexeme)) => lexeme.parse::<usize>().expect("limit"),
                     _ => panic!("limit integer"),
                 };
-                ok(text(case.get("value"), limit).map_or(Value::Null, Value::String))
+                ok(text(case.get("value"), limit).map_or(Value::Null, Value::string))
             }
             "integer" => {
                 let bound = |key| match case.get(key) {
@@ -385,7 +385,7 @@ fn records_match_python() {
                     Some(Value::Integer(lexeme)) => lexeme.parse::<usize>().expect("limit"),
                     _ => panic!("limit integer"),
                 };
-                ok(metadata_label(case.get("value"), limit).map_or(Value::Null, Value::String))
+                ok(metadata_label(case.get("value"), limit).map_or(Value::Null, Value::string))
             }
             "finite_number" => ok(finite_number(
                 case.get("value").expect("value"),
@@ -456,10 +456,28 @@ fn inventory_matches_python() {
             r#"{"kind":"parse_lms","now":10.0,"payload":{"models":[{"identifier":"bad key","modelKey":"model/a"}]}}"#
         ),
         value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"id":"catalog","loaded_instances":[]}]},"cli":{"models":[{"identifier":"other"}]}}"#
+        ),
+        value!(
             r#"{"kind":"merge","isolate":false,"api":{"models":[{"key":"model/a","display_name":"Model A","max_context_length":8192,"size_bytes":100,"loaded_instances":[{"id":"instance-a","config":{"context_length":4096}}]}]},"cli":{"models":[{"identifier":"instance-a","modelKey":"model/a","status":"generating"}]}}"#
         ),
         value!(
             r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"same","loaded_instances":[{"id":"api-instance"}]}]},"cli":{"models":[{"identifier":"same","modelKey":"other","status":"idle"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]}]},"cli":{"models":[{"identifier":"i2","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"},{"id":"i2"}]}]},"cli":{"models":[{"identifier":"i1","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"other"}]}]},"cli":{"models":[{"identifier":"m","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]},{"key":"other","loaded_instances":[{"id":"z"}]}]},"cli":{"models":[{"identifier":"other","modelKey":"m"},{"identifier":"i2","modelKey":"m"}]}}"#
+        ),
+        value!(
+            r#"{"kind":"merge","isolate":false,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]}]},"cli":{"models":[{"identifier":"i2","modelKey":"m"}]}}"#
         ),
         value!(
             r#"{"kind":"flag","count":256,"sources":[{"id":"lmstudio-api","state":"live"},{"id":"other","state":"live"}]}"#
@@ -484,7 +502,7 @@ fn inventory_matches_python() {
         ),
     ];
     let entries = (0..257)
-        .map(|index| Value::object(vec![("key", Value::String(format!("model-{index}")))]))
+        .map(|index| Value::object(vec![("key", Value::string(format!("model-{index}")))]))
         .collect();
     cases.push(Value::object(vec![
         ("kind", Value::string("parse_api")),
@@ -494,11 +512,22 @@ fn inventory_matches_python() {
             Value::object(vec![("models", Value::Array(entries))]),
         ),
     ]));
+    let case1 = value!(
+        r#"{"kind":"merge","isolate":true,"api":{"models":[{"key":"m","loaded_instances":[{"id":"i1"}]}]},"cli":{"models":[{"identifier":"i2","modelKey":"m"}]}}"#
+    );
+    let python_case1 = run_oracle!(std::slice::from_ref(&case1));
+    let complete = python_case1
+        .first()
+        .and_then(|row| row.get("ok"))
+        .and_then(|ok| ok.get("models"))
+        .and_then(|models| models.get("i2"))
+        .and_then(|row| row.get("inventoryComplete"));
+    assert!(
+        complete == Some(&Value::Bool(false)),
+        "case 1 python models[i2][inventoryComplete] must be exactly false, got {complete:?}"
+    );
     assert_parity!(cases, |case: &Value| {
-        let kind = match case.get("kind") {
-            Some(Value::String(kind)) => kind.as_str(),
-            _ => panic!("case kind"),
-        };
+        let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
         let ok = |value| Value::object(vec![("ok", value)]);
         let error = |TelemetryError(code)| Value::object(vec![("error", Value::string(code))]);
         let number = |value: &Value| match value {
@@ -514,7 +543,7 @@ fn inventory_matches_python() {
             "endpoint" => {
                 let raw = match case.get("env") {
                     Some(Value::Null) => None,
-                    Some(Value::String(raw)) => Some(raw.as_str()),
+                    Some(Value::String(raw)) => Some(raw.as_str().expect("UTF-8 environment")),
                     _ => panic!("environment value"),
                 };
                 let status = match case.get("status") {
@@ -544,14 +573,14 @@ fn inventory_matches_python() {
                 };
                 let (route, detail) = lmstudio_route(port, status, listener);
                 ok(Value::Array(vec![
-                    Value::String(route),
-                    Value::String(detail),
+                    Value::string(route),
+                    Value::string(detail),
                 ]))
             }
             "metadata" => ok(api_model_metadata(case.get("item").expect("item"))),
             "model_row" => {
                 let string = |key| match case.get(key) {
-                    Some(Value::String(value)) => value.as_str(),
+                    Some(Value::String(value)) => value.as_str().expect("fixture value"),
                     _ => panic!("string field"),
                 };
                 let loaded = match case.get("loaded") {
@@ -593,7 +622,7 @@ fn inventory_matches_python() {
             }
             "merge" => {
                 let api = parse_api(case.get("api").expect("api"), 0.0).expect("valid api");
-                let Value::Array(api) = api else {
+                let Value::Array(api) = &api else {
                     panic!("api rows")
                 };
                 let mut models = Value::Object(Vec::new());
@@ -621,7 +650,7 @@ fn inventory_matches_python() {
                 };
                 let mut models = Value::Object(
                     (0..count)
-                        .map(|index| (index.to_string(), Value::Object(Vec::new())))
+                        .map(|index| (index.to_string().into(), Value::Object(Vec::new())))
                         .collect(),
                 );
                 let mut sources = case.get("sources").expect("sources").clone();
@@ -639,7 +668,7 @@ fn inventory_matches_python() {
                             (0..count)
                                 .map(|index| {
                                     (
-                                        index.to_string(),
+                                        index.to_string().into(),
                                         Value::object(vec![("loaded", Value::Bool(true))]),
                                     )
                                 })
@@ -668,7 +697,7 @@ fn telemetry_logic_matches_python() {
     let started = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
         ("runId", Value::string("run-1")),
-        ("inputSha256", Value::String(digest.clone())),
+        ("inputSha256", Value::string(digest.clone())),
         ("stage", Value::string("started")),
         ("checkpoint", Value::Null),
         ("startedUnix", Value::Float(100.0)),
@@ -676,14 +705,14 @@ fn telemetry_logic_matches_python() {
     let mut checkpointed = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
         ("runId", Value::string("run-2")),
-        ("inputSha256", Value::String(digest.clone())),
+        ("inputSha256", Value::string(digest.clone())),
         ("stage", Value::string("backend")),
         (
             "checkpoint",
             Value::object(vec![
                 ("schemaVersion", Value::integer(1)),
                 ("runId", Value::string("run-2")),
-                ("inputSha256", Value::String(digest.clone())),
+                ("inputSha256", Value::string(digest.clone())),
                 ("sequence", Value::integer(1)),
                 ("stage", Value::string("backend")),
                 ("evidence", Value::Object(Vec::new())),
@@ -703,13 +732,10 @@ fn telemetry_logic_matches_python() {
     let mut invalid_sequence = checkpointed.clone();
     invalid_sequence.set("sequence", Value::integer(0));
     checkpointed.set("unused", Value::Null);
-    checkpointed = match checkpointed {
-        Value::Object(mut pairs) => {
-            pairs.retain(|(key, _)| key != "unused");
-            Value::Object(pairs)
-        }
-        _ => unreachable!("checkpoint object"),
+    let Value::Object(pairs) = &mut checkpointed else {
+        unreachable!("checkpoint object")
     };
+    pairs.retain(|(key, _)| key != "unused");
     let mut cases = vec![
         Value::object(vec![
             ("kind", Value::string("valid_active")),
@@ -769,31 +795,30 @@ fn telemetry_logic_matches_python() {
         ("kind", Value::string("parse_lsof")),
         (
             "text",
-            Value::String(format!(
+            Value::string(format!(
                 "p{}\nn/over-limit",
                 "9".repeat(json::INT_MAX_STR_DIGITS + 1)
             )),
         ),
     ]));
-    let mut rng = XorShift64Star::new(0x4c53_4f46_5041_5249);
-    for _ in 0..64 {
-        let listing = format!(
-            "{}\np{}\na{}\nn{}\n",
-            soup(&mut rng, 3),
-            rng.below(100_000),
-            soup(&mut rng, 2),
-            soup(&mut rng, 3)
-        );
-        cases.push(Value::object(vec![
-            ("kind", Value::string("parse_lsof")),
-            ("text", Value::String(listing)),
-        ]));
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        let mut rng = XorShift64Star::new(0x4c53_4f46_5041_5249 ^ sweep);
+        for _ in 0..64 {
+            let listing = format!(
+                "{}\np{}\na{}\nn{}\n",
+                soup(&mut rng, 3),
+                rng.below(100_000),
+                soup(&mut rng, 2),
+                soup(&mut rng, 3)
+            );
+            cases.push(Value::object(vec![
+                ("kind", Value::string("parse_lsof")),
+                ("text", Value::string(listing)),
+            ]));
+        }
     }
     assert_parity!(cases, |case: &Value| {
-        let kind = match case.get("kind") {
-            Some(Value::String(kind)) => kind.as_str(),
-            _ => panic!("case kind"),
-        };
+        let kind = case.get("kind").and_then(Value::as_str).expect("case kind");
         let ok = |value| Value::object(vec![("ok", value)]);
         match kind {
             "valid_active" => {
@@ -803,7 +828,7 @@ fn telemetry_logic_matches_python() {
                         Value::Null,
                         |(run_id, started, recorded)| {
                             Value::Array(vec![
-                                Value::String(run_id),
+                                Value::string(run_id),
                                 Value::Float(started),
                                 Value::Float(recorded),
                             ])
@@ -812,7 +837,7 @@ fn telemetry_logic_matches_python() {
                 )
             }
             "parse_lsof" => {
-                let Some(Value::String(listing)) = case.get("text") else {
+                let Some(listing) = case.get("text").and_then(Value::as_str) else {
                     panic!("listing text")
                 };
                 match parse_lsof(listing) {
@@ -828,12 +853,9 @@ fn telemetry_logic_matches_python() {
                 };
                 let args: Vec<String> = values
                     .iter()
-                    .map(|value| match value {
-                        Value::String(text) => text.clone(),
-                        _ => panic!("argv text"),
-                    })
+                    .map(|value| value.as_str().expect("argv text").to_owned())
                     .collect();
-                let Some(Value::String(script)) = case.get("script") else {
+                let Some(script) = case.get("script").and_then(Value::as_str) else {
                     panic!("script")
                 };
                 ok(Value::Bool(router_work_argv(&args, script)))
@@ -844,5 +866,22 @@ fn telemetry_logic_matches_python() {
             }
             _ => panic!("unexpected telemetry kind"),
         }
+    });
+}
+
+#[test]
+// telemetry_inventory.py: def _merge_cli_rows(models_by_id, cli_rows, *, isolate_collisions=False)
+fn duplicate_model_key_uses_last_api_row() {
+    let case = value!(
+        r#"{"kind":"duplicate_key","models":{
+            "z":{"id":"z","name":"z","source":"lmstudio-api","modelKey":"K","ageSeconds":0,"context":111,"sizeBytes":null,"metadata":null},
+            "b":{"id":"b","name":"b","source":"lmstudio-api","modelKey":"K","ageSeconds":0,"context":222,"sizeBytes":null,"metadata":null}
+        },"cli":{"models":[{"identifier":"inst","modelKey":"K"}]}}"#
+    );
+    assert_parity!(vec![case; 64], |case: &Value| {
+        let mut models = case.get("models").unwrap().clone();
+        let mut cli = parse_lms(case.get("cli").unwrap(), 0.0).unwrap();
+        merge_cli_rows(&mut models, &mut cli, false).unwrap();
+        Value::object(vec![("ok", models.get("inst").unwrap().clone())])
     });
 }

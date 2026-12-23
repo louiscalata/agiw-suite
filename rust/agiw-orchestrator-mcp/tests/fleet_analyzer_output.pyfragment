@@ -1,0 +1,2 @@
+import sys
+sys.stdout.buffer.write(b'{"status":"ok","plan":"a\xff"}')

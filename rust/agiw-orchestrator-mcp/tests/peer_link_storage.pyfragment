@@ -1,0 +1,125 @@
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as pl
+
+home = Path(sys.argv[2])
+node = "abcdef01-2345-4678-9123-456789abcdef"
+
+def identity(root, restore, primary, backup):
+    paths = [root / pl.IDENTITY_FILE, root / pl.IDENTITY_BACKUP]
+    for path, value in zip(paths, [primary, backup]):
+        if value is not None:
+            path.write_bytes(bytes.fromhex(value))
+    try:
+        result = (pl.restore_identity if restore else pl.load_identity)(root)
+    except Exception as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    if primary is backup is None and not restore:
+        data = json.loads(paths[0].read_bytes())
+        return [bool(pl.UUID_RE.fullmatch(result)), data["nodeUuid"] == result,
+                type(data["createdAt"]) is int, paths[0].read_bytes() == paths[1].read_bytes()]
+    return [result, *[p.read_bytes().hex() if p.exists() else None for p in paths]]
+
+def control(root, style):
+    planted = "c" * 64
+    file = root / ("Control-Token" if style == "case" else "control-token")
+    if style != "absent":
+        content = {"malformed": b"oops", "binary": b"\xff", "upper": b"A" * 64}.get(style, f"\t{planted}\n".encode())
+        file.write_bytes(content)
+        file.chmod(0o644 if style == "wide" else 0o600)
+    value = pl.load_control_token(root)
+    return [value == planted, value == pl.load_control_token(root), len(value), sorted(os.listdir(root)),
+            (root / "control-token").stat().st_mode & 0o777]
+
+def trust(root, style, name):
+    store = pl.TrustStore(root)
+    folder = root / "trusted"
+    if style == "symlink":
+        (root / "other").mkdir()
+        folder.symlink_to(root / "other")
+    if style == "case-dir":
+        (root / "TRUSTED").mkdir()
+    if style == "case-file":
+        folder.mkdir()
+        (folder / (node.upper() + ".JSON")).write_text("{}")
+    try:
+        store.pin(node, name, "windows", bytes(32))
+    except Exception as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+    record = folder / (node + ".json")
+    if style == "conflict":
+        store.pin(node, name, "windows", b"x" * 32)
+    if style == "repeat":
+        store.pin(node, name, "mac", bytes(32))
+    if style == "wide":
+        record.chmod(0o644)
+    if style == "case":
+        record.rename(folder / "step")
+        (folder / "step").rename(folder / (node.upper() + ".JSON"))
+    if style == "malformed":
+        record.write_text("{}")
+    if style == "syntax":
+        record.write_text("{")
+    if style == "key-short":
+        data = json.loads(record.read_bytes())
+        data["linkKey"] = "12"
+        record.write_text(json.dumps(data))
+    pin = store.load().get(node)
+    summary = None if pin is None else [pin["nodeUuid"], pin["name"], pin["host"], pin["key"] == bytes(32), type(pin["pinnedAt"]) is int]
+    return [summary, store.quarantined, store.remove(node), store.remove(node)]
+
+def probe(root, op, *args):
+    if op == "identity":
+        return identity(root, *args)
+    if op == "private":
+        path = root / "record"
+        path.write_text("fixture", encoding="utf-8")
+        path.chmod(args[0])
+        return pl._read_private(path)
+    if op == "control":
+        return control(root, *args)
+    if op == "trust":
+        return trust(root, *args)
+    if op == "snapshot":
+        path = root / "peers.json"
+        pl.write_snapshot(path)(args[0])
+        return [pl._read_private(path), path.stat().st_mode & 0o777, root.stat().st_mode & 0o777]
+    if op == "ace":
+        raw = pl._ace_allow_sid(bytes.fromhex(args[0]))
+        return raw.hex() if raw is not None else None
+    if op == "acl":
+        owner, sids, dacl = args
+        with patch.object(pl, "_win_current_sid", return_value="self"), patch.object(pl, "_win_owner_and_allow_sids", return_value=(owner, sids)):
+            return pl._win_check_private("fixture", "record", dacl)
+    if op == "listing":
+        listing = SimpleNamespace(returncode=0, stdout=args[0])
+        with patch.object(sys, "platform", "darwin"), patch.object(pl.subprocess, "run", return_value=listing):
+            try:
+                pl._only_me(root / "file", False)
+                return False
+            except pl.LooseSecret:
+                return True
+    if op == "attributes":
+        return pl._is_reparse(SimpleNamespace(st_file_attributes=args[0]))
+    if op == "kind":
+        return pl._secret_kind(args[0])
+    if op == "directory":
+        platform, base = args
+        with patch.object(sys, "platform", platform), patch.object(pl, "os", SimpleNamespace(name="nt" if platform == "windows" else "posix", environ=os.environ)), patch.dict(os.environ, {"LOCALAPPDATA":base, "XDG_STATE_HOME":base}):
+            return str(pl.default_state_dir())
+    raise AssertionError(op)
+
+for i, line in enumerate(sys.stdin):
+    root = home / f"p{i}"
+    root.mkdir()
+    try:
+        result = probe(root, *json.loads(line))
+    except Exception as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(result))

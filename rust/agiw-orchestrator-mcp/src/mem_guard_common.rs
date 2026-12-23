@@ -1,5 +1,15 @@
 use crate::json::{self, Parsed, Value};
-use std::fmt::Write;
+use std::path::Path;
+
+#[cfg(test)]
+#[path = "../tests/mem_guard_files_parity/faults.rs"]
+mod faults;
+#[cfg(not(test))]
+pub(crate) use agiw_posix_sys::peer_feed::finish_write as close_file;
+#[cfg(test)]
+pub(crate) use faults::close_file;
+mod write;
+pub use write::write_all;
 
 pub const GIB: i128 = 1 << 30;
 pub const PID_MAX: i128 = (1 << 31) - 1;
@@ -26,7 +36,8 @@ pub fn clean_text(value: Option<&Value>, limit: usize) -> String {
     let mut result = String::new();
     let mut space = false;
     let mut remaining = limit;
-    for c in text.chars().take(limit.saturating_mul(4)) {
+    for code in json::text::codepoints(text).take(limit.saturating_mul(4)) {
+        let c = char::from_u32(code).unwrap_or(' ');
         if c == ' ' || !printable(c) {
             space = !result.is_empty();
             continue;
@@ -60,9 +71,23 @@ pub fn int_in(value: Option<&Value>, low: i128, high: i128) -> Option<i128> {
 pub fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Float(n) => Some(*n),
-        Value::Integer(text) => Some(text.parse().expect("JSON integer")),
+        Value::Integer(text) => text.parse().ok(),
         _ => None,
     }
+}
+
+// mem_guard_common.py: def _number_in(value, low, high)
+pub fn finite_number(value: Option<&Value>) -> Result<Option<f64>, Error> {
+    let n = number(value);
+    if matches!(value, Some(Value::Integer(_))) && n.is_some_and(f64::is_infinite) {
+        return Err(Error::OverflowError);
+    }
+    Ok(n.filter(|v| v.is_finite()))
+}
+
+// mem_guard_common.py: def _number_in(value, low, high)
+pub fn checked_number_in(value: Option<&Value>, low: f64, high: f64) -> Result<Option<f64>, Error> {
+    Ok(finite_number(value)?.filter(|v| (low..=high).contains(v)))
 }
 
 // mem_guard_common.py: def _number_in(value, low, high)
@@ -111,13 +136,17 @@ pub fn read_small_json(
 }
 
 // mem_guard_common.py: def _dumps(obj)
-fn finite(obj: &Value) -> bool {
-    match obj {
-        Value::Float(v) => v.is_finite(),
-        Value::Array(items) => items.iter().all(finite),
-        Value::Object(pairs) => pairs.iter().all(|(_, v)| finite(v)),
-        _ => true,
+pub(crate) fn finite(obj: &Value) -> bool {
+    let mut pending = vec![obj];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Float(v) if !v.is_finite() => return false,
+            Value::Array(items) => pending.extend(items.iter().rev()),
+            Value::Object(pairs) => pending.extend(pairs.iter().rev().map(|(_, v)| v)),
+            _ => {}
+        }
     }
+    true
 }
 
 // mem_guard_common.py: def _dumps(obj)
@@ -141,61 +170,69 @@ pub fn dumps(obj: &Value) -> Result<Vec<u8>, &'static str> {
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
 fn repr(value: &Value) -> String {
-    let Value::String(s) = value else {
-        return py_str(Some(value));
-    };
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut result = String::from(quote);
-    for c in s.chars() {
-        match c {
-            '\t' => result.push_str("\\t"),
-            '\n' => result.push_str("\\n"),
-            '\r' => result.push_str("\\r"),
-            _ if c == quote || c == '\\' => {
-                result.push('\\');
-                result.push(c);
-            }
-            _ if printable(c) => result.push(c),
-            _ => {
-                let n = c as u32;
-                match n {
-                    0..=255 => write!(result, "\\x{n:02x}"),
-                    256..=65535 => write!(result, "\\u{n:04x}"),
-                    _ => write!(result, "\\U{n:08x}"),
+    let mut out = String::new();
+    let mut pending = Vec::new();
+    let mut next = Some((value, 0));
+    while let Some((item, index)) = next {
+        match item {
+            Value::Null => out.push_str("None"),
+            Value::Bool(true) => out.push_str("True"),
+            Value::Bool(false) => out.push_str("False"),
+            Value::Integer(s) => out.push_str(s),
+            Value::String(s) => out.push_str(&crate::python_str::repr(s)),
+            Value::Float(v) if v.is_nan() => out.push_str("nan"),
+            Value::Float(v) if v.is_infinite() => out.push_str(&v.to_string()),
+            Value::Float(v) => out.push_str(&json::float_repr(*v)),
+            Value::Array(items) => {
+                if index == 0 {
+                    out.push('[');
                 }
-                .expect("format code point");
+                if let Some(child) = items.get(index) {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    pending.push((item, index + 1));
+                    next = Some((child, 0));
+                    continue;
+                }
+                out.push(']');
+            }
+            Value::Object(pairs) => {
+                if index == 0 {
+                    out.push('{');
+                }
+                if let Some((key, child)) = pairs.get(index) {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&crate::python_str::repr(key));
+                    out.push_str(": ");
+                    pending.push((item, index + 1));
+                    next = Some((child, 0));
+                    continue;
+                }
+                out.push('}');
             }
         }
+        next = pending.pop();
     }
-    result.push(quote);
-    result
+    out
+}
+
+// CPython 3.13, Objects/object.c: PyObject_Str(v)
+pub(crate) fn py_unicode(value: Option<&Value>) -> json::PyStr {
+    value
+        .and_then(Value::as_pystr)
+        .cloned()
+        .unwrap_or_else(|| py_str(value).into())
 }
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
 pub fn py_str(value: Option<&Value>) -> String {
     match value {
-        None | Some(Value::Null) => "None".into(),
-        Some(Value::Bool(true)) => "True".into(),
-        Some(Value::Bool(false)) => "False".into(),
-        Some(Value::Integer(s) | Value::String(s)) => s.clone(),
-        Some(Value::Float(v)) if v.is_nan() => "nan".into(),
-        Some(Value::Float(v)) if v.is_infinite() => v.to_string(),
-        Some(Value::Float(v)) => json::float_repr(*v),
-        Some(Value::Array(items)) => format!(
-            "[{}]",
-            items.iter().map(repr).collect::<Vec<_>>().join(", ")
-        ),
-        Some(Value::Object(pairs)) => {
-            let items = pairs
-                .iter()
-                .map(|(k, v)| format!("{}: {}", repr(&Value::string(k)), repr(v)))
-                .collect::<Vec<_>>();
-            format!("{{{}}}", items.join(", "))
-        }
+        None => "None".into(),
+        Some(Value::String(s)) => crate::python_str::fs_text(s, None),
+        Some(value) => repr(value),
     }
 }
 
@@ -330,3 +367,260 @@ const PRINTABLE_15_1: &[u32] = &[
     0x2b73a, 0x2b740, 0x2b81e, 0x2b820, 0x2cea2, 0x2ceb0, 0x2ebe1, 0x2ebf0, 0x2ee5e, 0x2f800,
     0x2fa1e, 0x30000, 0x3134b, 0x31350, 0x323b0, 0xe0100, 0xe01f0,
 ];
+
+// CPython 3.13, Lib/posixpath.py: def split(p)
+fn split(path: &Path) -> (&Path, &std::ffi::OsStr) {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let at = bytes.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+    let (head, tail) = bytes.split_at(at);
+    let end = head.iter().rposition(|b| *b != b'/').map_or(at, |i| i + 1);
+    (
+        Path::new(std::ffi::OsStr::from_bytes(&head[..end])),
+        std::ffi::OsStr::from_bytes(tail),
+    )
+}
+
+// CPython 3.13, Lib/os.py: def makedirs(name, mode=0o777, exist_ok=False)
+fn makedirs(name: &Path, mode: u32) -> Result<(), Error> {
+    use std::os::unix::fs::DirBuilderExt;
+    let (mut head, mut tail) = split(name);
+    if tail.is_empty() {
+        (head, tail) = split(head);
+    }
+    if !head.as_os_str().is_empty() && !tail.is_empty() && !head.exists() {
+        match makedirs(head, 0o777) {
+            Err(error) if error.code() != "FILEEXISTSERROR" => return Err(error),
+            _ => {}
+        }
+        if tail == "." {
+            return Ok(());
+        }
+    }
+    match std::fs::DirBuilder::new().mode(mode).create(name) {
+        Err(error) if !name.is_dir() => Err(os_error(&error, Some(filename(name)), None)),
+        _ => Ok(()),
+    }
+}
+
+// mem_guard_common.py: def _ensure_private_dir(path, uid=None)
+pub fn ensure_private_dir(path: &std::path::Path, uid: u32) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let shown = || Some(filename(path));
+    makedirs(path, 0o700)?;
+    let info = std::fs::symlink_metadata(path).map_err(|error| os_error(&error, shown(), None))?;
+    match private_dir_mode(info.is_dir(), info.uid(), uid, info.mode()) {
+        Err(_) => Err(Error::RegistryError(format!(
+            "{} is not a private directory owned by you",
+            crate::python_str::fs_text(&crate::python_str::fsdecode(path.as_os_str()), None)
+        ))),
+        Ok(Some(mode)) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|error| os_error(&error, shown(), None)),
+        Ok(None) => Ok(()),
+    }
+}
+
+// mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
+pub fn read_small_json_file(
+    path: &std::path::Path,
+    limit: usize,
+    uid: u32,
+) -> (Option<Value>, Option<u64>) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let Ok(file) = std::fs::File::options()
+        .read(true)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+        .open(path)
+    else {
+        return (None, None);
+    };
+    let Ok(info) = file.metadata() else {
+        return (None, None);
+    };
+    if !info.is_file() || info.uid() != uid || info.size() > limit as u64 {
+        return (None, None);
+    }
+    (read_small_from(file, limit, uid), Some(info.ino()))
+}
+
+// mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
+fn read_small_from(mut file: impl std::io::Read, limit: usize, uid: u32) -> Option<Value> {
+    let length = limit.checked_add(1)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(length).ok()?;
+    data.resize(length, 0);
+    let size = loop {
+        match file.read(&mut data) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => break result.ok()?,
+        }
+    };
+    read_small_json(&data[..size], limit, true, uid, uid)
+}
+
+// mem_guard_common.py: def _write_file(directory, name, obj, *, exclusive)
+pub fn write_file(
+    directory: &std::path::Path,
+    name: &str,
+    obj: &Value,
+    exclusive: bool,
+) -> Result<(), Error> {
+    use std::io::{Read, Seek};
+    use std::os::unix::fs::OpenOptionsExt;
+    let data = dumps(obj).map_err(Error::ValueError)?;
+    let bare = |error: std::io::Error| match error.raw_os_error() {
+        Some(_) => os_error(&error, None, None),
+        None => Error::OSError {
+            errno: 5,
+            strerror: error.to_string(),
+            filename: None,
+            filename2: None,
+        },
+    };
+    let tmp = directory.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        crate::urandom::token_hex(4).map_err(bare)?
+    ));
+    let target = directory.join(name);
+    let mut file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(agiw_posix_sys::O_NOFOLLOW)
+        .open(&tmp)
+        .map_err(|error| os_error(&error, Some(filename(&tmp)), None))?;
+    let verified = (|| {
+        write_all(&mut file, &data)?;
+        file.sync_all().map_err(bare)?;
+        file.rewind().map_err(bare)?;
+        let mut back = Vec::new();
+        (&mut file)
+            .take(data.len() as u64 + 1)
+            .read_to_end(&mut back)
+            .map_err(bare)?;
+        if back != data {
+            return Err(Error::OSError {
+                errno: 5,
+                strerror: format!("{name} did not read back as written"),
+                filename: None,
+                filename2: None,
+            });
+        }
+        Ok(())
+    })();
+    let installed = close_file(file).map_err(bare).and(verified).and_then(|()| {
+        let linked = if exclusive {
+            std::fs::hard_link(&tmp, &target)
+        } else {
+            std::fs::rename(&tmp, &target)
+        };
+        linked.map_err(|error| os_error(&error, Some(filename(&tmp)), Some(filename(&target))))
+    });
+    match std::fs::remove_file(&tmp) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(os_error(&error, Some(filename(&tmp)), None))
+        }
+        _ => installed,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    OverflowError,
+    RegistryError(String),
+    OSError {
+        errno: i32,
+        strerror: String,
+        filename: Option<String>,
+        filename2: Option<String>,
+    },
+    ValueError(&'static str),
+}
+
+impl Error {
+    // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_str(PyOSErrorObject *self)
+    pub fn text(&self) -> String {
+        match self {
+            Error::OverflowError => "int too large to convert to float".into(),
+            Error::RegistryError(message) => message.clone(),
+            Error::OSError {
+                errno,
+                strerror,
+                filename: Some(first),
+                filename2: Some(second),
+            } => format!("[Errno {errno}] {strerror}: {first} -> {second}"),
+            Error::OSError {
+                errno,
+                strerror,
+                filename: Some(first),
+                ..
+            } => format!("[Errno {errno}] {strerror}: {first}"),
+            Error::OSError {
+                errno, strerror, ..
+            } => format!("[Errno {errno}] {strerror}"),
+            Error::ValueError(code) => panic!("{code} has no message"),
+        }
+    }
+
+    // CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+    pub(crate) fn os_error_class(&self) -> &'static str {
+        let code = match self {
+            Error::OSError { errno, .. } => match crate::peer_feed::errno_name(*errno) {
+                "ESRCH" => "PROCESSLOOKUPERROR",
+                "ECHILD" => "CHILDPROCESSERROR",
+                "EALREADY" | "EINPROGRESS" => "BLOCKINGIOERROR",
+                "ESHUTDOWN" => "BROKENPIPEERROR",
+                _ => self.code(),
+            },
+            _ => self.code(),
+        };
+        crate::service::os_error_class(code).unwrap_or("OSError")
+    }
+
+    // CPython 3.13, Objects/exceptions.c: static PyObject * OSError_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::OverflowError => "OVERFLOWERROR",
+            Error::RegistryError(_) => "REGISTRYERROR",
+            Error::OSError { errno, .. } => {
+                crate::fleet::os_error_code(&std::io::Error::from_raw_os_error(*errno))
+            }
+            Error::ValueError(code) => code,
+        }
+    }
+}
+
+// CPython 3.13, Python/errors.c: PyObject * PyErr_SetFromErrnoWithFilenameObjects(PyObject *exc, PyObject *filenameObject, PyObject *filenameObject2)
+pub fn os_error(
+    error: &std::io::Error,
+    filename: Option<String>,
+    filename2: Option<String>,
+) -> Error {
+    let errno = error.raw_os_error().expect("file errors carry an errno");
+    Error::OSError {
+        errno,
+        strerror: agiw_posix_sys::strerror(errno),
+        filename,
+        filename2,
+    }
+}
+
+// CPython 3.13, Objects/exceptions.c: OSError_str(self)
+pub(crate) fn io_error_parts(
+    error: &std::io::Error,
+    path: Option<&std::path::Path>,
+) -> (&'static str, String) {
+    if error.raw_os_error().is_some() {
+        let err = os_error(error, path.map(filename), None);
+        (err.code(), err.text())
+    } else {
+        (crate::http::socket_code(error), error.to_string())
+    }
+}
+
+// CPython 3.13, Modules/posixmodule.c: static PyObject * path_error(path_t *path)
+pub fn filename(path: &std::path::Path) -> String {
+    crate::python_str::fs_repr(&crate::python_str::fsdecode(path.as_os_str()))
+}

@@ -1,0 +1,176 @@
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nisi_v02 as mod
+import test_nisi_v02 as fixtures
+mod._bounded_process = retain_session_leader(mod._bounded_process)
+
+data = json.load(sys.stdin)
+root = Path(data["root"])
+now = fixtures.NOW
+
+def outcome(fn, *args, **kwargs):
+    try:
+        return ["ok", fn(*args, **kwargs)]
+    except Exception as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+def emit(*items):
+    print(json.dumps(items, separators=(",", ":"), default=lambda v: str(v) if isinstance(v, Path) else list(v)))
+
+def metadata(path, directory):
+    info = mod._owned(path, directory=directory)
+    return [info.st_mode, info.st_ino, info.st_dev, info.st_nlink, info.st_uid, info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+def activation(home, mode, generation, inventory):
+    home.mkdir(mode=0o700)
+    node = home / "node"
+    base = home / ".local/share/nisi-runtime"
+    if mode == "missing":
+        return base, node
+    if mode == "empty":
+        fixtures.private_mkdir(base)
+        return base, node
+    runtime, path, base = (fixtures.generation_fixture if generation else fixtures.fixture)(home)
+    record = json.loads(path.read_bytes())
+    manifest = runtime / "INSTALL-MANIFEST.json"
+    if mode == "wrong-root":
+        record["runtimeRoot"] = "elsewhere"
+    elif mode == "wrong-id":
+        record["commit"] = "z"
+    elif mode == "wrong-kind":
+        record["kind"] = "no"
+    elif mode == "folder":
+        path.parent.rename(base / "rollback-deadbeef-test")
+        return base, node
+    elif mode == "archive":
+        (base / (runtime.name + ".tar")).write_bytes(b"altered")
+    elif mode == "manifest":
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+    elif mode == "package":
+        body = json.loads(manifest.read_bytes())
+        body["files"]["package.json"] = fixtures.write(runtime / "package.json", b'{"private":false}')
+        record["manifestSha256"] = fixtures.write(manifest, json.dumps(body).encode())
+    elif mode == "runtime-drift":
+        (runtime / "workflow/contracts.mjs").write_bytes(b"mismatch")
+    elif mode == "runtime-link":
+        target = runtime / "workflow/contracts.mjs"
+        target.rename(runtime / "other.mjs")
+        target.symlink_to(runtime / "other.mjs")
+    elif mode == "unsafe":
+        runtime.chmod(0o777)
+    elif mode == "bridge-drift":
+        (home / mod._HOST_FILES["nisi_bridge.mjs"]).unlink()
+    elif mode == "host-drift":
+        (home / mod._HOST_FILES["nisi_auto_preflight.mjs"]).write_bytes(b"changed")
+        (home / mod._HOST_FILES["nisi_validate.mjs"]).unlink()
+    elif mode == "invalid-pins":
+        record["files"].clear()
+    elif mode == "invalid-path":
+        record["files"]["nisi_bridge.mjs"]["installedPath"] = ""
+    elif mode == "old":
+        record["verifiedAt"] = "2016-01-01T12:11:10.101112+03:30"
+    elif mode == "future":
+        record["verifiedAt"] = "2031-01-01T00:00:00Z"
+    elif mode == "unverified":
+        record["status"] = "UNAVAILABLE"
+    elif mode == "unhashable":
+        record["verification"]["work"]["status"] = []
+    elif mode == "many":
+        for i in range(129):
+            (base / str(i)).touch()
+    path.write_bytes(json.dumps(record).encode())
+    if mode == "duplicate":
+        path.write_bytes(b'{"x":0,"x":1}')
+    elif mode == "deep-receipt":
+        path.write_bytes(b'{"a":' + b'[' * 20000)
+    elif mode == "deep-manifest":
+        manifest.write_bytes(b'[' * 10000)
+    elif mode == "deep-package":
+        body = json.loads(manifest.read_bytes())
+        body["files"]["package.json"] = fixtures.write(runtime / "package.json", b'[' * 10000)
+        record["manifestSha256"] = fixtures.write(manifest, json.dumps(body).encode())
+        path.write_bytes(json.dumps(record).encode())
+    elif mode == "late":
+        late = base / ("rollback-" + runtime.name[:8] + "-later") / "receipt.json"
+        fixtures.write(late, b"{}")
+        os.utime(path, (100, 100))
+    elif mode == "tied":
+        later = base / ("rollback-" + runtime.name[:8] + "-zzz") / "receipt.json"
+        fixtures.write(later, b"{}")
+        os.utime(later, (150, 150))
+        os.utime(path, (150, 150))
+    elif mode == "absent":
+        path.unlink()
+    envelope = fixtures.bridge_envelope([])
+    envelope["result"] = inventory
+    if mode == "schema":
+        envelope["recoveryRequired"] = 1
+    raw = json.dumps(envelope).encode()
+    if mode == "bad-json":
+        raw = b'{"kind":1,"kind":2}'
+    elif mode == "deep-bridge":
+        raw = b'{"a":' * 20000
+    elif mode == "warm-bridge-constant":
+        raw = b"NaN"
+    elif mode == "deep-bridge-constant":
+        raw = b"[" * 9994 + b"NaN"
+    (home / "reply").write_bytes(raw)
+    commands = {"timeout": "exec /bin/sleep 2", "nonzero": "exit 7"}
+    command = commands.get(mode, 'exec /bin/cat "$HOME/reply"')
+    script = '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = "$HOME/' + mod._HOST_FILES["nisi_bridge.mjs"] + '" ] && [ "$2" = status ] || exit 1\n'
+    if mode != "no-node":
+        node.write_text(script + command + "\n")
+        node.chmod(0o700)
+    return base, node
+
+outcome(mod._json_bytes, b"NaN")
+for raw, stamp, receipt, inventory, relative in data["pure"]:
+    emit(outcome(mod._json_bytes, raw.encode()),
+         outcome(mod._when, stamp, now),
+         outcome(mod._probe, receipt, now),
+         outcome(mod._inventory_counts, inventory),
+         outcome(mod._relative_file, root, relative))
+
+for i, (mode, limit, directory, suffix) in enumerate(data["disk"]):
+    folder = root / f"disk-{i}"
+    folder.mkdir(mode=0o700)
+    path = folder / "sample"
+    if mode == "dir":
+        path.mkdir(mode=0o700)
+    elif mode == "dir-link":
+        (folder / "target").mkdir(mode=0o700)
+        path.symlink_to(folder / "target")
+    elif mode == "raw-missing":
+        (folder / "\ufffd").touch(mode=0o600)
+        path = folder / os.fsdecode(b"\xff")
+    elif mode != "missing":
+        path.write_bytes({"bad": b"\xff", "duplicate": b'{"a":0,"a":1}', "empty": b""}.get(mode, b'{"x":2}'))
+        path.chmod({"public": 0o666, "executable": 0o700}.get(mode, 0o600))
+        if mode == "link":
+            path.rename(folder / "target")
+            path.symlink_to(folder / "target")
+    path = Path(str(path) + suffix)
+    emit(outcome(metadata, path, directory),
+         outcome(mod._bytes, path, limit),
+         outcome(mod._json, path, limit),
+         outcome(mod._sha, path, limit),
+         outcome(mod._node_binary, path))
+
+for args, timeout, limit in data["process"]:
+    emit(outcome(mod._bounded_process, args, root, timeout, limit))
+
+for i, (mode, generation, inventory, at, timeout) in enumerate(data["activation"]):
+    home = root / f"home-{i}"
+    base, node = activation(home, mode, generation, inventory)
+    if mode.startswith("link-"):
+        alias = root / f"alias-{i}"
+        alias.symlink_to(home)
+        home = alias
+        base, node = home / ".local/share/nisi-runtime", home / "node"
+    emit(outcome(mod._latest_receipt, base),
+         outcome(mod.collect_nisi_v02, at, home=home),
+         outcome(mod.probe_nisi_v02_bridge, at, home=home, node_binary=node, timeout=timeout))

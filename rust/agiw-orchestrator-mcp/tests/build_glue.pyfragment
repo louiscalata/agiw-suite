@@ -1,0 +1,157 @@
+import contextlib
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import sys
+import traceback
+
+_, repo, version, other, block, case, *args = sys.argv
+assert platform.python_version() == version
+script, tag = {
+    "build-freeze": ("build.sh", "PYFREEZE"),
+    "release-freeze": ("package-release.sh", "PYFREEZE"),
+    "build-install": ("build.sh", "PY"),
+    "release-manifest": ("package-release.sh", "PY"),
+    "login-agent": ("login-agent.sh", "PY"),
+}[block]
+source = (Path(repo) / script).read_text()
+body = source.split("<<'" + tag + "'\n", 1)[1].split("\n" + tag + "\n", 1)[0]
+code = compile(body, "<stdin>", "exec")
+sys.argv = ["-", *args]
+home = Path.cwd()
+for directory in (Path(other), home):
+    os.chdir(directory)
+    if tag == "PYFREEZE" or block == "release-manifest":
+        root = Path("source")
+        root.mkdir()
+        if block == "release-manifest" and len(args) >= 19:
+            manifest_files(root, Path(args[18]), case, args)
+        helper = root / "freeze_build_inputs.py"
+        if case == "helper-link":
+            helper.symlink_to("plain")
+        elif case == "helper-dir":
+            helper.mkdir()
+        elif case == "helper-pipe":
+            os.mkfifo(helper)
+        elif case == "helper-empty":
+            helper.touch()
+        elif case == "helper-comments":
+            helper.write_bytes(b"  \n# def freeze_inputs(): ...\n")
+        elif case != "helper-missing":
+            shutil.copyfile(Path(repo) / helper.name, helper)
+        (root / "plain").write_bytes(bytes(range(256)))
+        (root / "link").symlink_to("plain")
+        (root / "sub").mkdir()
+        (root / "sub" / "run").write_bytes(b"run")
+        (root / "sub" / "run").chmod(0o711)
+        (root / "alias").symlink_to("sub")
+        (root / "--help").write_bytes(b"flags")
+        (root / "empty").write_bytes(b"")
+        (root / "a & 'q'\nπ").write_bytes(b"odd")
+        Path("linked").symlink_to(root)
+        if case == "odd":
+            assert args[-1].startswith("item-") and "/" not in args[-1]
+            (root / args[-1]).write_bytes(os.fsencode(args[-1]))
+        elif case == "pipe":
+            os.mkfifo(root / "pipe")
+        elif case == "existing":
+            Path("frozen").mkdir()
+        elif case == "output-link":
+            Path("result").symlink_to("previous")
+            Path("previous").write_bytes(b"previous")
+            Path("previous").chmod(0o600)
+        elif case == "output-dir":
+            Path("result").mkdir()
+        elif case == "output-file":
+            Path("result").write_bytes(b"unchanged")
+        payload = root / "vendor/nisi"
+        (payload / "package").mkdir(parents=True)
+        (payload / "package/a").write_bytes(b"listed")
+        if case != "no-manifest":
+            (payload / "manifest.json").write_text({
+                "extra": '{"files":[]}', "bad-json": "{", "bad-type": '{"files":[1]}',
+                "no-files": "{}",
+            }.get(case, '{"files":{"a":{}}}'))
+    elif block == "build-install":
+        if case != "missing":
+            Path("stage").mkdir()
+            Path("stage/new").write_bytes(b"new")
+        dest = Path("App & π.app")
+        if case in ("replace", "missing", "busy"):
+            dest.mkdir()
+            (dest / "old").write_bytes(b"old")
+            (dest / "link").symlink_to("../kept")
+            Path("kept").write_bytes(b"keep")
+        elif case in ("dangling", "link"):
+            dest.symlink_to("absent" if case == "dangling" else "stage")
+        elif case == "file":
+            dest.write_bytes(b"old")
+        if case == "busy":
+            lock_path = Path(".local/state/inference-monitor/app.lock")
+            lock_path.parent.mkdir(parents=True)
+            lock_path.touch()
+    elif block == "login-agent" and len(args) == 3:
+        dest = Path(args[1])
+        if case in ("identical", "hardlink"):
+            exec(code, {"__name__": "__main__"})
+            dest.chmod(0o644)
+            if case == "hardlink":
+                os.link(dest, "other")
+        elif case == "different":
+            dest.write_bytes(b"unrelated")
+        elif case in ("link", "dangling"):
+            if case == "link":
+                Path("other").write_bytes(b"unrelated")
+            dest.symlink_to("other")
+        elif case == "directory":
+            dest.mkdir()
+        elif case == "pipe":
+            os.mkfifo(dest)
+if case == "busy":
+    held = lock_path.open("a+")
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+stdout = io.StringIO()
+stderr = io.StringIO()
+status = 0
+with contextlib.ExitStack() as stack, contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+    if case.startswith("source/rust"):
+        folder = Path(case)
+        stack.callback(folder.chmod, folder.stat().st_mode)
+        folder.chmod(0)
+    if case == "short-write":
+        limit_manifest()
+    try:
+        exec(code, {"__name__": "__main__"})
+        if block == "release-manifest" and case == "files":
+            record = json.loads(Path(args[0]).read_text())
+            assert record["cargoVersion"] == args[12]
+            assert record["rustcVersion"] == args[13]
+            assert record["mcpServer"] == {
+                "path": "Inference Monitor.app/Contents/MacOS/agiw-orchestrator",
+                "sha256": args[14],
+            }
+            assert record["dmgSha256BeforeNotarization"] == args[15]
+            assert record["installationNoteSha256"] == args[16]
+            assert record["monitorServer"] == args[17]
+            assert "rust/crate/src/lib.rs" in record["inputSha256"]
+            assert "rust/crate/.cargo/config.toml" in record["inputSha256"]
+            hashes = record["inputSha256"]
+            assert hashes["rust/file-link"] == hashes["rust/crate/src/lib.rs"]
+            assert not any(name.startswith("rust/dir-link/") for name in hashes)
+            assert "rust/dangling" not in hashes and "rust/cycle" not in hashes
+            if args[17] == "rust":
+                for name in ("agiw-monitor", "agiw-status"):
+                    assert "Contents/Resources/bin/" + name in record["rustBinarySha256"]
+            else:
+                assert "rustBinarySha256" not in record
+    except SystemExit as exc:
+        status = 1
+        print(exc.code, file=stderr)
+    except Exception as exc:
+        status = 1
+        stderr.write("".join(traceback.format_exception_only(exc)))
+print(json.dumps([status, stdout.getvalue(), stderr.getvalue()]))

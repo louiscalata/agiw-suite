@@ -1,0 +1,59 @@
+def dataset_call(name, args):
+    import builtins
+    from unittest.mock import patch
+
+    if name == "_http_status":
+        import http.client, socket, server, sys
+        from contextlib import closing
+        errors = []
+        address = ("127.0.0.1", 18950)
+        with patch.object(server.MonitorServer, "server_bind", lambda self: None), \
+             patch.object(server.MonitorServer, "server_activate", lambda self: None), \
+             patch.dict(os.environ):
+            if args[0]:
+                os.environ["AGIW_ECI_TUNING_DATASET_DIR"] = str(Path.cwd())
+            with server.MonitorServer(address, server.SnapshotStore()) as srv:
+                srv.handle_error = lambda *_: errors.append(type(sys.exception()).__name__)
+                for _ in range(100):
+                    with closing(http.client.HTTPConnection(*address)) as client:
+                        client.sock, peer = socket.socketpair()
+                        srv.process_request(peer, address)
+                        client.request("GET", "/api/eci-tuning")
+                        try:
+                            response = client.getresponse()
+                        except http.client.RemoteDisconnected:
+                            assert errors == ["RecursionError"]
+                            return None
+                        dataset = json.loads(response.read())["dataset"]
+                        if not dataset["pending"]:
+                            return [response.status, dataset]
+        raise AssertionError("configured view did not settle")
+    if name == "_fingerprint":
+        return e._fingerprint(Path(args[0]).lstat())
+    if name == "_dataset_source":
+        source, identity = e._dataset_source(*args)
+        return [str(source), identity]
+    if name == "_read_dataset":
+        return e._read_dataset(Path(args[0]), tuple(args[1]))
+    if name == "_dataset_failure":
+        kind = e.ValidationError if args[0] == "ValidationError" else getattr(builtins, args[0])
+        return e._dataset_failure(kind(args[1]))
+    if name == "_configured_view":
+        for _ in range(100):
+            view, ids = e._configured_view(*args)
+            if not view["dataset"]["pending"]:
+                return [view, sorted(ids)]
+        raise AssertionError("configured view did not settle")
+    if name == "status":
+        data, directory = args
+        with patch.dict(os.environ):
+            if directory is None:
+                os.environ.pop("AGIW_ECI_TUNING_DATASET_DIR", None)
+            else:
+                os.environ["AGIW_ECI_TUNING_DATASET_DIR"] = directory
+            for _ in range(100):
+                result = e.status(data)
+                if not result["dataset"]["pending"]:
+                    return result
+            raise AssertionError("status did not settle")
+    return getattr(e, name)(*args)

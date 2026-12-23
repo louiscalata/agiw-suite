@@ -1,4 +1,4 @@
-"""Private, write-ahead operation journal for explicit LM Studio controls.
+"""Private, write-ahead operation journal for LM Studio controls.
 
 The journal is a safety latch, not a process supervisor. A record left pending
 without owner-recorded cleanup cannot be cleared by process exit or inventory
@@ -56,7 +56,7 @@ def _validate(record):
     if type(record["generation"]) is not int or not 0 <= record["generation"] < 2**63:
         raise JournalError("Invalid journal generation.")
     phase = record["phase"]
-    if phase not in ("ready", "pending", "confirmed") or type(phase) is not str:
+    if phase not in ("ready", "pending", "confirmed", "not-started") or type(phase) is not str:
         raise JournalError("Invalid journal phase.")
     operation = record["operation"]
     if phase == "ready":
@@ -98,6 +98,14 @@ def _validate(record):
         raise JournalError("Invalid observation time.")
     if phase == "confirmed" and (not operation["cleanupConfirmed"] or observed is None):
         raise JournalError("Confirmed journal lacks cleanup or observation evidence.")
+    if phase == "not-started" and (
+        record["generation"] == 0
+        or operation["action"] != "unload"
+        or operation["finishedAt"] != operation["updatedAt"]
+        or operation["cleanupConfirmed"]
+        or observed is not None
+    ):
+        raise JournalError("Invalid not-started unload record.")
     return record
 
 
@@ -227,7 +235,7 @@ class DurableModelJournal:
     def begin(self, *, operation_id, action, model_id, model_key, started_at):
         with self._locked():
             before = self._read_locked()
-            if before["phase"] not in ("ready", "confirmed"):
+            if before["phase"] not in ("ready", "confirmed", "not-started"):
                 raise JournalError("A previous model operation is unconfirmed.")
             record = {
                 "schema": SCHEMA,
@@ -260,6 +268,26 @@ class DurableModelJournal:
             or op["modelKey"] != model_key
         ):
             raise JournalError("Exact journal operation identity changed.")
+
+    def refuse_unload(self, *, operation_id, action, model_id, model_key, generation, finished_at):
+        """Close only the live owner's untouched admission after a pre-spawn refusal."""
+        with self._locked():
+            record = self._read_locked()
+            self._match(
+                record,
+                operation_id=operation_id,
+                action=action,
+                model_id=model_id,
+                model_key=model_key,
+                generation=generation,
+            )
+            op = record["operation"]
+            if op["finishedAt"] is not None or op["updatedAt"] != op["startedAt"]:
+                raise JournalError("Pending operation was already updated.")
+            op.update(finishedAt=finished_at, updatedAt=finished_at)
+            record["phase"] = "not-started"
+            self._write_locked(record)
+            return record
 
     def finish(
         self, *, operation_id, action, model_id, model_key, generation, finished_at, cleanup_confirmed, observed_at=None

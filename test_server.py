@@ -1,10 +1,12 @@
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
+import errno
 import fcntl
 import io
 import json
 import os
+import random
 import signal
 import socket
 import stat
@@ -16,7 +18,7 @@ import threading
 import time
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from queue import Queue
 from unittest.mock import Mock, patch
@@ -901,6 +903,7 @@ class ShutdownTest(unittest.TestCase):
                 instances[-1].kwargs["unload_fn"]("publisher/model")
                 self.assertEqual(fake_server.model_control.calls[0][0], ("unload", "publisher/model"))
                 self.assertIs(fake_server.model_control.calls[0][1]["action_guard"], server.router_unload_guard)
+                self.assertIs(fake_server.model_control.calls[0][1]["automatic"], True)
 
     def test_sigterm_cancels_owner_children_before_bounded_worker_join(self):
         import server
@@ -1573,6 +1576,11 @@ class MemoryRouteContextTest(unittest.TestCase):
         import server
 
         self.assertEqual(server.memory_route_context({}), (None, False))
+        collision = {
+            "components": [{"id": "nisi", "state": "ready", "authorModel": "A", "reviewerModel": "B"}],
+            "models": [{"id": "B", "modelKey": "A"}, {"id": "b-inst", "modelKey": "B"}],
+        }
+        self.assertEqual(server.memory_route_context(collision), ({"B": "author", "b-inst": "reviewer"}, False))
         self.assertEqual(server.memory_route_context({"components": None, "pipeline": None}), (None, False))
 
     def test_a_guard_without_the_route_keywords_still_samples_without_context(self):
@@ -2523,6 +2531,203 @@ class TransportTest(unittest.TestCase):
                 self.assertEqual(sock.recv(32), b"")
             self.wait_active(0)
         self.assertEqual(self.get("/api/snapshot")[0], 200)
+
+
+class SuiteSlotTest(unittest.TestCase):
+    DEADLINE = 7.1
+    MARGIN = 0.4
+    FAILURE = {
+        "schema": "agiw-suite-monitor/1",
+        "lanes": [],
+        "errors": [{"lane": "suite", "error": "collector failed"}],
+    }
+    SUCCESS = {"schema": "agiw-suite-monitor/1", "lanes": [], "pipeline": {}, "errors": []}
+
+    def setUp(self):
+        import suite_monitor
+
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.registered = Queue()
+        self.fail_first = False
+        self.calls = 0
+        self.lock = threading.Lock()
+        self.workers = set()
+        self.finished = {}
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        registered = self.registered
+
+        class ObservedFlight(suite_monitor.Future):
+            def result(self, timeout=None):
+                # This caller now holds its collection even if a retry starts.
+                registered.put(self)
+                return super().result(timeout=timeout)
+
+        stack.enter_context(patch.object(suite_monitor, "_CACHE", {"at": 0.0, "value": None}))
+        stack.enter_context(patch.object(suite_monitor, "collect_suite", self.collect))
+        stack.enter_context(patch.object(suite_monitor, "Future", ObservedFlight))
+        store = SnapshotStore()
+        store.publish({**snapshot(), "inference": {"schema": "agiw.inference-map.v1", "nodes": [], "edges": []}})
+        # Pick before binding. Every reserved port is below this range.
+        with (
+            patch("socket.getfqdn", return_value="localhost"),
+            patch("server.mac_online_code_controls_enabled", return_value=False),
+            patch("server.JevConnection"),
+        ):
+            for port in random.sample(range(49152, 65536), 32):
+                try:
+                    self.server = MonitorServer(("127.0.0.1", port), store)
+                    break
+                except OSError as error:
+                    if error.errno != errno.EADDRINUSE:
+                        raise
+            else:
+                self.fail("no free ephemeral loopback port")
+
+        process = self.server.process_request_thread
+
+        def timed_handler(request, address):
+            start = time.monotonic()
+            with self.lock:
+                self.workers.add(threading.current_thread())
+            try:
+                process(request, address)
+            finally:
+                # The deadline timer can close the socket without freeing this slot.
+                with self.lock:
+                    self.finished[address] = time.monotonic() - start
+
+        def serve():
+            while not self.server.stopping.is_set():
+                self.server.handle_request()
+
+        self.server.process_request_thread = timed_handler
+        self.server.timeout = 0.05
+        self.listener = threading.Thread(target=serve, daemon=True)
+        self.listener.start()
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        self.release.set()
+        self.server.stopping.set()
+        self.listener.join(timeout=2)
+        self.server.server_close()
+        with self.lock:
+            workers = list(self.workers)
+        end = time.monotonic() + 3
+        for worker in workers:
+            worker.join(timeout=max(0, end - time.monotonic()))
+        self.assertFalse(self.listener.is_alive())
+        self.assertFalse([worker for worker in workers if worker.is_alive()])
+        self.assertEqual(self.server._active_connections, 0)
+
+    def collect(self):
+        with self.lock:
+            self.calls += 1
+            first = self.calls == 1
+            self.workers.add(threading.current_thread())
+        self.started.set()
+        if not self.release.wait(timeout=20):
+            raise AssertionError("fake collector was never released")
+        if first and self.fail_first:
+            raise ValueError("fixture collection failed")
+        return self.SUCCESS
+
+    def request(self, path):
+        connection = HTTPConnection(*self.server.server_address, timeout=2)
+        self.addCleanup(connection.close)
+        connection.request("GET", path)
+        return connection
+
+    @staticmethod
+    def reply(connection):
+        try:
+            with connection.getresponse() as response:
+                return response.status, json.loads(response.read())
+        except (HTTPException, OSError) as error:
+            return None, type(error).__name__
+
+    def burst(self, count, *, stagger=False):
+        # Send all GETs before reading any reply. Keep each socket's identity
+        # so we can check that particular handler's elapsed time.
+        pending = {}
+        for i in range(count):
+            end = time.monotonic() + self.DEADLINE + self.MARGIN
+            connection = self.request("/api/suite")
+            pending[connection.sock.getsockname()] = (end, connection)
+            if i == 0:
+                self.assertTrue(self.started.wait(timeout=2))
+                if stagger:
+                    # A later arrival must not restart the first waiter's clock.
+                    self.assertFalse(self.release.wait(timeout=self.MARGIN + 0.2))
+        self.assertEqual(len(pending), count)
+        return pending
+
+    def suite_replies(self, pending):
+        replies = {}
+        for address, (end, connection) in pending.items():
+            # Time spent reading earlier replies counts against this deadline.
+            connection.sock.settimeout(max(0.001, end - time.monotonic()))
+            replies[address] = self.reply(connection)
+        return replies
+
+    def check_health(self, phase):
+        with self.subTest(phase=phase):
+            self.assertEqual(self.calls, 1)
+        for path in ("/api/snapshot", "/api/inference"):
+            with self.subTest(phase=phase, path=path):
+                self.assertEqual(self.reply(self.request(path))[0], 200)
+
+    def check_blocked(self, streams):
+        for _ in range(streams):
+            response = self.request("/api/stream").getresponse()
+            self.addCleanup(response.close)
+            self.assertEqual(response.status, 200)
+            self.assertTrue(response.readline().startswith(b"id: "))
+            self.assertEqual(response.readline(), b"event: snapshot\n")
+
+        pending = self.burst(8 - streams, stagger=streams > 0)
+        end = time.monotonic() + self.DEADLINE + self.MARGIN
+        self.check_health("blocked")
+        replies = self.suite_replies(pending)
+        self.assertFalse(self.release.wait(timeout=max(0, end - time.monotonic())))
+        self.check_health("past deadline")
+
+        for address, reply in replies.items():
+            with self.subTest(waiter=address, check="handler duration"):
+                with self.lock:
+                    elapsed = self.finished.get(address)
+                self.assertIsNotNone(elapsed, "socket expired but handler still holds a slot")
+                self.assertLessEqual(elapsed, self.DEADLINE + self.MARGIN)
+            with self.subTest(waiter=address, check="suite error"):
+                self.assertEqual(reply, (503, self.FAILURE))
+        self.assertEqual(self.calls, 1)
+
+    def test_eight_suite_waiters_leave_monitor_responsive(self):
+        self.check_blocked(streams=0)
+
+    def test_five_suite_waiters_with_three_live_streams(self):
+        self.check_blocked(streams=3)
+
+    def test_suite_exception_reaches_all_waiters_then_retries(self):
+        self.fail_first = True
+        pending = self.burst(4)
+        flights = [self.registered.get(timeout=2) for _ in pending]
+        for flight in flights:
+            self.assertIs(flight, flights[0])
+        self.assertEqual(self.calls, 1)
+        self.release.set()
+        replies = self.suite_replies(pending)
+        before_retry = self.calls
+        retry = self.reply(self.request("/api/suite"))
+        self.assertEqual(retry, (200, self.SUCCESS))
+        with self.subTest(check="shared failure"):
+            self.assertEqual(list(replies.values()), [(503, self.FAILURE)] * 4)
+        with self.subTest(check="collections before retry"):
+            self.assertEqual(before_retry, 1)
+        with self.subTest(check="fresh collection on retry"):
+            self.assertEqual(self.calls - before_retry, 1)
 
 
 if __name__ == "__main__":

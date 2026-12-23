@@ -1,0 +1,22 @@
+import json, os, signal, sys, threading
+
+sys.path.insert(0, sys.argv[1])
+import pc_tunnel
+
+if sys.argv[2] == "cli":
+    sys.tracebacklimit = 0
+    sys.exit(pc_tunnel.main())
+
+def fail(argv):
+    raise OSError(number, os.strerror(number), argv[0])
+
+signal.alarm(30)
+for line in sys.stdin:
+    config, number = json.loads(line)
+    try:
+        pc_tunnel.supervise(config, threading.Event(), spawn=fail)
+    except OSError as error:
+        print(json.dumps([type(error).__name__, str(error)]), flush=True)
+    else:
+        raise AssertionError("expected spawn failure")
+    signal.alarm(30)

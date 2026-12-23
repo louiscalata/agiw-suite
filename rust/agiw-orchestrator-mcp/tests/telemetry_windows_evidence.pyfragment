@@ -1,0 +1,30 @@
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry_windows_evidence as evidence
+
+def capture(f, *args):
+    try:
+        return [f(*args)]
+    except Exception as e:
+        return [type(e).__name__.upper(), str(e)]
+
+for line in sys.stdin:
+    case = json.loads(line)
+    record = case["record"]
+    lines = [b"\xff" if row is None else row.encode("utf-8") for row in case["lines"]]
+    folded = capture(evidence._fold_windows_journal, lines, case["now"])
+    job = next(iter(folded[0][0].values()), {}) if len(folded) == 1 else {}
+    if "flags" in case:
+        job = dict(job, flags=case["flags"])
+    classified = case["classified"]
+    answers = [
+        capture(evidence._windows_lanes, record.get("lanes")),
+        capture(evidence._windows_lane_detail, record),
+        capture(evidence._windows_gpus, record.get("gpus")),
+        capture(evidence._windows_hardware, record),
+        folded,
+        capture(evidence._windows_job_evidence, job),
+        capture(evidence._windows_jobs_report, {"keep": 1}, {"id": "jobs"}, case["complete"], case["latest"], case["now"], classified),
+        classified,
+    ]
+    print(json.dumps(answers), flush=True)

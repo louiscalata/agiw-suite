@@ -2,7 +2,7 @@
 name = "agiw-orchestrator-mcp"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 publish = false
 license = "Apache-2.0"
 
@@ -11,10 +11,121 @@ name = "agiw_orchestrator_mcp"
 path = "src/lib.rs"
 
 [[bin]]
+name = "agiw"
+path = "src/agiw_main.rs"
+
+[[bin]]
+name = "free-pool-call"
+path = "src/free_pool_call_main.rs"
+
+[[bin]]
+name = "free-pool-lane"
+path = "src/free_pool_lane_main.rs"
+
+[[bin]]
+name = "fleet-local-pilot"
+path = "src/fleet_local_pilot_main.rs"
+
+[[bin]]
+name = "fleet-worker"
+path = "src/fleet_worker_main.rs"
+
+[[bin]]
+name = "worker-service"
+path = "src/worker_service_main.rs"
+
+[[bin]]
+name = "fleet-router-client"
+path = "src/fleet_router_client_main.rs"
+
+[[bin]]
+name = "suite-monitor"
+path = "src/suite_monitor_main.rs"
+
+[[bin]]
+name = "pc-tunnel"
+path = "src/pc_tunnel_main.rs"
+
+[[bin]]
+name = "eci-fast-check-adapter"
+path = "src/eci_fast_check_adapter_main.rs"
+
+[[bin]]
 name = "agiw-orchestrator"
 path = "src/main.rs"
 
+[[bin]]
+name = "mem-guard"
+path = "src/mem_guard_main.rs"
+
+[[bin]]
+name = "agiw-monitor"
+path = "src/agiw_monitor_main.rs"
+
+[[bin]]
+name = "agiw-status"
+path = "src/agiw_status_main.rs"
+
+[[bin]]
+name = "eci-fast-check"
+path = "src/eci_fast_check_main.rs"
+
+[[bin]]
+name = "bundle-nisi"
+path = "src/bundle_nisi_main.rs"
+
+[[bin]]
+name = "nisi-release-pin"
+path = "src/nisi_release_pin_main.rs"
+
+[[bin]]
+name = "worker-receipt-check"
+path = "src/windows_worker_receipt_check_main.rs"
+
+[[bin]]
+name = "eci-tuning"
+path = "src/eci_tuning_main.rs"
+
+[[bin]]
+name = "freeze-build-inputs"
+path = "src/freeze_build_inputs_main.rs"
+
+[[bin]]
+name = "agiw-build-glue"
+path = "src/build_glue_main.rs"
+
+[[bin]]
+name = "make-sha256sums"
+path = "src/make_sha256sums_main.rs"
+
+[[bin]]
+name = "check-wrapper-archive"
+path = "src/check_wrapper_archive_main.rs"
+
+[[bin]]
+name = "export-build-inputs"
+path = "src/export_build_inputs_main.rs"
+
+[[bin]]
+name = "build-icons"
+path = "src/build_icons_main.rs"
+
+[[bin]]
+name = "vendor-sync"
+path = "src/vendor_sync_main.rs"
+
+[[test]]
+name = "agiw_status_output"
+path = "tests/agiw_status_output.rs"
+harness = false
+
+[[test]]
+name = "peer_open_eintr"
+path = "tests/peer_open_eintr.rs"
+harness = false
+
 [dependencies]
+agiw-posix-sys = { path = "../agiw-posix-sys" }
 
 [lints.rust]
 warnings = "deny"
@@ -31,3 +142,9 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+[profile.dev.package.agiw-posix-sys]
+codegen-units = 256
+
+[profile.release.package.agiw-posix-sys]
+codegen-units = 256

@@ -1,0 +1,105 @@
+import contextlib, hashlib, io, json, logging, os, sys, time, types
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import remote_machines as remote
+import inference_collect
+
+def no_network(*args, **kwargs):
+    raise AssertionError("unexpected network request")
+
+inference_collect.loopback_get = no_network
+logging.disable(logging.WARNING)
+now = 1000.5
+
+def reply(case):
+    if case == "timeout":
+        raise inference_collect.ProbeError("timeout")
+    if case == "failed":
+        raise OSError("private failure")
+    return case
+
+def observe(config, result):
+    targets = remote.lane_targets(config)
+    def fetch(url):
+        assert url.endswith("/v1/models")
+        return reply(result)
+    reading = remote._probe(targets[0], fetch)
+    evidence = {t["id"]: (*reading, now - 2) for t in targets}
+    successes = {t["id"]: ("previous", now - 3) for t in targets}
+    starts = {t["id"]: now - 1 for t in targets}
+    active = set(starts)
+    lane = remote._lane_node(targets[0], evidence[targets[0]["id"]], now, 3.0, ("previous", now - 3), now - 1, True)
+    nodes = remote._nodes(config, targets, evidence, now + 6, 3.0, successes, starts, active)
+    current = remote.collect(config, fetch=fetch, now=now)
+    missing = remote.unavailable_nodes(config, now=now)
+    document = remote.extend_map({"nodes":[],"tunnel":{}}, config, current)
+    snapshot = {"machines":[{"platform":"windows","host":"pc"}],"inference":document}
+    remote.project_snapshot(snapshot)
+    return [remote.replaces_legacy_pc(config), targets, reading, lane, nodes, missing, snapshot]
+
+def background(config):
+    def fetch(url, timeout, strict):
+        assert strict and timeout == 1.5
+        return 200, '{"data":[{"id":"demo"}]}', 0.125
+    clock = types.SimpleNamespace(time=lambda:now, monotonic=time.monotonic)
+    with patch.object(remote, "time", clock), patch.object(inference_collect, "loopback_get", fetch):
+        with remote.BackgroundProbes(interval=60.0) as probes:
+            pending = probes.snapshot(config, now=now)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                complete = probes.snapshot(config, now=now)
+                if complete[1]["probeState"] == "completed":
+                    break
+                time.sleep(0.001)
+            else:
+                raise AssertionError("no completion")
+            removed = probes.snapshot(None, now=now)
+            reset = probes.snapshot(config, now=now)
+            return [pending, complete, removed, reset, remote.background_snapshot(None, now=now)]
+
+def run(case):
+    operation, data, *args = case
+    if operation == "validate":
+        return remote.validate_config(data)
+    if operation == "identity":
+        return remote._identity(data)
+    if operation == "missing_home":
+        with patch.dict(os.environ), patch("pwd.getpwuid", side_effect=KeyError):
+            if data is None:
+                os.environ.pop("HOME")
+            else:
+                os.environ["HOME"] = data
+            return remote.load_config(environ={})
+    if operation == "default_config":
+        with patch.dict(os.environ), patch.object(remote.os, "open", side_effect=FileNotFoundError) as opened:
+            if data is None:
+                os.environ.pop("HOME")
+            else:
+                os.environ["HOME"] = data
+            result = remote.load_config(path=None, environ={})
+            return [result, hashlib.sha256(os.fsencode(opened.call_args.args[0])).hexdigest()]
+    if operation == "load":
+        with patch.object(remote._LOG, "warning") as warning:
+            config = remote.load_config(path=data, environ={})
+            again = remote.load_config(path=data, environ={})
+            return [config, again, [call.args[1] for call in warning.call_args_list]]
+    if operation == "observe":
+        return observe(data, args[0])
+    if operation == "project":
+        remote.project_snapshot(data)
+        return data
+    if operation == "background":
+        return background(data)
+    if operation == "interval":
+        with remote.BackgroundProbes(interval=data):
+            return None
+    raise AssertionError(operation)
+
+for line in sys.stdin:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = ["ok", run(json.loads(line))]
+        except Exception as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps([result, out.getvalue(), err.getvalue()]), flush=True)

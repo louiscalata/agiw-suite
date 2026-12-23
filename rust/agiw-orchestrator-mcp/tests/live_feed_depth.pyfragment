@@ -1,0 +1,20 @@
+import json, sys, threading
+sys.path.insert(0, sys.argv[1])
+from live_feed import LiveFeed, shift_ages
+
+def shift_from_overlay(snapshot):
+    return shift_ages(snapshot, 1.0)
+
+def sample():
+    feed = LiveFeed()
+    for line in sys.stdin:
+        now, snapshot = json.loads(line)
+        try:
+            result = [shift_from_overlay(snapshot) if now is None else feed.overlay(snapshot, [], now)]
+        except Exception as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+        print(json.dumps([result, snapshot], separators=(",", ":")), flush=True)
+
+thread = threading.Thread(target=sample)
+thread.start()
+thread.join()

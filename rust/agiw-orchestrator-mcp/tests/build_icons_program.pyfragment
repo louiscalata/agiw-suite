@@ -1,0 +1,75 @@
+import functools
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import struct
+import subprocess
+import sys
+import zlib
+
+home = Path(os.environ["HOME"])
+mode = os.environ["ICON_CASE"]
+tool = Path(sys.argv[0]).name
+args = sys.argv[1:]
+if tool == "-c":
+    signal.alarm(75)
+    subprocess.run = functools.partial(subprocess.run, timeout=10)
+    runpy.run_path(str(home / "checkout/brand/build-icons.py"), run_name="__main__")
+    sys.exit(0)
+
+signal.alarm(8)
+tmp = home / "scratch"
+for arg in args:
+    path = Path(arg)
+    if path.is_relative_to(tmp):
+        (home / "temp-name").write_text(path.relative_to(tmp).parts[0])
+with (home / "calls").open("a") as log:
+    print(json.dumps([tool, *args], ensure_ascii=False), file=log)
+
+if tool == "swift":
+    if mode == "fail-swift" and args[2] == "AGIW":
+        sys.exit(9)
+    print("123.50  76" if args[2] == "AG" else "2.5e2\t79.25")
+    print('M0 0L3 4Z "é" ' + args[2])
+    print("ignored")
+    print("captured", file=sys.stderr)
+    sys.exit(0)
+
+if tool == "iconutil":
+    print("iconset")
+    if mode == "fail-iconutil":
+        sys.exit(4)
+    with Path(args[4]).open("wb") as target:
+        for image in sorted(Path(args[2]).iterdir()):
+            target.write(image.name.encode() + b"\0" + image.read_bytes())
+    sys.exit(0)
+
+assert tool == "rsvg-convert"
+width, height = int(args[1]), int(args[3])
+dest, source = map(Path, args[5:])
+assert dest.parent.is_dir()
+svg = source.read_bytes()
+with (home / "sources").open("ab") as sources:
+    sources.write(struct.pack(">I", len(svg)) + svg)
+if mode == "fail-render" and dest.name == "icon_32x32.png":
+    print("stopped")
+    print("render failed", file=sys.stderr)
+    sys.exit(7)
+
+# brand/build-icons.py: def rgba(png)
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+channels = 3 if width == 16 else 4
+first = dest.name == "tray-ok-16.png"
+depth = 16 if first and mode == "depth" else 8
+header = struct.pack(">IIBBBBB", width, height, depth, 2 if channels == 3 else 6, 0, 0, 0)
+seed = zlib.crc32(svg)
+raw = b"".join(bytes([y % 5]) + struct.pack(">I", (seed + y) & 0xffffffff)[:channels] * width
+               for y in range(height))
+if first and mode == "extra":
+    raw += b"\0"
+dest.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                 + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))

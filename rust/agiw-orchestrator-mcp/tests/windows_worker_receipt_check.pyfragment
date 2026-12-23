@@ -1,0 +1,100 @@
+import contextlib
+import io
+import json
+import os
+import resource
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from time import time
+from unittest.mock import patch
+from agiw import windows_worker_receipt_check as check
+
+sys.argv[0] = "worker-check"
+os.environ["COLUMNS"] = "80"
+check.time.time = lambda: 1000.0
+
+# agiw/windows_worker_receipt_check.py: def _emit(text)
+def limit_file():
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+# agiw/windows_worker_receipt_check.py: def main(argv=None)
+def output(command, mode):
+    with contextlib.ExitStack() as stack:
+        dest = subprocess.PIPE
+        if mode == "pipe":
+            reader, dest = os.pipe()
+            os.close(reader)
+            stack.callback(os.close, dest)
+        elif mode == "file":
+            dest = stack.enter_context(open("sink", "wb"))
+        run = subprocess.run([*command, "--receipt", "receipt.json", "--expected-model", "m"],
+                             stdout=dest, stderr=subprocess.PIPE, timeout=8,
+                             preexec_fn=limit_file if mode == "file" else None)
+        data = Path("sink").read_bytes() if mode == "file" else run.stdout or b""
+        return [run.returncode, data.decode(), run.stderr.decode()]
+
+def result(case):
+    op, *args = case
+    if op == "stdout":
+        binary, mode = args
+        os.environ["PYTHONPATH"] = sys.argv[1]
+        Path("receipt.json").write_text(json.dumps(dict(schema_version=1, updated_unix=time(),
+            status="running", models=["café"], worker_version="1")))
+        return [output([sys.executable, "-B", "-m", "agiw.windows_worker_receipt_check"], mode),
+                output([binary], mode)]
+    if op == "deleted_cwd":
+        gone = os.path.abspath("gone")
+        os.mkdir(gone)
+        os.chdir(gone)
+        os.rmdir(gone)
+        op = "read"
+    if op == "claims":
+        receipt, heartbeat, now, actual, expected = args
+        return [check.valid_route(receipt.get("route"), "unit", receipt.get("program")),
+                check.valid_commit(receipt.get("workerCommit")),
+                check.number(now),
+                check.evaluate(heartbeat, expected_model="m", now=now,
+                               actual_digest=actual, expected_digest=expected),
+                check._job_identity_problem(receipt, "unit", "m", "j"),
+                check._job_provenance_problem(receipt, "unit"),
+                check._job_evidence_problem(receipt, now),
+                check.validate_job_receipt(receipt, expected_worker="unit", expected_model="m", job_id="j", now=now)]
+    if op == "parse":
+        return check.parse_receipt(args[0].encode())
+    if op == "read":
+        return check.read_regular(args[0], int(args[1])).hex()
+    if op == "identity":
+        return check.identity(os.lstat(args[0]), args[1])
+    if op == "clock":
+        read = check.read_regular
+        now = 1000.0
+        # agiw/windows_worker_receipt_check.py: def read_regular(path, limit)
+        def after(path, limit):
+            nonlocal now
+            data = read(path, limit)
+            if path == args[-1]:
+                now += 31
+            return data
+        with patch.object(check, "read_regular", after), patch.object(check.time, "time", lambda: now):
+            return result(["cli", *args])
+    assert op == "cli"
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = check.main(args)
+        except SystemExit as exc:
+            code = exc.code
+        except RecursionError as exc:
+            code = 1
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+    return [code, out.getvalue(), err.getvalue()]
+
+for line in sys.stdin:
+    try:
+        answer = result(json.loads(line))
+    except Exception as exc:
+        answer = {"code": type(exc).__name__.upper(), "message": str(exc)}
+    print(json.dumps(answer))

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'rust/agiw-orchestrator-mcp/**'
+      - 'rust/agiw-posix-sys/**'
       - 'agiw/__init__.py'
       - 'agiw/fleet_jev.py'
       - 'agiw/fleet_jev_task.py'
@@ -11,12 +12,12 @@ on:
       - 'agiw/fleet_repo_patch.py'
       - 'agiw/fleet_router_client.py'
       - 'agiw/fleet_routing_plan.py'
+      - 'agiw/orchestrator_mcp.py'
       - 'agiw/free_pool_call.py'
       - 'agiw/free_pool_lane.py'
-      - 'agiw/orchestrator_mcp.py'
       - 'agiw/windows_worker.py'
       - 'agiw/windows_worker_receipt_check.py'
-      - 'machine_state.py'
+      - 'mem_guard*.py'
       - 'mem_guard.py'
       - 'mem_guard_common.py'
       - 'mem_guard_consumers.py'
@@ -32,11 +33,26 @@ on:
       - 'telemetry_records.py'
       - 'telemetry_router_projection.py'
       - 'telemetry_windows_evidence.py'
+      - 'machine_state.py'
+      - 'inference_stats.py'
+      - 'fleet_state.py'
+      - 'pc_tunnel.py'
+      - 'gpu_probe.py'
+      - 'local_callers.py'
+      - 'jev_connection.py'
+      - 'client_models.py'
+      - 'eci_fast_check.py'
+      - 'eci_tuning.py'
+      - 'activity.py'
+      - 'auto_unload.py'
+      - 'model_control.py'
+      - 'inference_collect.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
   push:
     branches: [main]
     paths:
       - 'rust/agiw-orchestrator-mcp/**'
+      - 'rust/agiw-posix-sys/**'
       - 'agiw/__init__.py'
       - 'agiw/fleet_jev.py'
       - 'agiw/fleet_jev_task.py'
@@ -44,12 +60,12 @@ on:
       - 'agiw/fleet_repo_patch.py'
       - 'agiw/fleet_router_client.py'
       - 'agiw/fleet_routing_plan.py'
+      - 'agiw/orchestrator_mcp.py'
       - 'agiw/free_pool_call.py'
       - 'agiw/free_pool_lane.py'
-      - 'agiw/orchestrator_mcp.py'
       - 'agiw/windows_worker.py'
       - 'agiw/windows_worker_receipt_check.py'
-      - 'machine_state.py'
+      - 'mem_guard*.py'
       - 'mem_guard.py'
       - 'mem_guard_common.py'
       - 'mem_guard_consumers.py'
@@ -65,6 +81,20 @@ on:
       - 'telemetry_records.py'
       - 'telemetry_router_projection.py'
       - 'telemetry_windows_evidence.py'
+      - 'machine_state.py'
+      - 'inference_stats.py'
+      - 'fleet_state.py'
+      - 'pc_tunnel.py'
+      - 'gpu_probe.py'
+      - 'local_callers.py'
+      - 'jev_connection.py'
+      - 'client_models.py'
+      - 'eci_fast_check.py'
+      - 'eci_tuning.py'
+      - 'activity.py'
+      - 'auto_unload.py'
+      - 'model_control.py'
+      - 'inference_collect.py'
       - '.github/workflows/rust-orchestrator-mcp.yml'
 
 permissions:
@@ -73,7 +103,7 @@ permissions:
 jobs:
   orchestrator-mcp:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,9 +111,24 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.13.18'
+      - run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --release --locked
+        working-directory: rust/agiw-posix-sys
       - run: cargo fmt --check
         working-directory: rust/agiw-orchestrator-mcp
       - run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: rust/agiw-orchestrator-mcp
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked --no-fail-fast
+        working-directory: rust/agiw-orchestrator-mcp
+
+  posix-sys-macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install uv && uv python install 3.13.18 && dirname "$(uv python find 3.13.18)" >> "$GITHUB_PATH"
+      - run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --release --locked
+        working-directory: rust/agiw-posix-sys
+      - run: cargo test --release --locked --no-fail-fast
         working-directory: rust/agiw-orchestrator-mcp

@@ -70,6 +70,17 @@ fn checknetloc(netloc: &str) -> Result<(), &'static str> {
 }
 
 // CPython 3.13, Lib/urllib/parse.py: def urlsplit(url, scheme='', allow_fragments=True)
+pub(crate) fn urlsplit_text(raw: &crate::json::PyStr) -> Result<SplitResult, &'static str> {
+    match raw.as_str() {
+        Some(url) => urlsplit(url),
+        None => urlsplit(&crate::python_str::fs_text(
+            raw,
+            Some(char::REPLACEMENT_CHARACTER),
+        )),
+    }
+}
+
+// CPython 3.13, Lib/urllib/parse.py: def urlsplit(url, scheme='', allow_fragments=True)
 pub fn urlsplit(raw: &str) -> Result<SplitResult, &'static str> {
     let mut url: String = raw
         .trim_start_matches(|c: char| c <= ' ')
@@ -177,7 +188,8 @@ impl SplitResult {
         let Some(port) = self.hostinfo().1 else {
             return Ok(None);
         };
-        if !port.bytes().all(|b| b.is_ascii_digit()) {
+        if port.len() > crate::json::INT_MAX_STR_DIGITS || !port.bytes().all(|b| b.is_ascii_digit())
+        {
             return Err(VALUE_ERROR);
         }
         let digits = port.trim_start_matches('0');
@@ -187,7 +199,7 @@ impl SplitResult {
         let value: u32 = if digits.is_empty() {
             0
         } else {
-            digits.parse().expect("ASCII digits")
+            digits.parse().map_err(|_| VALUE_ERROR)?
         };
         u16::try_from(value).map(Some).map_err(|_| VALUE_ERROR)
     }

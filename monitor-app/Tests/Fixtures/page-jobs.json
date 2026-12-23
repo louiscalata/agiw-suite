@@ -1,0 +1,25 @@
+{
+  "status": "ok",
+  "owner": true,
+  "gate": "closed",
+  "active": null,
+  "reason": null,
+  "jobs": [
+    {
+      "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state": "interrupted",
+      "attempt": 1,
+      "request": {"target": "registry:pc:fixture", "model_id": "fixture-model", "sample_set": "screening"},
+      "reason": "Engine restarted while the job was running.",
+      "result": null
+    },
+    {
+      "job_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "state": "finished",
+      "attempt": 2,
+      "request": {"target": "registry:pc:synthetic", "model_id": "synthetic", "sample_set": "screening"},
+      "reason": null,
+      "result": {"record_id": "fc-fixture-1"}
+    }
+  ]
+}

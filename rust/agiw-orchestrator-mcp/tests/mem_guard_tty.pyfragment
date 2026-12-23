@@ -1,0 +1,29 @@
+import errno, os, select, subprocess, sys, termios, time, tty
+
+master, slave = os.openpty()
+tty.setraw(slave)
+termios.tcsetwinsize(slave, (24, int(sys.argv[1])))
+deadline = time.monotonic() + 10
+with subprocess.Popen(sys.argv[2:], stdout=slave) as child:
+    try:
+        os.close(slave)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                raise TimeoutError("timed out draining mem-guard terminal")
+            try:
+                data = os.read(master, 4096)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                break
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+        code = child.wait(timeout=max(0, deadline - time.monotonic()))
+    finally:
+        os.close(master)
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=1)
+sys.exit(code)

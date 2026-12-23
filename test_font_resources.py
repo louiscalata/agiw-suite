@@ -35,6 +35,22 @@ def manifest(path):
 
 
 class FontResourceParity(unittest.TestCase):
+    def test_native_plex_faces_use_the_packaged_resource_paths(self):
+        self.assertIn(
+            "PlexFont.Faces(resources: Bundle.main.resourceURL)", (ROOT / "monitor-app/App/Jaryo.swift").read_text()
+        )
+        plex = (ROOT / "monitor-app/Core/PlexFont.swift").read_text()
+        self.assertIn('resources?.appendingPathComponent("web/fonts", isDirectory: true)', plex)
+        faces = re.findall(r'PlexFont\(directory, "([^"]+\.woff2)"', plex)
+        self.assertEqual(len(set(faces)), 4)
+        for script in ("build.sh", "package-release.sh"):
+            text = (ROOT / script).read_text()
+            shipped = re.search(r"resources=\((.*?)\n\)", text, re.S)[1].split()
+            self.assertCountEqual(
+                [item for item in shipped if item.endswith(".woff2")], ["web/fonts/" + f for f in faces]
+            )
+            self.assertIn('cp "$input_dir/$resource" "$stage_app/Contents/Resources/$resource"', text)
+
     def test_each_distribution_ships_its_served_fonts_and_license(self):
         css_fonts = set(
             re.findall(r'url\("/(fonts/[^"\n]+\.woff2)"\)', (ROOT / "web/jaryo.css").read_text(encoding="utf-8"))

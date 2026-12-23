@@ -1,0 +1,48 @@
+def manifest_files(root, app, case, args):
+    rust = root / "rust"
+    if case == "linked-roots":
+        rust.symlink_to("sources")
+        (root / "sources").mkdir()
+    if case == "file-rust":
+        rust.write_bytes(b"file")
+    elif case != "missing-rust":
+        (rust / "crate/src").mkdir(parents=True)
+        (rust / "crate/src/lib.rs").write_bytes(b"source")
+        (rust / "crate/.cargo").mkdir()
+        (rust / "crate/.cargo/config.toml").write_bytes(b"config")
+        (rust / "z").write_bytes(b"last")
+        (rust / "a & 'q'\nπ").write_bytes(b"first")
+        (rust / "file-link").symlink_to("crate/src/lib.rs")
+        (rust / "dir-link").symlink_to("crate")
+        (rust / "dangling").symlink_to("missing")
+        (rust / "cycle").symlink_to("cycle")
+    if case == "missing-bin":
+        return
+    bin_dir = app / "Contents/Resources/bin"
+    bin_dir.parent.mkdir(parents=True)
+    if case == "file-bin":
+        bin_dir.write_bytes(b"file")
+        return
+    if case == "linked-roots":
+        bin_dir.symlink_to("programs")
+        (bin_dir.parent / "programs").mkdir()
+    else:
+        bin_dir.mkdir()
+    if case == "empty-bin":
+        return
+    (bin_dir / "agiw-status").write_bytes(b"status\x00\xff")
+    (bin_dir / "agiw-monitor").write_bytes(b"monitor")
+    (bin_dir / ".hidden").write_bytes(b"")
+    (bin_dir / "a '\"&\n🎨").write_bytes(b"odd")
+    (bin_dir / "alias").symlink_to("agiw-monitor")
+    if case == "bin-folder":
+        (bin_dir / "folder").mkdir()
+        (bin_dir / "folder/child").write_bytes(b"nested")
+    elif case == "bin-dir-link":
+        (bin_dir / "directory").symlink_to("..")
+    elif case == "bin-dangling":
+        (bin_dir / "broken").symlink_to("missing")
+    elif case == "odd":
+        assert args[-1].startswith("item-") and "/" not in args[-1]
+        (rust / "crate/src" / args[-1]).write_bytes(b"random source")
+        (bin_dir / args[-1]).write_bytes(b"random binary")

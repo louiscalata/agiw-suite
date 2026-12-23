@@ -1028,27 +1028,40 @@ class TrustStore:
                     os.unlink(self.dir / variant)
                 except FileNotFoundError:
                     pass
+            old = None
             if path.exists():
                 old = self.load().get(node)
                 if old and not hmac.compare_digest(old["key"], key):
                     raise PermissionError("this machine is already paired with a different key; unpair it first")
             stored = key.hex()
             if os.name == "nt":
-                generation = secrets.token_hex(16)
-                _gen_set(node, generation)
+                # A re-pin of a record that just loaded (same key) keeps the generation that record carries
+                # and never sets the registry, so a failed or missing write leaves the record loadable. A
+                # first pin, with no record loaded, sets a new one.
+                if old:
+                    generation = _unseal(old["linkKey"], "agiw-peer link " + node).partition(":")[2]
+                else:
+                    generation = secrets.token_hex(16)
+                    _gen_set(node, generation)
                 stored = f"{stored}:{generation}"
-            _write_private(
-                path,
-                json.dumps(
-                    {
-                        "nodeUuid": node,
-                        "name": name[:64],
-                        "host": host,
-                        "linkKey": _seal(stored, "agiw-peer link " + node),
-                        "pinnedAt": int(time.time() * 1000),
-                    }
-                ),
+            record = json.dumps(
+                {
+                    "nodeUuid": node,
+                    "name": name[:64],
+                    "host": host,
+                    "linkKey": _seal(stored, "agiw-peer link " + node),
+                    "pinnedAt": int(time.time() * 1000),
+                }
             )
+            # Another process can unpair (and pair again) after the load above; _token_lock does not stop it.
+            # A generation that is gone or changed means this re-pin's record was revoked: write nothing.
+            # One window is left, between this check and the file replace: the record written there carries
+            # the revoked generation, so it never loads, but this call still succeeds, and it can overwrite a
+            # newer pairing's record, which is then lost (pair again). A revocation before the load above is
+            # not visible here: that pin is a first pin.
+            if os.name == "nt" and old and _gen_get(node) != generation:
+                raise PermissionError("this pairing was revoked while it was being saved; pair again")
+            _write_private(path, record)
 
     def remove(self, node: str) -> bool:
         with _token_lock, self._lock:
@@ -1372,6 +1385,7 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
 
     def provide() -> dict:
         models = []
+        omitted = 0  # publishable entries past the MAX_MODELS cut, so a capped list is never read as whole
         try:
             data = model_list(read("/api/v0/models"))
         except OSError as exc:
@@ -1380,13 +1394,14 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
                 close()
             data = None
         if data is not None:
-            # An LM Studio listing that answers is taken whole or refused whole, never trimmed.
+            # An LM Studio listing that answers is validated whole or refused whole, never repaired.
             if not all(clean_id(item) for item in data):
                 raise ValueError("LM Studio inventory invalid")
             for item in data[:MAX_MODELS]:
                 if item.get("type") in (None, "llm", "vlm"):
                     state = {"loaded": "loaded", "not-loaded": "inactive"}.get(item.get("state"), "unknown")
                     models.append({"id": item["id"][:256], "host": host, "loadedState": state})
+            omitted = sum(item.get("type") in (None, "llm", "vlm") for item in data[MAX_MODELS:])
         else:
             data = model_list(read("/v1/models"))
             if data is None:
@@ -1397,8 +1412,9 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
                     value = status.get("value") if isinstance(status, dict) else "loaded"
                     state = {"loaded": "loaded", "unloaded": "inactive"}.get(value, "unknown")
                     models.append({"id": item["id"][:256], "host": host, "loadedState": state})
+            omitted = sum(map(clean_id, data[MAX_MODELS:]))
         now = time.time()
-        return {
+        doc = {
             "schemaVersion": 1,
             "kind": "agiw-peer",
             "host": socket.gethostname().split(".")[0].lower()[:63],
@@ -1410,6 +1426,10 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
             "producer": "agiw-peer-link lmstudio",
             "models": models,
         }
+        if omitted:
+            doc["modelsTotal"] = len(models) + omitted
+            doc["loadedListComplete"] = False
+        return doc
 
     return provide
 

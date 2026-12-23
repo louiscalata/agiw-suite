@@ -1,0 +1,56 @@
+import io
+import json
+from pathlib import Path
+from unittest.mock import patch
+from agiw import fleet_repo_patch as p
+
+def limits(raw, maximum, size):
+    text = bytes(raw).decode("utf-8", "surrogateescape")
+    try:
+        p._parse_diff_limits(text, maximum, size)
+    except p._DiffRefused as exc:
+        return [type(exc).__name__.upper(), str(exc), exc.diff_bytes, exc.changed_lines, exc.excerpt]
+    return None
+
+def checkout(payload, raw, reply, diff, uid):
+    bodies, analysis, staged = [], [], []
+    mirror = Path("mirror")
+    def clone(spec, tmp):
+        repo = tmp / "repo"
+        repo.mkdir()
+        (repo / "a").write_bytes(bytes(raw))
+        if "aux\r\nb" in spec["allowlist"]:
+            (repo / "aux\r\nb").write_bytes(b"\xffaux\r\n")
+        mirror.hardlink_to(repo / "a")
+        return repo
+    def ask(req, timeout):
+        bodies.append(req.data.decode())
+        return io.BytesIO(json.dumps({"choices": [reply]}).encode())
+    def before(text):
+        analysis.append(list(map(ord, text)))
+        return {"status": "ok", "plan": "update a"}
+    def after(text):
+        analysis.append(list(map(ord, text)))
+        return {"status": "ok", "verdict": "PASS"}
+    def git(args, workdir, tmp, timeout):
+        assert args == ["add", "-A"]
+        staged.append(list((workdir / "a").read_bytes()))
+    def git_out(args, workdir, tmp, timeout):
+        return b"a\0" if "--name-only" in args else bytes(diff)
+    with patch.object(p, "_clone", clone), patch.object(p, "_git", git), patch.object(p, "_git_out", git_out), \
+         patch.object(p.urllib.request, "build_opener") as build, patch.object(p.uuid, "uuid4", return_value=uid):
+        build.return_value.open.side_effect = ask
+        result = p.execute_job(payload, model_endpoint="http://127.0.0.1:1/v1/chat/completions",
+                               model="fixture", report_store=Path("reports"), tmp_root=Path("checkouts"),
+                               jev_pre=before, jev_post=after)
+    assert not list(Path("checkouts").iterdir())
+    report = Path(result["reportPath"])
+    result["reportPath"] = report.name
+    written = list(mirror.read_bytes())
+    mirror.unlink()
+    return [result, report.read_bytes().decode(), bodies, analysis, staged, written]
+
+for line in sys.stdin:
+    name, *args = json.loads(line)
+    result = {"limits": limits, "checkout": checkout}[name](*args)
+    print(json.dumps(json.dumps(result, sort_keys=True, separators=(",", ":"))))

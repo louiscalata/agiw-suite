@@ -1,0 +1,141 @@
+import contextlib
+import io
+import json
+import os
+import signal
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request as http
+from pathlib import Path
+from unittest.mock import patch
+
+startup_names = {"LC_CTYPE"}
+if sys.platform == "darwin":
+    startup_names.add("__CF_USER_TEXT_ENCODING")
+startup_env = {name: os.environ[name] for name in startup_names if name in os.environ}
+
+sys.path.insert(0, sys.argv[1])
+home = Path(sys.argv[2])
+import nisi_release_pin as pin
+from agiw import fleet_jev as jev, free_pool_call as pool
+
+sample = 'fixture-only\\"end'
+limits = {"jev": jev.RESPONSE_LIMIT, "pool": 8388608, "pin": pin._MAX_MANIFEST_BYTES, "main": pin._MAX_MANIFEST_BYTES}
+
+class Answers(http.BaseHandler):
+    def https_open(self, request):
+        index = len(requests)
+        requests.append(request)
+        status, body, location, mode = replies[index]
+        limit = limits[program]
+        raw = body.encode()
+        if mode == "binary":
+            raw = b"\xff\xfe\xff"
+        if mode in ("limit", "large", "cap", "overflow"):
+            extra = {"limit": 0, "large": 1, "cap": 262144, "overflow": 1}[mode]
+            raw = raw.ljust(limit + extra, b" ")
+        target = urllib.parse.urljoin(request.full_url, location) if location else ""
+        trailer = (f"\n{location}\n\n{target}\n" if request.data is None else "") + f"{status:03}"
+        data = raw + trailer.encode()
+        exit_code = "0"
+        if program == "pool" and mode == "large":
+            exit_code = "oversize"
+        elif program == "pool" and mode == "continue":
+            exit_code = "continue"
+        elif mode == "large":
+            data = trailer.encode()
+            exit_code = "63"
+        elif mode in ("timeout", "read_timeout"):
+            exit_code = "28"
+        elif mode in ("hang", "killed"):
+            exit_code = mode
+        elif mode == "network":
+            exit_code, data = "7", b""
+        elif mode == "broken":
+            data = b"bad"
+        (home / f"reply{index}").write_bytes(exit_code.encode() + b"\n" + data)
+        if mode in ("network", "broken", "timeout", "hang", "missing", "killed", "zero"):
+            reason = TimeoutError() if mode in ("timeout", "hang") else "offline"
+            raise urllib.error.URLError(reason)
+        if mode == "read_timeout":
+            raise TimeoutError("timed out")
+        result = io.BytesIO(raw)
+        result.code = result.status = status
+        result.msg = ""
+        result.info = lambda: {"location": location} if location else {}
+        return result
+
+def opener(*handlers):
+    director = http.OpenerDirector()
+    for handler in [Answers(), *handlers, http.HTTPDefaultErrorHandler(), http.HTTPErrorProcessor()]:
+        director.add_handler(handler)
+    return director
+
+def run():
+    with patch.object(http, "build_opener", opener):
+        if program == "jev":
+            credential = "fixture-only" if replies[0][3] == "echo" else sample
+            return jev.JevJudge(credential)({"task": "quote \" and \\ and \u2603"}, jev.plan_questions())
+        if program == "pool":
+            with patch.object(pool, "_urlopen", opener(pool._NoRedirect()).open), patch.object(pool, "load_api_key", return_value=sample):
+                return pool.post({}, "a", "sample", 500, 1 if replies[0][3] == "hang" else 2.5)
+        if program == "main":
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = pin.main([])
+            return [code, out.getvalue(), err.getvalue()]
+        latest = pin._fetch_latest_release_pin("example/nisi")
+        return [latest.version, latest.manifest_sha256]
+
+def check():
+    calls = [json.loads(row) for row in (home / "calls").read_text().splitlines()]
+    if replies[0][3] == "missing":
+        return not calls
+    assert len(calls) == len(requests) == len(replies)
+    for request, (args, env, stdin) in zip(requests, calls):
+        assert env == startup_env
+        for value in ("fixture-only", "signed-fixture", "Authorization"):
+            assert value not in str(args) and value not in str(env)
+        flags = ["-q", "--silent", "--globoff", "--proto", "=https", "--proto-redir", "=https",
+                 "--noproxy", "*", "--connect-timeout", str(request.timeout), "--max-time", str(request.timeout),
+                 "--max-filesize", str(limits[program]), "--request", request.get_method(), "--write-out",
+                 "%{http_code}" if request.data is not None else "\n%header{location}\n%header{uri}\n%{redirect_url}\n%{http_code}", "--config", "-"]
+        if program == "pool":
+            flags[flags.index("--max-filesize"):] = ["--include", "--no-buffer", "--request", "POST", "--config", "-"]
+        if request.data is not None:
+            flags.append(request.full_url)
+        assert args == flags
+        lines = stdin.splitlines()
+        field, value = lines.pop().split(" = ", 1)
+        if request.data is None:
+            assert field == "url" and json.loads(value) == request.full_url
+        else:
+            assert field == "data-binary" and json.loads(value).encode() == request.data
+        headers = {}
+        for line in lines:
+            field, value = line.split(" = ", 1)
+            assert field == "header"
+            name, item = json.loads(value).split(": ", 1)
+            headers[name.lower()] = item
+        assert len(lines) == len(headers)
+        assert headers == {k.lower(): v for k, v in request.header_items()}
+    return True
+
+signal.alarm(120)
+for line in sys.stdin:
+    signal.alarm(120)
+    case = json.loads(line)
+    if case == "check":
+        answer = check()
+    else:
+        program, replies = case
+        requests = []
+        (home / "calls").write_bytes(b"")
+        try:
+            answer = run()
+        except pool.Refused as exc:
+            answer = [exc.code, exc.exit_code, exc.detail]
+        except (ValueError, jev.JevError, TimeoutError) as exc:
+            answer = str(exc)
+    print(json.dumps(answer), flush=True)

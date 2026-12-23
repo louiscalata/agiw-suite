@@ -1,0 +1,36 @@
+import contextlib, io, os, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+assert sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import bundle_nisi as b
+mode = sys.argv[2]
+rename, rmdir, verify = os.rename, os.rmdir, b.verify
+calls = 0
+
+def checked_verify(*args):
+    global calls
+    calls += 1
+    if mode == "verify" and calls == 2:
+        raise OSError(5, os.strerror(5))
+    if mode == "rollback" and args == (dest,):
+        raise ValueError("Nisi payload file set mismatch")
+    return verify(*args)
+
+def remove(path, *args, **kwargs):
+    if (mode == "cleanup" and ".nisi-stage-" in str(path)) or (mode == "rollback" and Path(path) == dest):
+        raise OSError(5, os.strerror(5))
+    return rmdir(path, *args, **kwargs)
+
+with tempfile.TemporaryDirectory() as tmp:
+    dest = Path(tmp) / "dest"
+    sys.argv = ["bundle_nisi.py"] + (["--verify"] if mode == "verify" else ["--destination", str(dest)])
+    output = io.StringIO()
+    with patch.object(b, "verify", checked_verify), patch.object(os, "rmdir", remove), patch.object(os, "rename", side_effect=OSError(5, os.strerror(5)) if mode == "move" else rename), contextlib.redirect_stdout(output):
+        code = b.main()
+    stages = list(Path(tmp).glob(".nisi-stage-*"))
+    message = output.getvalue().replace(tmp, str(Path.cwd()))
+    for stage in stages:
+        message = message.replace(stage.name, "<stage>")
+    print(code, int(dest.exists()), calls, len(stages), message, end="")

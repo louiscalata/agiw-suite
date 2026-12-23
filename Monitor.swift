@@ -320,6 +320,7 @@ private final class AppearanceView: NSView {
 }
 
 final class DashboardController: NSViewController {
+    private unowned let owner: AppDelegate
     let webView: WKWebView
     let surface: MonitorSurface
     /// The observer origin this surface was last asked to show.
@@ -328,7 +329,7 @@ final class DashboardController: NSViewController {
     private var preferences: MonitorPreferences
     private var scriptOrigin: String?
     private var capabilityScript: String?
-    private var needsRetry = false
+    private(set) var needsRetry = false
     private var retryCount = 0
     private var retryTimer: Timer?
     private let waiting = NSView()
@@ -337,6 +338,7 @@ final class DashboardController: NSViewController {
     private let spinner = NSProgressIndicator()
 
     init(owner: AppDelegate, surface: MonitorSurface, preferences: MonitorPreferences) {
+        self.owner = owner
         self.surface = surface
         self.preferences = preferences
         let configuration = WKWebViewConfiguration()
@@ -411,11 +413,16 @@ final class DashboardController: NSViewController {
 
     func loadDashboard(_ origin: URL) {
         _ = view
-        guard let url = MonitorShellPolicy.landingURL(surface, origin: origin) else { return }
         expectedOrigin = origin
         needsRetry = false
         showMessage("Connecting to the dashboard", detail: "Reading live, observed model activity…", isError: false)
-        activeNavigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
+        activeNavigation = loadLandingPage(origin)
+        if activeNavigation == nil { owner.recoverPage(webView) }
+    }
+
+    private func loadLandingPage(_ origin: URL) -> WKNavigation? {
+        guard let url = MonitorShellPolicy.landingURL(surface, origin: origin) else { return nil }
+        return webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
     }
 
     func setControlCapability(_ capability: String?, origin: URL) {
@@ -472,6 +479,7 @@ final class DashboardController: NSViewController {
             showMessage("Dashboard unavailable", detail: "The local dashboard could not load after several attempts. Quit and reopen Inference Monitor to retry.", isError: true)
             return
         }
+        guard owner.observerHealthy else { return }
         let delay = min(4.0, 0.25 * pow(2.0, Double(retryCount)))
         retryCount += 1
         retryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
@@ -542,7 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var controlCapability: String?
     private var requestInFlight = false
     private var pollFailures = 0
-    private var observerHealthy = false
+    fileprivate private(set) var observerHealthy = false
     private var terminating = false
     private var serviceError: String?
     private let defaults = UserDefaults.standard
@@ -733,26 +741,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             failService("The application resources are missing. Rebuild Inference Monitor.")
             return
         }
-        let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
-        guard let python = MonitorPythonPolicy.chosenPath(
-            candidates,
-            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
-            developerDirectory: { MonitorPythonPolicy.activeDeveloperDirectory() }
-        ) else {
-            failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
-            return
-        }
-        let script = resources.appendingPathComponent("server.py")
-        guard FileManager.default.fileExists(atPath: script.path) else {
-            failService("The bundled observer is missing. Rebuild Inference Monitor.")
-            return
-        }
         let process = Process()
+        let arguments = ["--port", "0", "--parent-pid", String(getpid())]
+        switch Bundle.main.infoDictionary?["AGIWMonitorServer"] as? String {
+        case "rust":
+            let server = resources.appendingPathComponent("bin/agiw-monitor")
+            guard let file = try? server.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  file.isRegularFile == true, file.isSymbolicLink == false,
+                  FileManager.default.isExecutableFile(atPath: server.path) else {
+                failService("The Rust observer (bin/agiw-monitor) is missing or is not a regular executable file. Rebuild Inference Monitor.")
+                return
+            }
+            process.executableURL = server
+            process.arguments = arguments
+        case "python":
+            let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+            guard let python = MonitorPythonPolicy.chosenPath(
+                candidates,
+                isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+                developerDirectory: { MonitorPythonPolicy.activeDeveloperDirectory() }
+            ) else {
+                failService("Python 3 is unavailable. Install Python 3, then reopen Inference Monitor.")
+                return
+            }
+            let script = resources.appendingPathComponent("server.py")
+            guard FileManager.default.fileExists(atPath: script.path) else {
+                failService("The bundled observer is missing. Rebuild Inference Monitor.")
+                return
+            }
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = ["-I", "-B", "-u", script.path] + arguments
+        default:
+            failService("The app’s AGIWMonitorServer setting is missing or invalid. Rebuild Inference Monitor.")
+            return
+        }
         let output = Pipe()
         let errors = Pipe()
         let controlInput = Pipe()
-        process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = ["-I", "-B", "-u", script.path, "--port", "0", "--parent-pid", String(getpid())]
         process.currentDirectoryURL = resources
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys.filter({ $0.hasPrefix("PYTHON") }) {
@@ -1069,20 +1094,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let controller = controller(for: webView), controller.activeNavigation === navigation,
-              controller.expectedOrigin == origin, allowedOrigin(webView.url), serviceError == nil else { return }
+        guard let navigation = navigation, let controller = controller(for: webView),
+              controller.activeNavigation === navigation, controller.expectedOrigin == origin,
+              allowedOrigin(webView.url), serviceError == nil else { return }
         controller.showDashboard()
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(webView, navigation: navigation, error: error)
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: Error) {
+        navigationFailed(webView, error: error)
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        navigationFailed(webView, navigation: navigation, error: error)
+    func webView(_ webView: WKWebView, didFail _: WKNavigation!, withError error: Error) {
+        navigationFailed(webView, error: error)
     }
 
-    private func navigationFailed(_ webView: WKWebView, navigation: WKNavigation, error: Error) {
+    private func navigationFailed(_ webView: WKWebView, error: Error) {
         let failure = error as NSError
         guard MonitorShellPolicy.recoversFromNavigationFailure(domain: failure.domain, code: failure.code) else { return }
         // The first load and every later navigation in the page recover the same way.
@@ -1093,11 +1119,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     /// Replace a page that can no longer be shown with the waiting view, then reload the
     /// surface's landing page once the observer answers. The retry limit still applies.
-    private func recoverPage(_ webView: WKWebView) {
-        guard let controller = controller(for: webView), controller.expectedOrigin == origin,
-              origin != nil, serviceError == nil, !terminating else { return }
+    fileprivate func recoverPage(_ webView: WKWebView) {
+        guard let origin = origin, let controller = controller(for: webView), controller.expectedOrigin == origin,
+              serviceError == nil, !terminating, !controller.needsRetry else { return }
         controller.navigationFailed()
-        if observerHealthy, let origin = origin { controller.retryIfNeeded(origin) }
+        controller.retryIfNeeded(origin)
     }
 
     private func controller(for webView: WKWebView) -> DashboardController? {

@@ -1,0 +1,10 @@
+import json
+import os
+import sys
+
+required = {"OPENAI_FREE_POOL_API_KEY", "CODEX_API_FREE_POOL_ENV"}
+if not required.issubset(os.environ) or "OPENAI_API_KEY" in os.environ:
+    raise SystemExit(2)
+brief = {"title": "t", "goal": "g", "steps": [], "acceptance": [], "risks": [], "lane_hint": "human"}
+print(json.dumps({"output_text": json.dumps(brief), "model": "fixture", "response_id": "r", "payer": "openai",
+                  "usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3}}))

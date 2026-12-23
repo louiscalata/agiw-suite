@@ -1,0 +1,17 @@
+import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from agiw.orchestrator_mcp import main
+
+if len(sys.argv) == 1:
+    import io, os
+    from unittest.mock import Mock
+    from agiw.orchestrator_mcp import _handler_class
+    request = Mock()
+    request.dup.side_effect = OSError(24, "Too many open files")
+    request.makefile.return_value = io.BytesIO((os.environ["AGIW_HTTP_FIXTURE"] + "\r\n\r\n").encode())
+    _handler_class(None, "sample", [])(request, ("127.0.0.1", 0), None)
+    assert not request.dup.called
+    print(request.sendall.call_args_list[0].args[0].splitlines()[0].decode(), file=sys.stderr)
+else:
+    raise SystemExit(main())

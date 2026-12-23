@@ -1,0 +1,27 @@
+def path_run(case):
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        state = root / case
+        samples = [root / "samples\udcff.json"]
+        observed = []
+
+        def run(spec, should_stop, progress):
+            observed.append([str(Path(spec["output_dir"]).relative_to(root)),
+                             [str(Path(path).relative_to(root)) for path in spec["sample_files"]]])
+            raise j.Stopped()
+
+        engine = j.Engine(state, policy=policy(), targets=targets, sample_sets={"screening": samples},
+                          runner=run, sink=lambda record: None, now=now, clock=lambda: 0,
+                          plan_size=lambda files, count: count)
+        try:
+            req = request()
+            preview = engine.preview(req)
+            review = dict(reviewed=True, review_sha256=preview["review_sha256"])
+            submission = caught(engine.submit, req, review)
+            return [preview, submission, caught(engine.run_next), observed]
+        finally:
+            engine.close()
+
+def apply_state(case):
+    job, entry = case
+    return caught(j._apply, {job["job_id"]: job}, entry)

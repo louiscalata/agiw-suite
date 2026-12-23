@@ -1,0 +1,14 @@
+import sys, json
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import bundled_components as b
+b.ROOT = Path(json.load(sys.stdin))
+b.NODE_PATHS = (b.ROOT / "locked/node", b.ROOT / "absent")
+owner = b.BundledComponents()
+try:
+    owner.status()
+    error = None
+except OSError as exc:
+    error = type(exc).__name__.upper()
+owner._run_check()
+print(json.dumps([error,owner.check["state"]]))

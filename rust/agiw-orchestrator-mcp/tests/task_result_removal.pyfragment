@@ -1,0 +1,17 @@
+import sys
+
+sys.path.insert(0, sys.argv.pop(1))
+from agiw.orchestrator_mcp import Orchestrator, main
+
+safe_result_path = Orchestrator._safe_result_path
+remove_before_read = iter((False, True))
+
+# agiw/orchestrator_mcp.py: def _safe_result_path(self, identifier, suffix)
+def result_path(self, identifier, suffix):
+    path = safe_result_path(self, identifier, suffix)
+    if path is not None and next(remove_before_read):
+        path.unlink()
+    return path
+
+Orchestrator._safe_result_path = result_path
+raise SystemExit(main())

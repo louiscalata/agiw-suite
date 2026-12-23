@@ -1,0 +1,97 @@
+from pathlib import Path
+import eci_job_host as host
+import eci_job_routes as routes
+import eci_jobs as jobs
+
+
+def run_host(path, updates):
+    registry = None
+    reads = 0
+
+    def load():
+        nonlocal reads
+        reads += 1
+        return registry
+
+    opened = host.open_host(path, registry=load)
+    results = [opened.engine is not None, opened.routes(routes.STATUS_PATH, "")]
+    try:
+        if opened.engine is None:
+            results.extend([opened.routes(routes.PREVIEW_PATH, ""), opened.routes("/", "")])
+            return results
+        other = host.open_host(path)
+        try:
+            results.append(other.routes(routes.STATUS_PATH, ""))
+        finally:
+            other.close()
+        for registry, query in updates:
+            results.append(opened.routes(routes.PREVIEW_PATH, query))
+        results.append(reads)
+        data = results[3][1]
+        review = dict(reviewed=True, review_sha256=data["review_sha256"])
+        try:
+            opened.engine.submit(data["request"], review)
+        except jobs.Refused as exc:
+            results.append([type(exc).__name__.upper(), str(exc), exc.code])
+        else:
+            raise AssertionError("submission gate was open")
+    finally:
+        opened.close()
+    opened.close()
+    results.append(opened.routes(routes.STATUS_PATH, ""))
+    reopened = host.open_host(path)
+    try:
+        results.append(reopened.routes(routes.STATUS_PATH, ""))
+    finally:
+        reopened.close()
+    return results
+
+
+def check(x):
+    kind, arg = x
+    try:
+        if kind == "unique":
+            return host._unique(arg)
+        if kind == "constant":
+            return host._reject_constant(arg)
+        if kind == "directory":
+            return host._directory(arg)
+        if kind == "bytes":
+            return host._read_bytes(arg).hex()
+        if kind == "config":
+            return host.read_config(arg)
+        if kind == "registry":
+            return host._registry_targets(lambda: arg)()
+        if kind == "host":
+            return run_host(*arg)
+        raise AssertionError(kind)
+    except (host.ConfigError, ValueError, AttributeError, TypeError) as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+
+def recovery(case):
+    config, depth = case
+    nested = 0
+    for _ in range(depth):
+        nested = [nested]
+    request = {"x": nested}
+    key = jobs.job_id_for(request)
+    detail = dict(request=request, review_sha256=jobs.review_digest(key, 1, request))
+    raw, _ = jobs._entry_line(dict(v=1, seq=1, prev=None, at="2026-01-01T00:00:00Z",
+                                   kind="job", job_id=key, attempt=1, state="queued", detail=detail))
+    path = Path(config).parent / "state/jobs.jsonl"
+    path.write_bytes(raw)
+    opened = host.open_host(config)
+    opened.close()
+    return [raw.decode(), opened.engine is None, path.read_bytes() == raw]
+
+
+def warnings(path):
+    import contextlib, io
+    os.environ["AGIW_REMOTE_MACHINES_CONFIG"] = path + ".missing"
+    opened = host.open_host(path)
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        for _ in range(2):
+            opened.routes(routes.PREVIEW_PATH, "submission_id=abcdefgh&target=registry:m:l&model_id=demo&sample_set=screen")
+        opened.close()
+        return err.getvalue()

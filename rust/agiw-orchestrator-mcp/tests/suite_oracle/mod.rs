@@ -1,0 +1,82 @@
+mod inputs;
+#[path = "../oracle_io/mod.rs"]
+pub mod oracle_io;
+#[path = "../python_version/mod.rs"]
+pub mod python_version;
+
+use agiw_orchestrator_mcp::json::{self, Parsed, Value};
+use agiw_orchestrator_mcp::urandom::mkdtemp;
+pub use inputs::{corpus, fuzz_support, soup, XorShift64Star};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+pub struct Oracle {
+    pub home: PathBuf,
+    pipe: oracle_io::Oracle,
+    _cleanup: Cleanup,
+}
+
+pub(crate) struct Cleanup(pub(crate) PathBuf);
+
+impl Drop for Cleanup {
+    // CPython 3.13, Lib/tempfile.py: def cleanup(self)
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Oracle {
+    // CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
+    pub fn new(fragment: &str) -> Self {
+        Self::with_command(fragment, Command::new(oracle_io::python()))
+    }
+
+    // CPython 3.13, Lib/subprocess.py: def __init__(self, args, ...)
+    pub fn with_command(fragment: &str, mut command: Command) -> Self {
+        python_version::require_python();
+        let cleanup = Cleanup(mkdtemp("agiw-suite-").expect("mkdtemp"));
+        let home = cleanup.0.clone();
+        let pipe = oracle_io::Oracle::new(
+            command
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    fragment,
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+                ])
+                .arg(&home)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").expect("PATH"))
+                .env("HOME", &home)
+                .env("TMPDIR", &home)
+                .env("COLUMNS", "80")
+                .current_dir(&home),
+        );
+        Self {
+            home,
+            pipe,
+            _cleanup: cleanup,
+        }
+    }
+
+    // CPython 3.13, Lib/subprocess.py: def communicate(self, input=None, timeout=None)
+    pub fn ask(&mut self, case: &Value) -> Value {
+        let line = self.pipe.ask(&json::dumps(case, json::DUMPS_COMPACT));
+        let Parsed::Value(answer) = json::loads(&line, json::LOADS) else {
+            panic!("invalid oracle answer: {line:?}");
+        };
+        answer
+    }
+}
+
+impl Drop for Oracle {
+    // CPython 3.13, Lib/subprocess.py: def __exit__(self, exc_type, value, traceback)
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        self.pipe.finish();
+    }
+}

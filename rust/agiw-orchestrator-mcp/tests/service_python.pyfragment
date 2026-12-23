@@ -1,0 +1,17 @@
+import json
+import signal
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+from agiw.service import ServiceManager
+
+home = Path(sys.argv[2])
+for line in sys.stdin:
+    signal.alarm(30)
+    with patch.object(sys, "executable", json.loads(line)):
+        manager = ServiceManager("mac", ["--state-dir", str(home / "state")],
+                                 ["--name", "A & <B>"], home=home, env={})
+        print(json.dumps(manager.render().decode("utf-8")), flush=True)

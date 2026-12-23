@@ -269,6 +269,7 @@ export const js = {
         ["  if (model.state === 'stale')", [
           "  if (unloadMode === 'instance' && model.source === 'lmstudio-api' && model.loaded === true && model.state === 'loaded'",
           '    && model.modelKey === model.id && Array.isArray(model.loadedInstanceIds)) {',
+          "    if (model.loadedInstanceIds.length === 0) return { action: null, reason: 'No instance is listed. Unload is unavailable.' };",
           '    return model.loadedInstanceIds.length === 1',
           "      ? { action: 'unload', reason: 'Ready to unload. This edition cannot see whether the model is answering a request; unloading stops it.' }",
           "      : { action: null, reason: 'More than one instance is loaded; unload it in LM Studio.' };",

@@ -1511,6 +1511,12 @@ def tree(path):
 ACL_TOOL = "/bin/" + "chmod"  # macOS chmod +a / -N: adds the test's folder ACL and removes it in cleanup
 
 
+def fixture_http(real_http, fixture_port, *args, **kwargs):
+    if fixture_port is None or args[:2] != ("127.0.0.1", fixture_port) or kwargs.get("connection") is not None:
+        raise AssertionError(f"Refusing HTTP outside the loopback fixture on port {fixture_port}: {args[:2]}")
+    return real_http(*args, **kwargs)
+
+
 class ObserverToken(unittest.TestCase):
     """Review finding A2: observing the paired PC never changes the peer-link state folder, and nothing derived from
     the control token is sent before the listener proves it holds that token."""
@@ -1524,11 +1530,13 @@ class ObserverToken(unittest.TestCase):
         (self.dir / "trusted").mkdir(mode=0o700)
         self.put("identity.json", b'{"nodeUuid": "6f1c3a52-6a0e-4c43-8f55-2b1e0c9a7d10"}')
         self.http_calls = []
+        self.fixture_port = None
         real_http = peer_link._http
 
         def recording_http(*args, **kwargs):
+            # windows_feed catches Exception, so record even attempts rejected by the guard.
             self.http_calls.append(args[:5])
-            return real_http(*args, **kwargs)
+            return fixture_http(real_http, self.fixture_port, *args, **kwargs)
 
         never = AssertionError("the observer must never repair or rotate peer-link state")
         for name in (
@@ -1555,13 +1563,22 @@ class ObserverToken(unittest.TestCase):
     def listener(self, **kwargs):
         listener = Listener(**kwargs)
         self.addCleanup(listener.close)
+        self.fixture_port = listener.port
         return listener
+
+    def test_only_the_current_loopback_fixture_can_receive_http(self):
+        send = mock.Mock()
+        for host, port in (("127.0.0.1", 50002), ("127.0.0.2", 50001)):
+            with self.subTest(host=host, port=port), self.assertRaisesRegex(AssertionError, "outside the loopback"):
+                fixture_http(send, 50001, host, port, "GET", "/control/hello")
+        send.assert_not_called()
 
     def status_read(self, listener):
         """One snapshot's Windows read (LAN then share), then a direct LAN read against the fake listener."""
         share = peer_feed._summary(peer_link.validate_status(presence(), "windows"), "share", time.time())
         with (
             mock.patch.object(peer_link, "default_state_dir", return_value=self.dir),
+            mock.patch.object(peer_link, "STATUS_PORT", listener.port),
             mock.patch.object(peer_feed, "from_share", return_value=share),
         ):
             feed, source = peer_feed.windows_feed(time.time())
@@ -1708,7 +1725,7 @@ class ObserverWithRunningPeerLink(unittest.TestCase):
 
         def recording_http(*args, **kwargs):
             self.http_calls.append(args[3])
-            return real_http(*args, **kwargs)
+            return fixture_http(real_http, self.link.status_port, *args, **kwargs)
 
         patcher = mock.patch.object(peer_link, "_http", side_effect=recording_http)
         patcher.start()

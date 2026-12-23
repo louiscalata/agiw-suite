@@ -1,0 +1,36 @@
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import activity, nisi_v02, telemetry_records
+
+path = Path(sys.argv[2]) / "record.json"
+readers = {
+    "loads": json.loads,
+    "nisi": nisi_v02._json_bytes,
+    "telemetry": lambda raw: telemetry_records._json_object(raw, len(raw)),
+    "record": activity._read_record,
+    "archive": activity._read_archive,
+}
+path.write_bytes(b"NaN")
+path.chmod(0o600)
+for name, read in readers.items():
+    try:
+        read(path if name in ("record", "archive") else b"NaN")
+    except (ValueError, TypeError, nisi_v02._InvalidEvidence):
+        pass
+for line in sys.stdin:
+    name, text = json.loads(line)
+    if name == "receipt":
+        row = activity._project_monitor_receipt(text, 1704110401.0)
+        print(json.dumps(row["recordedAt"]), flush=True)
+        continue
+    raw = text.encode()
+    if name in ("record", "archive"):
+        path.write_bytes(raw)
+        raw = path
+    try:
+        readers[name](raw)
+        result = ["ok", ""]
+    except Exception as error:
+        result = [type(error).__name__.upper(), str(error)]
+    print(json.dumps(result), flush=True)

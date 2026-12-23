@@ -1,0 +1,35 @@
+import plistlib
+from unittest.mock import patch
+
+def run(case):
+    name, value = case
+    if name == "host_id":
+        with patch.object(feed.socket, "gethostname", return_value=value):
+            return feed.host_id()
+    if name == "app_version":
+        if value is None:
+            return feed.app_version()
+        index, records = value
+        here = home / str(index) / "Resources"
+        here.mkdir(parents=True)
+        for parent, record in zip((here, here.parent), records):
+            if record is None:
+                continue
+            kind, body = record
+            if kind == "bytes":
+                (parent / "Info.plist").write_bytes(bytes(body))
+                continue
+            raw = body.encode() if kind == "raw" else plistlib.dumps(
+                {"nested": {"CFBundleShortVersionString": "wrong"}, "CFBundleShortVersionString": body},
+                fmt=plistlib.FMT_BINARY if kind == "bin" else plistlib.FMT_XML,
+            )
+            (parent / "Info.plist").write_bytes(raw)
+        return feed.app_version(here)
+    if name in ("mac_presence", "share_presence"):
+        kwargs = dict(version=value.get("version"), dashboard_port=value.get("dashboard_port"))
+        if name == "share_presence":
+            kwargs["now"] = value["now"]
+        return getattr(feed, name)(value["snapshot"], value["host"], **kwargs)
+    if name == "pc_reader_accepts":
+        return feed.pc_reader_accepts(value, "mac", 1000.0)
+    return getattr(feed, name)(value)

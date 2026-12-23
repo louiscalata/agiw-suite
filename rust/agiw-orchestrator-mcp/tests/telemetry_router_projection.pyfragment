@@ -1,0 +1,33 @@
+import copy, json, sys
+sys.path.insert(0, sys.argv[1])
+import telemetry_router_projection as projection
+
+def capture(f, *args):
+    try:
+        return [f(*args)]
+    except Exception as e:
+        return [type(e).__name__.upper(), str(e)]
+
+for line in sys.stdin:
+    case = json.loads(line)
+    row, note, now = case["row"], case["note"], case["now"]
+    live_ids = set(case["live"])
+    marker = case["marker"]
+    initial = projection._pipeline_initial()
+    pipeline, source = case["pipeline"], case["source"]
+    answers = [
+        capture(projection._record_host, case["record"]),
+        capture(projection._note_projection, note),
+        capture(projection._apply_note, row, note), row,
+        capture(projection._router_lanes, case["rows"]),
+        capture(projection._router_queued, row),
+        capture(projection._pipeline_rows, case, now),
+        capture(projection._marker_attribution, marker, live_ids, now),
+        initial,
+        capture(projection._pending_marker_facts, marker, now),
+        capture(projection._pipeline_marker, pipeline, source, case["primary"], marker, live_ids, now),
+        copy.deepcopy(pipeline), source.copy(),
+        capture(projection._mark_live_route, pipeline, source, case["mode"]),
+        pipeline, source,
+    ]
+    print(json.dumps(answers), flush=True)

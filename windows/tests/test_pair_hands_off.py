@@ -114,6 +114,19 @@ class PairComponent(unittest.TestCase):
 
 
 class PairCensus(unittest.TestCase):
+    def test_late_census_cannot_replace_newer_generation(self):
+        def delayed_images():
+            census.images_fn = lambda: ([{"pid": 2, "owner": "pair"}], 0)
+            newer.append(census.sample())
+            return [{"pid": 1, "owner": "pair"}], 0
+
+        newer = []
+        census = winsys.PairCensus(images_fn=delayed_images, table_fn=lambda: [], clock=lambda: 100.0)
+        late = census.sample()
+        self.assertIs(census.sample(), newer[0])
+        self.assertIs(late, newer[0])
+        self.assertEqual(late["processes"][0]["pid"], 2)
+
     def test_census_reads_processes_and_listeners_and_caches(self):
         images = mock.Mock(
             return_value=(

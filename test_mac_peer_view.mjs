@@ -503,3 +503,23 @@ test('only an exact relayer is labelled as relayed', () => {
     verified: true}], {feedFresh: true});
   assert.match(linked[1], /^Linked/);
 });
+
+test('An expected model beyond the display cap is omitted but still checked', () => {
+  const models = Array.from({length: 64}, (_, i) => ({id: 'model-' + i, state: 'loaded'}));
+  models.push({id: peer().expectedVerifyModel, state: 'loaded'}, {id: 'bad name', state: 'loaded'});
+  const view = macPeerView(peer({models, loadedCount: 66}), {feedFresh: true});
+  const rows = Object.fromEntries(view.rows);
+  assert.equal(rows['Expected verify model'], peer().expectedVerifyModel + ' · loaded');
+  assert.equal(view.models.length, 64);
+  assert.match(rows['Loaded models'], /1 more omitted/);
+  assert.match(rows['Loaded models'], /1 more with an unreadable name/);
+});
+
+test('Shared peer ages must be valid before a relayed report can be displayed', () => {
+  for (const platform of ['macos', 'linux']) {
+    for (const ageSeconds of [null, undefined, -1, NaN, Infinity, '1']) {
+      const rows = agiwPeersRows([{host: 'peer', platform, fresh: true, ageSeconds}], {host: 'windows', feedFresh: true});
+      assert.deepEqual(rows, [['AGIW peers', 'Unknown (no current peer report available)']]);
+    }
+  }
+});

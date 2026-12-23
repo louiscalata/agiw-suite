@@ -1,0 +1,6 @@
+import json
+import shutil
+
+for line in sys.stdin:
+    name, path = json.loads(line)
+    print(json.dumps(shutil.which(name, path=path)))

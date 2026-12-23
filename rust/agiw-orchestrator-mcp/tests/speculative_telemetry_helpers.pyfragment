@@ -1,0 +1,22 @@
+import json, pathlib, sys
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+import speculative_telemetry as telemetry
+assert pathlib.Path(telemetry.__file__).resolve() == root / "speculative_telemetry.py"
+
+for line in sys.stdin:
+    data = json.loads(line)
+    if isinstance(data, list):
+        answer = [telemetry._first_valid(data, telemetry._count)]
+        for helper, args in (
+            (telemetry._first_valid, (data, telemetry._count, "draft_n")),
+            (telemetry._draft_counts, (data,)),
+        ):
+            try:
+                answer.append(helper(*args))
+            except AttributeError as error:
+                answer.append([type(error).__name__, str(error)])
+    else:
+        answer = telemetry._with_draft_rate(data)
+    print(json.dumps(answer, separators=(",", ":")))

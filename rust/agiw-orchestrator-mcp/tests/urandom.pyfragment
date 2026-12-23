@@ -1,0 +1,27 @@
+import errno
+import os
+import resource
+import secrets
+import sys
+
+assert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 13, 18)
+resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+if len(sys.argv) > 1:
+    os.execv(sys.argv[1], sys.argv[1:])
+
+files = []
+try:
+    try:
+        while True:
+            files.append(os.open(os.devnull, os.O_RDONLY))
+    except OSError as exc:
+        assert exc.errno == errno.EMFILE
+    for line in sys.stdin:
+        size = int(line)
+        data = os.urandom(size)
+        text = secrets.token_hex(size)
+        assert all(c in '0123456789abcdef' for c in text)
+        print(size, len(data), len(text))
+finally:
+    for fd in files:
+        os.close(fd)

@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "agiw-orchestrator-mcp"
 version = "0.1.0"
+dependencies = [
+ "agiw-posix-sys",
+]
+
+[[package]]
+name = "agiw-posix-sys"
+version = "0.1.0"

@@ -1,0 +1,168 @@
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import peer_feed
+from durable_model_journal import DurableModelJournal
+
+server.LocalCallers = lambda: SimpleNamespace(sample=lambda *a, **kw: ([], {"id": "local-callers"}))
+server.model_control_capability = dict
+server.mac_gpu = lambda: (None, {"id": "mac-gpu"})
+server.remote_machines.load_config = lambda: None
+server.remote_machines.replaces_legacy_pc = lambda config: True
+server.attach = lambda *a, **kw: None
+server.collect_activity = lambda **kw: {"runs": [], "sources": []}
+server.collect_clients = lambda: ([], [])
+server.OnlineCodeRepair = partial(server.OnlineCodeRepair, runner=lambda *args: sys.exit(88))
+peer_feed.write_presence = lambda *a, **kw: None
+guard = SimpleNamespace(sample=lambda *a, **kw: ({}, {"id": "mem-guard"}))
+
+def trace(frame, event, arg):
+    if event == "call" and frame.f_code is server.SnapshotStore._read_locked.__code__:
+        names = []
+        while frame:
+            names.append(frame.f_code.co_name)
+            frame = frame.f_back
+        frames.append("/".join(reversed(names)))
+
+def failed(args):
+    failures.append(args.exc_type.__name__)
+
+threading.excepthook = failed
+
+def seed(data):
+    with store.lock:
+        store.snapshot = dict(data, x=nested)
+
+@contextmanager
+def action_guard():
+    if path == "worker":
+        seed(data)
+    yield
+
+def run(action, model):
+    commands.append(model)
+    if path == "verify":
+        seed(observed)
+    else:
+        with store.lock:
+            store.snapshot = observed
+
+class Stop:
+    steps = 0
+    def is_set(self):
+        return self.steps >= 1
+    def wait(self, delay):
+        self.steps += 1
+
+def sample(root):
+    server.time = SimpleNamespace(time=lambda: 2., monotonic=lambda: -1. if path == "overlay" else 1.)
+    publisher = auto = None
+    if path == "offer":
+        publisher = peer_feed.PresencePublisher("fixture", share_root=root, clock=lambda: 2.)
+    if path in ("auto", "busy"):
+        if path == "busy":
+            monitor.online_code_repair.request_fix("local")
+        auto = server.AutoUnloader(
+            unload_fn=lambda instance: monitor.model_control.request("unload", instance, action_guard=action_guard),
+            busy_fn=lambda: server.monitor_busy(monitor), status_fn=monitor.model_control.read,
+            route_check_fn=lambda: data, clock=lambda: float(tick), now=lambda: 2.,
+            config_path=root / "config", journal_path=root / "unloads")
+        auto.set_enabled(True)
+        tick = 0
+        if path == "auto":
+            for tick in range(0, 1200, 10):
+                auto.tick(data)
+            tick = 1200
+    if path in ("inference", "overlay"):
+        seed(data)
+    if path in ("offer", "reconcile", "auto", "busy"):
+        if depth <= 495:
+            data["x"] = nested
+        else:
+            inner = nested
+            for _ in range(2):
+                inner = inner[0] if isinstance(inner, list) else inner["x"]
+            store.history.append({"at": inner})
+    server.collect_snapshot = lambda: data
+    feed = SimpleNamespace(fingerprints=lambda: {}, set_baseline=lambda prints: None,
+                           changed=lambda: (["fixture"], {}), overlay=lambda old, groups: data)
+    stop = Stop()
+    worker = threading.Thread(target=server.sample, args=(store, stop), daemon=True,
+                              kwargs=dict(guard=guard, feed=feed, full_interval=60., publisher=publisher,
+                                          auto_unloader=auto, model_controller=monitor.model_control))
+    try:
+        worker.start()
+        worker.join(timeout=4)
+        assert not worker.is_alive()
+        assert monitor.model_control.join(4)
+        diagnostics = [[d["stage"], d["code"]] for d in store.diagnostics()]
+        assert failures in ([], ["RecursionError"]), failures
+        if publisher:
+            assert publisher.wait_idle(3)
+            row = publisher.sources()[-1]
+            return [diagnostics, failures, stop.steps, row["state"], row["detail"]]
+        if auto:
+            state = auto.state()
+            return [diagnostics, failures, stop.steps, state["blocked"], state["unloadsLastHour"],
+                    [[r["result"], r["message"]] for r in state["recent"]], status()]
+        return [diagnostics, failures, stop.steps, status()]
+    finally:
+        if publisher:
+            publisher.close()
+        if auto:
+            auto.close()
+
+def status():
+    state = monitor.model_control.read()
+    return [state[k] for k in ("status", "settlement", "workerActive", "message")] + [commands]
+
+server.MonitorServer.server_bind = server.MonitorServer.server_activate = lambda self: None
+for line in sys.stdin:
+    path, depth, data, nested = json.loads(line)
+    frames, failures, commands = [], [], []
+    threading.setprofile(trace if depth == 4 else None)
+    store = server.SnapshotStore()
+    observed = dict(data, sampledAt=2.25, models=[dict(data["models"][-1], id="inventory", source="lmstudio-api",
+                                                       loaded=False, state="unloaded", loadedInstanceIds=[])])
+    with TemporaryDirectory(dir=sys.argv[2]) as directory:
+        root = Path(directory)
+        server.MODEL_JOURNAL_PATH = root / "journal"
+        if path == "reconcile":
+            journal = DurableModelJournal(server.MODEL_JOURNAL_PATH)
+            journal.provision_new()
+            identity = dict(action="unload", model_id="target", model_key="target", operation_id="a"*32)
+            record = journal.begin(**identity, started_at=1.)
+            journal.finish(**identity, generation=record["generation"], finished_at=1.5, cleanup_confirmed=True)
+            data = observed
+        if path == "startup":
+            seed(data)
+            sys.setprofile(trace)
+            threading.setprofile(trace)
+        with server.MonitorServer(("127.0.0.1", 0), store, durable_model_control=path == "reconcile",
+                                  l2_open=path == "startup") as monitor:
+            monitor.model_control.runner = run
+            if path == "startup":
+                owner = monitor.online_code_repair
+                outcome = [owner.read(), owner.request_headless("off")]
+                assert owner.join(4)
+                outcome.append(owner.read())
+                sys.setprofile(None)
+                assert not frames and not failures and not commands
+            elif path == "direct":
+                seed(data)
+                try:
+                    sys.setprofile(trace if depth == 4 else None)
+                    outcome = monitor.online_code_repair.request_fix("local")["reasonCode"]
+                except RecursionError:
+                    outcome = "RecursionError"
+                finally:
+                    sys.setprofile(None)
+            elif path in ("worker", "verify"):
+                store.publish(data)
+                monitor.model_control.request("unload", "target", action_guard=action_guard)
+                assert monitor.model_control.join(4)
+                outcome = status()
+            else:
+                outcome = sample(root)
+            print(json.dumps([frames, outcome]), flush=True)

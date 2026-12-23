@@ -1,0 +1,32 @@
+import json, pathlib, sys
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+import speculative_config as config
+assert pathlib.Path(config.__file__).resolve() == root / "speculative_config.py"
+
+def result(fn, *args, **kwargs):
+    try:
+        return ["ok", fn(*args, **kwargs)]
+    except (AttributeError, ValueError, TypeError) as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+for line in sys.stdin:
+    spec, machine_id, lane_id, machine, lane, present, compatible, error = json.loads(line)
+    machine_spec = machine.get("speculative") if isinstance(machine, dict) else None
+    lane_spec = lane.get("speculative") if isinstance(lane, dict) else None
+    args = (spec, machine_id, lane_id)
+    answer = [
+        result(config._invalid_spec, machine_id, "x", spec, "invalid", lane_id),
+        result(config._validate_enum_field, *args, "backend", config._BACKENDS),
+        result(config._validate_nonempty_string, *args, "modelKey"),
+        result(config._validate_bounded_int, *args, "nMin", 1, 32),
+        result(config._validate_speculative_fields, *args),
+        result(config.validate_speculative, *args),
+        result(config.effective_speculative, machine_spec, lane_spec),
+        result(config.normalize_speculative, spec),
+        result(config.resolve_lane_speculative, machine, lane),
+        result(config.resolve_speculative_plan, spec, draft_present=present, vocab_compatible=compatible, load_error=error),
+        spec,
+    ]
+    print(json.dumps(answer, separators=(",", ":")))

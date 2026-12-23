@@ -1,0 +1,182 @@
+import json
+import os
+import signal
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from unittest.mock import patch
+
+if sys.argv[1] == "stall":
+    assert os.getpgrp() == os.getpid()
+    sys.stderr.buffer.write(b"checkout timed out\n")
+    sys.stderr.flush()
+    time.sleep(8)
+    sys.exit(1)
+
+signal.alarm(60)
+sys.path.insert(0, sys.argv[1])
+from agiw import fleet_repo_patch as repo
+
+home = Path(sys.argv[2]).resolve()
+source = home / "source"
+source.mkdir()
+config = home / "global"
+config.write_text("[commit]\n\tgpgSign = false\n[user]\n\tname = fixture\n\temail = fixture\n")
+(home / "system").touch()
+settings = dict(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_SYSTEM=str(home / "system"),
+                GIT_ALLOW_PROTOCOL="file", GIT_CEILING_DIRECTORIES=str(home))
+os.environ.update(settings)
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=source, capture_output=True, check=True,
+                          stdin=subprocess.DEVNULL, timeout=10).stdout.decode().strip()
+
+git("init", "--quiet")
+(source / "a").write_bytes(b"old\r\ntail\r\n")
+(source / "link").symlink_to("a")
+git("add", "-A")
+git("commit", "--quiet", "-m", "fixture")
+commit = git("rev-parse", "HEAD")
+original_env = repo._env
+original_clone = repo._clone
+original_out = repo._git_out
+original_git = repo._git
+
+def environment(tmp):
+    return {**original_env(tmp), **settings}
+
+def clone(spec, tmp):
+    if mode == "git_timeout":
+        subprocess.run([*sys.orig_argv[:-2], "stall"],
+                       cwd=tmp, env=environment(tmp), capture_output=True, start_new_session=True,
+                       stdin=subprocess.DEVNULL, timeout=spec["timeout_seconds"], check=True)
+    return original_clone({**spec, "repo": str(source)}, tmp)
+
+def output(args, cwd, tmp, timeout):
+    assert mode != "revision" or args[0] != "rev-parse"
+    if mode == "encoding" and args[0] == "rev-parse":
+        return b"\xff"
+    if mode == "mismatch" and args[0] == "rev-parse":
+        return b"0" * 40
+    return original_out(args, cwd, tmp, timeout)
+
+def stage(args, cwd, tmp, timeout):
+    if args[0] == "clone":
+        args[1:1] = ["--no-hardlinks", "--config=remote.origin.uploadpack=git upload-pack 2>/dev/null"]
+    if args[0] == "add" and mode == "extra":
+        (cwd / "extra").touch()
+    return original_git(args, cwd, tmp, timeout)
+
+class Chat(BaseHTTPRequestHandler):
+    timeout = 4
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        assert self.headers["Content-Type"] == "application/json"
+        size = int(self.headers["Content-Length"])
+        assert 0 < size <= 4194304
+        body = self.rfile.read(size)
+        assert len(body) == size
+        index = len(requests)
+        requests.append(body)
+        status = {"redirect": 302, "http": 503, "chunked": 201}.get(mode, 200)
+        message = "no changes" if mode == "retry" and index == 0 else reply
+        data = json.dumps({"choices": [{"message": {"content": message}, "finish_reason": "stop"}]}).encode()
+        if mode == "large":
+            data = data.ljust(1048577)
+        self.send_response(status)
+        if mode == "redirect":
+            self.send_header("Location", "/ignored")
+        if mode == "chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+            data = b"%x\r\n" % len(data) + data + b"\r\n0\r\n\r\n"
+        else:
+            self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if mode == "timeout":
+            time.sleep(1.2)
+            return
+        if status < 300:
+            self.wfile.write(data)
+
+def compare(case):
+    inputs = []
+    def pre(text):
+        inputs.append(text)
+        if mode == "unavailable":
+            raise TimeoutError
+        return {"status": "ok", "plan": "change a"}
+    def post(text):
+        inputs.append(text)
+        return {"status": "ok", "verdict": "PASS"}
+    root = home / ("collision" if mode == "root" else "python-work")
+    store = home / ("collision" if mode == "store" else "python-reports")
+    with patch.object(repo, "_env", environment), patch.object(repo, "_clone", clone), patch.object(repo, "_git", stage), \
+         patch.object(repo, "_git_out", output), patch.object(repo.uuid, "uuid4", return_value=case["id"]):
+        try:
+            result = repo.execute_job(case["payload"], model_endpoint=url, model="fixture",
+                                      report_store=store, tmp_root=root, max_tokens=321, disable_thinking=True,
+                                      jev_pre=None if mode == "none" else pre,
+                                      jev_post=None if mode == "none" else post)
+        except (OSError, UnicodeError, repo.Refused, repo.pilot.Refused) as error:
+            if mode == "revision":
+                raise
+            return [type(error).__name__.upper(), str(error)]
+        finally:
+            assert not root.is_dir() or not list(root.iterdir())
+    report = Path(result["reportPath"])
+    if mode == "revision":
+        assert result["report"]["code"] == "COMMIT_NOT_FOUND"
+        assert "fatal: remote error: upload-pack: not our ref" in result["git_stderr"]
+        assert "fatal: git upload-pack: not our ref" not in result["git_stderr"]
+    result["reportPath"] = report.name
+    return [result, report.read_bytes().decode(), inputs]
+
+(home / "collision").touch()
+if globals().get("revision_only"):
+    mode, reply = "revision", ""
+    url = "http://127.0.0.1:1/v1/chat/completions"
+    for line in sys.stdin:
+        case = json.loads(line)
+        answer = {"endpoint": url, "commit": commit} if "mode" in case else compare(case)
+        print(json.dumps(answer), flush=True)
+    sys.exit(0)
+
+with socketserver.TCPServer(("127.0.0.1", 0), Chat) as server:
+    endpoint = f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions"
+    server.timeout = 0.05
+    stop = threading.Event()
+    def serve():
+        while not stop.is_set():
+            server.handle_request()
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        for line in sys.stdin:
+            signal.alarm(60)
+            case = json.loads(line)
+            if "mode" in case:
+                mode, reply = case["mode"], case["reply"]
+                url = endpoint + ("?query" if mode == "endpoint" else "")
+                requests = []
+                answer = {"endpoint": url, "commit": commit}
+            else:
+                observed, requests = requests, []
+                answer = compare(case)
+                assert observed == requests
+                expected = 0 if mode in ("local", "endpoint", "root", "revision", "mismatch", "encoding", "task", "link", "git_timeout") else 1
+                assert len(requests) == (2 if mode == "retry" else expected)
+                assert git("status", "--porcelain") == ""
+                assert git("remote") == ""
+            print(json.dumps(answer, sort_keys=True, separators=(",", ":")), flush=True)
+    finally:
+        stop.set()
+        thread.join(timeout=6)
+        assert not thread.is_alive()

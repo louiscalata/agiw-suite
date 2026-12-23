@@ -1,0 +1,10 @@
+import json
+import signal
+import sys
+import unicodedata
+
+assert unicodedata.unidata_version == "15.1.0"
+for line in sys.stdin:
+    signal.alarm(15)
+    start, end = json.loads(line)
+    print(json.dumps([unicodedata.name(chr(point), "") for point in range(start, end)]), flush=True)

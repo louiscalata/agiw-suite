@@ -1,0 +1,36 @@
+import errno
+import os
+import random
+import secrets
+import sys
+import tempfile
+from unittest.mock import patch
+
+assert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 13, 18)
+if sys.argv[1] == "entropy":
+    for result in [bytes(range(16)), PermissionError(errno.EPERM, os.strerror(errno.EPERM))]:
+        with patch.object(random, "_urandom", side_effect=[result]):
+            try:
+                print(secrets.token_hex(16))
+            except OSError as exc:
+                print(type(exc).__name__.upper(), str(exc))
+else:
+    parent = tempfile.gettempdir()
+    assert parent == os.environ["TMPDIR"]
+    path = tempfile.mkdtemp(prefix="p")
+    print(os.path.dirname(path))
+    os.rmdir(path)
+    os.chmod(parent, 0o555)
+    try:
+        for prefix in ["p", "a\0b"]:
+            try:
+                path = tempfile.mkdtemp(prefix=prefix)
+            except OSError as exc:
+                print(type(exc).__name__.upper(), str(exc).replace(exc.filename[-8:], "<random>"))
+            except ValueError as exc:
+                print(type(exc).__name__.upper(), str(exc))
+            else:
+                os.rmdir(path)
+                print("ok")
+    finally:
+        os.chmod(parent, 0o700)

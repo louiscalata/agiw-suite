@@ -173,8 +173,8 @@ def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False):
         parts.scheme != "http"
         or parts.hostname != "127.0.0.1"
         or parts.port is None
-        or parts.username
-        or parts.password
+        or parts.username is not None
+        or parts.password is not None
         or parts.query
         or parts.fragment
     ):
@@ -677,12 +677,17 @@ def _read_veritas(fetch, observed, url):
         return _blank(
             spec["id"], "mac", "veritas", spec["label"], observed, health="not_measured", reason="not_configured"
         )
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        port = None
     if (
-        parts.scheme != "http"
+        port is None
+        or parts.scheme != "http"
         or parts.hostname != "127.0.0.1"
-        or parts.port is None
-        or parts.username
+        or parts.username is not None
+        or parts.password is not None
         or parts.query
         or parts.fragment
     ):
@@ -691,7 +696,7 @@ def _read_veritas(fetch, observed, url):
         )
     failure, result = _request(fetch, url)
     if failure:
-        return _transport_failure(spec, f"127.0.0.1:{parts.port}", observed, failure)
+        return _transport_failure(spec, f"127.0.0.1:{port}", observed, failure)
     if not result or not 200 <= result[0] < 300:
         return _blank(
             spec["id"],
@@ -701,7 +706,7 @@ def _read_veritas(fetch, observed, url):
             observed,
             health="down",
             reason="upstream_error",
-            endpoint=f"127.0.0.1:{parts.port}",
+            endpoint=f"127.0.0.1:{port}",
             latency_ms=_ms(result[2]) if result else None,
         )
     model_id = None
@@ -723,7 +728,7 @@ def _read_veritas(fetch, observed, url):
         observed,
         health="ok",
         reason=None,
-        endpoint=f"127.0.0.1:{parts.port}",
+        endpoint=f"127.0.0.1:{port}",
         model_id=model_id,
         latency_ms=_ms(result[2]),
     )

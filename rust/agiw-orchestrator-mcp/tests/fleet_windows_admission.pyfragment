@@ -1,0 +1,9 @@
+import json
+from dataclasses import asdict
+from agiw import fleet_windows_admission as a
+
+for line in sys.stdin:
+    status, proof, model, job, lane, now, bound = json.loads(line)
+    evidence = a.BoundEvidence(**proof) if bound else proof
+    result = a.assess(status, evidence, requested_model=model, job_id=job, lane=lane, now=now)
+    print(json.dumps([a._evidence_problem(evidence, now), asdict(result)]))

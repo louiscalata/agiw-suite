@@ -230,6 +230,13 @@ def _validate_peer(value: Any, now: float) -> dict[str, Any] | None:
     }
 
 
+def _redirected_share_directory(directory: Path) -> bool:
+    return any(
+        is_link_or_junction(part) and not _platform_directory_symlink(part)
+        for part in (*reversed(directory.parents), directory)
+    )
+
+
 def _legacy_mac_status(share_root: Path, now: float, *, on_refusal=None) -> dict[str, Any] | None:
     """The Mac's on-demand mac-status.json (written by Codex's status script) as a peer record."""
     path = share_root / "llm-lab" / "status" / "mac-status.json"
@@ -240,6 +247,8 @@ def _legacy_mac_status(share_root: Path, now: float, *, on_refusal=None) -> dict
         return None
 
     try:
+        if _redirected_share_directory(path.parent):
+            return refused("linked-folder")
         value = read_json(path, PEER_MAX_BYTES)
         observed_at = dt.datetime.fromisoformat(str(value["observedAt"]).replace("Z", "+00:00"))
         if observed_at.tzinfo is None:
@@ -278,7 +287,7 @@ def _peer_report_entries(directory: Path, refused):
     entries, examined, truncated = [], 0, False
     scan_complete = False
     try:
-        if is_link_or_junction(directory):
+        if _redirected_share_directory(directory):
             refused("linked-folder")
         else:
             with os.scandir(directory) as scan:

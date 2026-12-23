@@ -138,7 +138,9 @@ export function windowsJobsView(jobs, { feedFresh, snapshotAge = 0, source = nul
     && (!newest || newest.ageSeconds > lastVerified.ageSeconds || (newest.state === 'success' && newest.id === lastVerified.id));
   const knownSource = source && ['windows-jobs', 'codemode-runs'].includes(source.id);
   const observedAge = Object.hasOwn(source || {}, 'observationAgeSeconds') ? source.observationAgeSeconds : source?.observedAgeSeconds;
-  const observationCurrent = (!Object.hasOwn(source || {}, 'observationAgeSeconds') && !Object.hasOwn(source || {}, 'observedAgeSeconds'))
+  const observationCurrent = knownSource && jobs?.journal === 'recorded'
+    ? windowsJobsEvidence(jobs, source, {feedFresh: true, snapshotAge}).current
+    : (!Object.hasOwn(source || {}, 'observationAgeSeconds') && !Object.hasOwn(source || {}, 'observedAgeSeconds'))
     || Number.isFinite(observedAge) && observedAge >= 0 && observedAge + extra <= 30;
   const sourceUnavailable = knownSource && (!['live', 'recorded'].includes(source.state)
     || !observationCurrent || source.complete === false || source.truncated === true);
@@ -188,17 +190,21 @@ export function windowsLaneView(worker, jobs, { feedFresh, snapshotAge = 0 } = {
   const label = on ? `Headless on · ${Math.floor(left / 3600)}h ${Math.floor(left % 3600 / 60)}m left`
     : headlessFresh && (h?.state === 'off' || h?.state === 'on' && left !== null && left <= 0) ? 'Headless off' : 'Headless unknown';
   const laneIds = new Set(lanes.map(lane => lane.id)), edges = new Map();
-  const journal = jobs && Object.hasOwn(jobs, 'liveAvailable') ? jobs : windowsJobsView(jobs, {feedFresh: fresh, snapshotAge: extra});
+  const projected = Array.isArray(jobs?.recent) && Object.hasOwn(jobs, 'currentEvidence');
+  const journal = projected ? jobs : windowsJobsView(jobs, {feedFresh: fresh, snapshotAge: extra});
+  const recent = projected || jobs?.schemaVersion === 1 ? journal.recent
+    : Array.isArray(jobs?.recent) ? jobs.recent.filter(row => Number.isFinite(row?.ageSeconds) && row.ageSeconds >= 0)
+      .map(row => ({...row, ageSeconds: row.ageSeconds + extra})) : [];
   const liveRows = fresh && jobs?.currentEvidence !== false && journal.running && journal.liveAvailable !== false ? journal.inFlight : [];
   const liveLanes = new Set(liveRows.filter(row => laneIds.has(row.lane)).map(row => row.lane));
   lanes.forEach(lane => {
     lane.live = liveLanes.has(lane.id);
     // Last measured generation speed on this lane, from the newest successful journaled job.
-    const done = Array.isArray(jobs?.recent) ? jobs.recent.filter(row => row && row.lane === lane.id && row.state === 'success'
+    const done = recent.filter(row => row && row.lane === lane.id && row.state === 'success'
       && Number.isFinite(row.predictedPerSecond) && row.predictedPerSecond > 0 && Number.isFinite(row.ageSeconds))
-      .sort((a, b) => a.ageSeconds - b.ageSeconds)[0] : null;
+      .sort((a, b) => a.ageSeconds - b.ageSeconds)[0];
     lane.rate = done ? done.predictedPerSecond : null;
-    lane.rateAgeSeconds = done ? done.ageSeconds + extra : null;
+    lane.rateAgeSeconds = done ? done.ageSeconds : null;
   });
   // Use each validated row's lane/client, never join liveness by job ID: duplicate
   // IDs on different lanes must not promote an expired or malformed row.
@@ -938,9 +944,12 @@ export function registryMachineView(row, {fresh = true, snapshotAge = 0, now = D
       reason: !current ? lane.reason || 'observation_stale' : health === 'ok' ? null : lane.reason || 'not_observed'};
   });
   const up = lanes.filter(lane => lane.health === 'ok').length, total = lanes.length;
-  const health = total > 0 && up === total ? 'ok' : up > 0 || lanes.some(lane => lane.health === 'degraded') ? 'degraded' : 'unknown';
+  const degraded = lanes.filter(lane => lane.health === 'degraded').length;
+  const health = total > 0 && up === total ? 'ok' : up > 0 || degraded > 0 ? 'degraded' : 'unknown';
   const word = health === 'ok' ? 'UP' : health === 'degraded' ? 'DEGRADED' : 'UNKNOWN';
-  const detail = health === 'ok' ? `${up} lane${up === 1 ? '' : 's'} up` : up ? `${up}/${total} lanes up · others unknown` : `${total} lane${total === 1 ? '' : 's'} · unknown`;
+  const detail = health === 'ok' ? `${up} lane${up === 1 ? '' : 's'} up` : degraded
+    ? [up && `${up} up`, `${degraded} lane${degraded === 1 ? '' : 's'} degraded`, total > up + degraded && `${total - up - degraded} unknown`].filter(Boolean).join(' · ')
+    : up ? `${up}/${total} lanes up · others unknown` : `${total} lane${total === 1 ? '' : 's'} · unknown`;
   return {label: typeof row?.label === 'string' ? row.label : 'Machine', word, glyph: health === 'ok' ? '●' : health === 'degraded' ? '◐' : '?',
     health, lanes, up, total, detail, tone: health === 'ok' ? 'ok' : health === 'degraded' ? 'warn' : 'muted'};
 }
@@ -1164,12 +1173,12 @@ function activitySummaryAt(feed, { live = false, jobsAvailable = true, liveJobsA
   if (!liveJobsAvailable) {
     const runningRoutes = rows.filter(row => row.kind === 'route' && row.state === 'in-flight').length;
     const staleRoutes = rows.filter(row => row.kind === 'route' && row.state === 'in-flight-stale').length;
-    const knownRoutes = runningRoutes || staleRoutes;
-    const line = runningRoutes && live ? `${countsComplete ? '' : 'At least '}${plural(runningRoutes, 'route')} running now`
-      : knownRoutes ? `${countsComplete ? '' : 'At least '}${plural(knownRoutes, 'route')} in flight at the last sample` : 'PC job state unknown';
-    const verb = runningRoutes && live ? knownRoutes === 1 ? 'is' : 'are' : knownRoutes === 1 ? 'was' : 'were';
-    const meaning = knownRoutes
-      ? `${countsComplete ? '' : 'At least '}${knownRoutes} Nisi Inference route${knownRoutes === 1 ? '' : 's'} ${verb} ${runningRoutes && live ? 'running now' : 'in flight at the last sample'}; PC job state is unknown.`
+    const groups = [[live ? runningRoutes : 0, 'running now', 'is', 'are'],
+      [staleRoutes + (live ? 0 : runningRoutes), 'in flight at the last sample', 'was', 'were']].filter(([n]) => n);
+    const prefix = countsComplete ? '' : 'At least ';
+    const line = groups.map(([n, when]) => `${prefix}${plural(n, 'route')} ${when}`).join(' · ') || 'PC job state unknown';
+    const meaning = groups.length
+      ? groups.map(([n, when, one, many]) => `${prefix}${plural(n, 'Nisi Inference route')} ${n === 1 ? one : many} ${when}`).join('. ') + '; PC job state is unknown.'
       : 'The PC job feed is unavailable or does not report live jobs; current PC activity cannot be confirmed.';
     return { tone: runningRoutes && live ? 'live' : 'muted', line, meaning,
       tiles: [['In flight', 'Unknown'], ['Answered', amount(answered, jobsAvailable)],
@@ -1183,13 +1192,16 @@ function activitySummaryAt(feed, { live = false, jobsAvailable = true, liveJobsA
           : unknownOutcome ? { tone: 'muted', line: 'Outcome unknown', meaning: 'One or more recorded calls have no recognised terminal outcome.' }
             : !routesAvailable ? { tone: 'muted', line: 'Route activity unknown', meaning: 'Current route activity cannot be confirmed.' }
               : { tone: 'ok', line: 'Nothing running now', meaning: 'Select a row to open its lane or route on the map.' };
-  if (!countsComplete) {
+  const openComplete = countsComplete && (routesAvailable || !routesIncluded);
+  if (!countsComplete || (open && !openComplete)) {
     summary.line = running && live ? `At least ${count(['in-flight'])} running now` : open ? `At least ${count(['in-flight','in-flight-stale'])} in flight at the last sample` : 'Activity coverage incomplete';
     summary.meaning = 'The visible feed is capped or incomplete; totals and current inactivity cannot be confirmed.';
     if (!running) summary.tone = 'muted';
   }
-  if (!routesAvailable) summary.meaning += ' Route readers are unavailable; total activity is unknown.';
-  return { ...summary, tiles: [['In flight', amount(open, routesAvailable)], ['Answered', amount(answered)], ['Failed', amount(failed, routesAvailable || !routesIncluded)], ['Routes', amount(routes, routesAvailable)]] };
+  if (routesIncluded && !routesAvailable) summary.meaning += ' Route readers are unavailable; total activity is unknown.';
+  const mixed = live && running > 0 && open > running, inFlight = mixed ? running : open;
+  if (mixed) summary.line += ` · ${openComplete ? '' : 'At least '}${count(['in-flight-stale'])} in flight at the last sample`;
+  return { ...summary, tiles: [['In flight', openComplete ? String(inFlight) : inFlight ? `At least ${inFlight}` : 'Unknown'], ['Answered', amount(answered)], ['Failed', amount(failed, routesAvailable || !routesIncluded)], ['Routes', amount(routes, routesAvailable)]] };
 }
 
 /* Orb web (spiderweb, 26-27 Sep 2026: the judged "classic orb" variant with the judge's grafts and fixes, then the
@@ -1281,11 +1293,17 @@ export function orbWebLayout(nodes, edges, { ringsMajor = 3, ringsMinor = 1, sca
       .filter(target => target.distance > hr + target.r + 2)
       .sort((a, b) => a.angle - b.angle || a.distance - b.distance || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     // Targets within `merge` degrees share one spoke that runs to the farthest of them.
+    const stub = target => target.id === parent.get(hub.id) || dashed.has(`${hub.id}>${target.id}`);
     const groups = [];
-    for (const target of targets) { const last = groups[groups.length - 1]; if (last && target.angle - last[last.length - 1].angle < mergeStep) last.push(target); else groups.push([target]); }
-    if (groups.length > 1 && groups[0][0].angle + WEB_TAU - groups[groups.length - 1].at(-1).angle < mergeStep) groups[0] = [...groups.pop(), ...groups[0]];
+    for (const target of targets) {
+      const last = groups.at(-1), previous = last?.at(-1);
+      if (previous && (target.angle === previous.angle || (stub(previous) === stub(target) && target.angle - previous.angle < mergeStep))) last.push(target);
+      else groups.push([target]);
+    }
+    if (groups.length > 1 && stub(groups[0][0]) === stub(groups.at(-1).at(-1)) && groups[0][0].angle + WEB_TAU - groups[groups.length - 1].at(-1).angle < mergeStep) groups[0] = [...groups.pop(), ...groups[0]];
     const grouped = groups.map(group => {
-      const far = group.reduce((a, b) => b.distance > a.distance ? b : a), near = group.reduce((a, b) => b.distance < a.distance ? b : a);
+      const near = group.reduce((a, b) => b.distance < a.distance ? b : a);
+      const far = group.reduce((a, b) => stub(b) === stub(near) && b.distance > a.distance ? b : a, near);
       return { angle: far.angle, target: far.id, targets: group.map(target => target.id), near: near.id, reach: far.distance - far.r - 1 };
     }).sort((a, b) => a.angle - b.angle);
     const spokes = grouped.slice(0, ORB_WEB_LIMITS.spokesPerHub);
@@ -1506,6 +1524,7 @@ export function createWebMotion({ now, requestFrame, cancelFrame = () => {}, set
   let poke = null, beat = null, pulse = null, pending = false, frameId = null, timerId = null, lastBeat = -Infinity, lastDraw = -Infinity, frames = 0, draws = 0, beats = 0;
   // A frame due within 2 ms of the interval still draws, so a 60 Hz display keeps an even 30 fps rather than skipping to 20.
   const beatGap = Number.isFinite(beatFps) && beatFps > 0 ? 1000 / beatFps - 2 : 0;
+  const valid = plan => Number.isFinite(plan?.duration) && plan.duration > 0;
   const impulses = () => [poke, beat].filter(Boolean);
   function settle(time) {
     if (poke && (time - poke.start) / 1000 >= poke.plan.duration) poke = null;
@@ -1518,7 +1537,7 @@ export function createWebMotion({ now, requestFrame, cancelFrame = () => {}, set
     if (running.length && !poke && time - lastDraw < beatGap) { run(); return; }
     lastDraw = running.length ? time : -Infinity; draws++;
     draw(running.length ? { impulses: running, time } : null);
-    if (running.length) run();
+    if (poke || beat) run();
   }
   function run() { if (!pending) { pending = true; frameId = requestFrame(step); } }
   function arm() {
@@ -1534,9 +1553,9 @@ export function createWebMotion({ now, requestFrame, cancelFrame = () => {}, set
     arm();
   }
   return {
-    poke(plan) { if (!plan) return; poke = { plan, start: now() }; run(); },
+    poke(plan) { if (!valid(plan)) return; poke = { plan, start: now() }; run(); },
     pulse(plan) {
-      pulse = plan && Array.isArray(plan.strands) && plan.strands.length ? plan : null;
+      pulse = valid(plan) && Array.isArray(plan.strands) && plan.strands.length ? plan : null;
       if (pulse) arm(); else if (timerId !== null) { clearTimer(timerId); timerId = null; }
     },
     redraw() { const time = now(); settle(time); const running = impulses(); if (running.length) draw({ impulses: running, time }); },
@@ -1623,16 +1642,18 @@ export function macPeerView(peer, { feedFresh = false, snapshotAge = 0 } = {}) {
   // 'linked' is evidence from a shared file; it does not establish LAN reachability.
   const linked = state === 'linked';
   const reachable = state === 'reachable' || linked;
-  const models = reachable && Array.isArray(block.models) ? block.models.slice(0, 64)
+  const listing = reachable && Array.isArray(block.models) ? block.models
     .filter(m => m && typeof m.id === 'string' && PEER_MODEL.test(m.id) && ['loaded', 'not-loaded', 'listed', 'unknown'].includes(m.state)) : [];
-  const loaded = models.filter(m => m.state === 'loaded');
+  const models = listing.slice(0, 64), loaded = models.filter(m => m.state === 'loaded');
+  const listedLoaded = listing.filter(m => m.state === 'loaded').length;
   const residencyKnown = reachable && Array.isArray(block.models)
     && block.models.every(m => m && ['loaded', 'not-loaded'].includes(m.state))
     && (block.models.length > 0 || (!linked && block.loadedCount === 0));
-  const loadedKnown = residencyKnown && Number.isSafeInteger(block.loadedCount) && block.loadedCount >= loaded.length;
+  const loadedKnown = residencyKnown && Number.isSafeInteger(block.loadedCount) && block.loadedCount >= listedLoaded;
   // The probe's own count is the claim; names that failed validation are disclosed, not silently dropped.
   const loadedCount = loadedKnown ? block.loadedCount : null;
-  const hiddenLoaded = loadedKnown ? Math.max(0, block.loadedCount - loaded.length) : 0;
+  const hiddenLoaded = loadedKnown ? block.loadedCount - loaded.length : 0;
+  const omitted = listedLoaded - loaded.length, unreadable = hiddenLoaded - omitted;
   const latency = reachable && Number.isFinite(block.latencyMs) && block.latencyMs >= 0 && block.latencyMs < 60000 ? Math.round(block.latencyMs) : null;
   const address = reachable && typeof block.address === 'string' && /^[0-9.]{7,15}$/.test(block.address) ? block.address : null;
   const via = block?.via === 'mdns' ? 'mDNS name' : block?.via === 'recorded-ip' ? 'recorded address' : null;
@@ -1650,7 +1671,7 @@ export function macPeerView(peer, { feedFresh = false, snapshotAge = 0 } = {}) {
       : failure ? { tone: 'warn', detail: failure.reachability, short: failure.short, link: failure.reachability }
       : { tone: 'muted', detail: presenceDetail, short: 'Unknown', link: presenceDetail };
   const expected = typeof block?.expectedVerifyModel === 'string' ? block.expectedVerifyModel : null;
-  const expectedModel = expected ? models.find(m => m.id === expected) : null;
+  const expectedModel = expected ? listing.find(m => m.id === expected) : null;
   const expectedLoaded = expectedModel?.state === 'loaded' ? true : expectedModel?.state === 'not-loaded' ? false
     : state === 'reachable' && loadedKnown && !expectedModel ? false : null;
   const rows = [
@@ -1658,7 +1679,7 @@ export function macPeerView(peer, { feedFresh = false, snapshotAge = 0 } = {}) {
     ['Address', address ? `${address}${via ? ` (${via})` : ''}` : 'Unknown'],
     ['Round trip', latency !== null ? `${latency} ms` : 'Unknown'],
     ['Loaded models', loadedKnown ? [loaded.length ? loaded.map(m => m.id).join(', ') : loadedCount ? null : 'None',
-      hiddenLoaded ? `${hiddenLoaded} more with an unreadable name` : null].filter(Boolean).join(' · ') : reachable ? 'Not reported by this listing' : 'Unknown'],
+      omitted ? `${omitted} more omitted` : null, unreadable ? `${unreadable} more with an unreadable name` : null].filter(Boolean).join(' · ') : reachable ? 'Not reported by this listing' : 'Unknown'],
     ['Expected verify model', expected ? `${expected}${typeof expectedLoaded === 'boolean' ? (expectedLoaded ? ' · loaded' : ' · not loaded') : ''}` : 'Not recorded'],
     ['Probe age', age !== null ? `${Math.round(age)} s` : 'Unknown'],
     ['Detail', state !== 'unknown' && typeof block?.detail === 'string' ? block.detail.slice(0, 240) : 'Unknown'],
@@ -1759,9 +1780,10 @@ export function agiwPeersRows(peers, { feedFresh = false, snapshotAge = 0, host 
     && Number.isFinite(source.observedAgeSeconds) && source.observedAgeSeconds >= 0
     && Number.isFinite(snapshotAge) && snapshotAge >= 0 && source.observedAgeSeconds + extra <= SHARE_PEER_FRESH_SECONDS;
   const rows = feedFresh && Array.isArray(peers) ? peers.slice(0, 16).filter(p => p && typeof p.host === 'string'
-    && /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(p.host) && (p.platform === 'linux' || Number.isFinite(p.ageSeconds) && p.ageSeconds >= 0)) : [];
-  return rows.length ? rows.flatMap(p => {
+    && /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(p.host)) : [];
+  const reports = rows.flatMap(p => {
     if (p.platform === 'linux' && host !== 'windows' && (Object.hasOwn(p, 'schemaVersion') || Object.hasOwn(p, 'observedAt') || Object.hasOwn(p,'observedUnix') || Object.hasOwn(p,'network') || Object.hasOwn(p,'gpusComplete'))) return linuxPeerView(p, {feedFresh, snapshotAge, now}).rows;
+    if (!Number.isFinite(p.ageSeconds) || p.ageSeconds < 0 || !Number.isFinite(snapshotAge) || snapshotAge < 0) return [];
     const age = p.ageSeconds + extra;
     const current = p.fresh && age <= SHARE_PEER_FRESH_SECONDS;
     // Only an explicit complete-list signal (the PC edition's modelsComplete) supports a count claim here.
@@ -1773,8 +1795,8 @@ export function agiwPeersRows(peers, { feedFresh = false, snapshotAge = 0, host 
     return [[p.host, [current ? reported : relayed ? 'Stale · relayed by Mac' : 'Stale', p.platform, p.edition, p.version,
       residencyKnown ? `${p.models.filter(m => m.loadedState === 'loaded').length} loaded${host === 'windows' && !current ? ' at last report' : ''}` : 'Loaded state unknown',
       age < 120 ? `${Math.round(age)} s ago` : age < 7200 ? `${Math.round(age / 60)} min ago` : `${Math.round(age / 3600)} h ago`, p.source].filter(Boolean).join(' · ')]];
-  })
-    : [['AGIW peers', !feedFresh ? 'Unknown (feed stale)' : source?.reason === 'peers-unreadable' ? 'Unknown (peer folder unreadable)'
+  });
+  return reports.length ? reports : [['AGIW peers', !feedFresh ? 'Unknown (feed stale)' : source?.reason === 'peers-unreadable' ? 'Unknown (peer folder unreadable)'
       : source?.reason === 'clock-ahead' ? 'Unknown (peer report is future-dated)' : source?.reason === 'report-refused' ? 'Unknown (peer report refused)'
       : source?.reason === 'report-unreadable' ? 'Unknown (peer report unreadable)'
         : source?.reason === 'scan-truncated' ? 'Unknown (peer scan truncated)'

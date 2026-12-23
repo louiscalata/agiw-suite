@@ -1,10 +1,13 @@
-use crate::json::{self, Parsed, Value};
-use crate::python_str::{splitlines, strip};
+use crate::json::{self, PyStr, Value};
+use crate::python_str::{fsdecode, fsencode, splitlines, strip};
 use crate::secret_scan::contains_secret;
-use std::fs::OpenOptions;
+use agiw_posix_sys::tempfile;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 pub const CALL_ENV: &str = "AGIW_FREE_POOL_CALL";
 
@@ -30,7 +33,7 @@ pub fn map_exit(code: Option<i32>) -> &'static str {
 // CPython 3.13, Lib/shutil.py: def _access_check(fn, mode)
 fn executable_file(path: &Path) -> bool {
     path.metadata()
-        .is_ok_and(|meta| !meta.is_dir() && meta.permissions().mode() & 0o111 != 0)
+        .is_ok_and(|meta| !meta.is_dir() && agiw_posix_sys::access_executable(path))
 }
 
 // POSIX.1-2017, confstr(_CS_PATH) as returned by the platform C library
@@ -41,18 +44,31 @@ pub const CS_PATH: &str = "/bin:/usr/bin";
 
 // CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
 pub fn which(name: &str, path_variable: Option<&str>) -> Option<String> {
-    let search = path_variable.unwrap_or(CS_PATH);
+    which_text(name, &PyStr::from(path_variable.unwrap_or(CS_PATH)))?
+        .into_string()
+        .ok()
+}
+
+// CPython 3.13, Lib/shutil.py: def which(cmd, mode=os.F_OK | os.X_OK, path=None)
+pub(crate) fn which_text(name: &str, search: &PyStr) -> Option<PyStr> {
     if search.is_empty() {
         return None;
     }
-    let mut seen: Vec<&str> = Vec::new();
-    for directory in search.split(':') {
-        if seen.contains(&directory) {
+    if name.starts_with('/') {
+        return executable_file(Path::new(name)).then(|| PyStr::from(name));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for mut directory in search.split(':') {
+        if !seen.insert(directory.clone()) {
             continue;
         }
-        seen.push(directory);
-        let candidate = crate::posix_path::posix_join(directory, name);
-        if executable_file(Path::new(&candidate)) {
+        if !directory.is_empty() && !directory.ends_with("/") {
+            directory.push('/');
+        }
+        let candidate = directory + name;
+        if crate::python_str::fsencode(&candidate)
+            .is_ok_and(|path| executable_file(Path::new(&path)))
+        {
             return Some(candidate);
         }
     }
@@ -60,66 +76,81 @@ pub fn which(name: &str, path_variable: Option<&str>) -> Option<String> {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
-pub fn resolve_free_pool_call(configured: Option<&str>) -> Option<String> {
-    let environment = std::env::var(CALL_ENV).ok();
-    let value = configured.map(str::to_string).or(environment);
-    if let Some(value) = value.filter(|v| !strip(v).is_empty()) {
-        let home = std::env::var("HOME").ok();
-        let path = crate::posix_path::abspath(&crate::posix_path::expanduser(
-            strip(&value),
-            home.as_deref(),
-        ));
-        return Path::new(&path).is_file().then_some(path);
-    }
-    let path_variable = std::env::var("PATH").ok();
-    which("free_pool_call.py", path_variable.as_deref())
-        .or_else(|| which("free_pool_call", path_variable.as_deref()))
-        .map(|found| crate::posix_path::abspath(&found))
+pub fn resolve_free_pool_call(configured: Option<&PyStr>) -> Result<Option<PathBuf>, PoolRefused> {
+    resolve_with(configured, |name| {
+        std::env::var_os(name).map(|v| fsdecode(&v))
+    })
 }
 
+// free_pool_lane.py: def resolve_free_pool_call(configured=None, env=None)
+pub(crate) fn resolve_with(
+    configured: Option<&PyStr>,
+    environment: impl Fn(&str) -> Option<PyStr>,
+) -> Result<Option<PathBuf>, PoolRefused> {
+    let value = configured.cloned().or_else(|| environment(CALL_ENV));
+    let explicit = value.map(|v| v.strip()).filter(|v| !v.is_empty());
+    let script = if let Some(value) = &explicit {
+        crate::posix_path::try_expanduser_text(value, environment("HOME").as_ref()).ok()
+    } else {
+        let search = environment("PATH").unwrap_or_else(|| CS_PATH.into());
+        which_text("free_pool_call.py", &search).or_else(|| which_text("free_pool_call", &search))
+    };
+    let Some(script) = script.and_then(|s| fsencode(&s).ok()) else {
+        return Ok(None);
+    };
+    let path = crate::posix_path::absolute_path(Path::new(&script))
+        .map_err(|(code, _)| PoolRefused(code))?;
+    Ok((explicit.is_none() || path.is_file()).then_some(path))
+}
+
+const CHILD_VARS: [&str; 5] = [
+    "PATH",
+    "HOME",
+    "CODEX_API_FREE_POOL_ENV",
+    "OPENAI_FREE_POOL_API_KEY",
+    "TMPDIR",
+];
+
 // agiw-suite, agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
-pub fn child_env(workdir: Option<&Path>, host: &[(String, String)]) -> Vec<(String, String)> {
+pub fn child_env(
+    workdir: Option<&Path>,
+    host: &[(OsString, OsString)],
+) -> Vec<(OsString, OsString)> {
     let get = |key: &str| host.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    let mut env = vec![("PATH".to_string(), get("PATH").unwrap_or_default())];
-    for name in [
-        "HOME",
-        "CODEX_API_FREE_POOL_ENV",
-        "OPENAI_FREE_POOL_API_KEY",
-    ] {
+    let mut env = vec![("PATH".into(), get("PATH").unwrap_or_default())];
+    for name in &CHILD_VARS[1..4] {
         if let Some(value) = get(name).filter(|v| !v.is_empty()) {
-            env.push((name.to_string(), value));
+            env.push((name.into(), value));
         }
     }
-    match workdir {
-        Some(directory) => env.push((
-            "TMPDIR".to_string(),
-            directory.to_str().expect("workdir is UTF-8").to_string(),
-        )),
-        None => {
-            if let Some(tmp) = get("TMPDIR") {
-                env.push(("TMPDIR".to_string(), tmp));
-            }
-        }
+    if let Some(tmp) = workdir
+        .map(|p| p.as_os_str().to_owned())
+        .or_else(|| get("TMPDIR"))
+    {
+        env.push(("TMPDIR".into(), tmp));
     }
     env
 }
 
-// CPython 3.13, Lib/os.py: environ
-pub fn host_environment() -> Vec<(String, String)> {
-    std::env::vars().collect()
+// agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
+pub fn host_environment() -> Vec<(OsString, OsString)> {
+    CHILD_VARS
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name.into(), value)))
+        .collect()
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def _write_prompt(workdir, text)
-pub fn write_prompt(workdir: &Path, text: &str) -> PathBuf {
+pub fn write_prompt(workdir: &Path, text: &str) -> std::io::Result<PathBuf> {
     let path = workdir.join("prompt.txt");
     let mut handle = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-        .expect("create prompt.txt");
-    handle.write_all(text.as_bytes()).expect("write prompt.txt");
-    path
+        .open(&path)?;
+    handle.write_all(text.as_bytes())?;
+    agiw_posix_sys::peer_feed::finish_write(handle)?;
+    Ok(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -138,9 +169,9 @@ enum Func {
 }
 
 enum Step {
-    Lstat(PathBuf, bool),
-    Close(std::fs::File),
-    Rmdir(PathBuf, bool),
+    Lstat(PathBuf, Option<Rc<File>>),
+    Close(Rc<File>),
+    Rmdir(PathBuf, Option<Rc<File>>),
 }
 
 enum Raised {
@@ -166,20 +197,36 @@ fn retry(func: Func, path: &Path) -> Result<(), PoolRefused> {
 }
 
 // CPython 3.13, Lib/shutil.py: def _rmtree_safe_fd(stack, onexc)
-fn descend(path: &Path, top: bool, stack: &mut Vec<Step>) -> Result<(), Raised> {
-    let original = std::fs::symlink_metadata(path).map_err(|e| Raised::Os(Func::Lstat, e))?;
-    let opened = std::fs::File::options()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(path)
-        .map_err(|e| Raised::Os(Func::Open, e))?;
+fn descend(path: &Path, parent: Option<Rc<File>>, stack: &mut Vec<Step>) -> Result<(), Raised> {
+    let (dev, ino, opened) = if let Some(dir) = &parent {
+        let name = path
+            .file_name()
+            .ok_or_else(|| Raised::Os(Func::Lstat, std::io::ErrorKind::InvalidInput.into()))?;
+        let original = agiw_posix_sys::peer_feed::stat_at(dir, name)
+            .map_err(|e| Raised::Os(Func::Lstat, e))?;
+        (
+            original.dev,
+            original.ino,
+            agiw_posix_sys::openat_read(dir, name, true),
+        )
+    } else {
+        let original = std::fs::symlink_metadata(path).map_err(|e| Raised::Os(Func::Lstat, e))?;
+        (
+            original.dev(),
+            original.ino(),
+            File::options()
+                .read(true)
+                .custom_flags(O_NONBLOCK)
+                .open(path),
+        )
+    };
+    let opened = Rc::new(opened.map_err(|e| Raised::Os(Func::Open, e))?);
     let fstat = opened.metadata();
-    let same =
-        matches!(&fstat, Ok(meta) if meta.dev() == original.dev() && meta.ino() == original.ino());
+    let same = matches!(&fstat, Ok(meta) if meta.dev() == dev && meta.ino() == ino);
     if same {
-        stack.push(Step::Rmdir(path.to_path_buf(), top));
+        stack.push(Step::Rmdir(path.to_path_buf(), parent));
     }
-    stack.push(Step::Close(opened));
+    stack.push(Step::Close(opened.clone()));
     match fstat {
         Err(error) => return Err(Raised::Os(Func::Islink, error)),
         Ok(_) if !same => {
@@ -190,20 +237,14 @@ fn descend(path: &Path, top: bool, stack: &mut Vec<Step>) -> Result<(), Raised> 
         }
         Ok(_) => {}
     }
-    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(path)
-        .and_then(Iterator::collect)
-        .map_err(|e| Raised::Os(Func::Scandir, e))?;
-    for entry in entries {
-        let fullname = path.join(entry.file_name());
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => {
-                stack.push(Step::Lstat(fullname, false));
-                continue;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            _ => {}
+    let entries = tempfile::scandir(&opened).map_err(|e| Raised::Os(Func::Scandir, e))?;
+    for (name, directory) in entries {
+        let fullname = path.join(&name);
+        if directory {
+            stack.push(Step::Lstat(fullname, Some(opened.clone())));
+            continue;
         }
-        match std::fs::remove_file(&fullname) {
+        match tempfile::unlink_at(&opened, &name) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => retry(Func::Unlink, &fullname).map_err(Raised::Type)?,
@@ -219,15 +260,24 @@ fn rmtree_safe_fd(step: Step, stack: &mut Vec<Step>) -> Result<(), PoolRefused> 
             drop(opened);
             return Ok(());
         }
-        Step::Rmdir(path, top) => match std::fs::remove_dir(&path) {
-            Ok(()) => return Ok(()),
-            Err(error) => (Func::Rmdir, path, top, error),
-        },
-        Step::Lstat(path, top) => match descend(&path, top, stack) {
-            Ok(()) => return Ok(()),
-            Err(Raised::Type(refused)) => return Err(refused),
-            Err(Raised::Os(func, error)) => (func, path, top, error),
-        },
+        Step::Rmdir(path, parent) => {
+            let result = match &parent {
+                Some(dir) => tempfile::rmdir_at(dir, path.file_name().unwrap_or_default()),
+                None => std::fs::remove_dir(&path),
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error) => (Func::Rmdir, path, parent.is_none(), error),
+            }
+        }
+        Step::Lstat(path, parent) => {
+            let top = parent.is_none();
+            match descend(&path, parent, stack) {
+                Ok(()) => return Ok(()),
+                Err(Raised::Type(refused)) => return Err(refused),
+                Err(Raised::Os(func, error)) => (func, path, top, error),
+            }
+        }
     };
     if error.kind() == std::io::ErrorKind::NotFound && !top {
         return Ok(());
@@ -237,7 +287,7 @@ fn rmtree_safe_fd(step: Step, stack: &mut Vec<Step>) -> Result<(), PoolRefused> 
 
 // agiw-suite, agiw/free_pool_lane.py: def _cleanup(workdir)
 pub fn cleanup(workdir: &Path) -> Result<(), PoolRefused> {
-    let mut stack = vec![Step::Lstat(workdir.to_path_buf(), true)];
+    let mut stack = vec![Step::Lstat(workdir.to_path_buf(), None)];
     while let Some(step) = stack.pop() {
         rmtree_safe_fd(step, &mut stack)?;
     }
@@ -246,6 +296,11 @@ pub fn cleanup(workdir: &Path) -> Result<(), PoolRefused> {
 
 // agiw-suite, agiw/free_pool_lane.py: def _json_object(stdout)
 pub fn json_object(stdout: &str) -> Result<Option<Value>, PoolRefused> {
+    decode_object(stdout).map_err(|_| PoolRefused("RECURSIONERROR"))
+}
+
+// free_pool_lane.py: def _json_object(stdout)
+pub(crate) fn decode_object(stdout: &str) -> Result<Option<Value>, String> {
     let text = strip(stdout);
     let lines: Vec<&str> = splitlines(text)
         .into_iter()
@@ -258,9 +313,9 @@ pub fn json_object(stdout: &str) -> Result<Option<Value>, PoolRefused> {
         candidates.push(first);
     }
     for candidate in candidates {
-        match json::loads(candidate, json::LOADS_UNIQUE_FINITE) {
-            Parsed::Value(value @ Value::Object(_)) => return Ok(Some(value)),
-            Parsed::TooDeep => return Err(PoolRefused("RECURSIONERROR")),
+        match json::decode_with_hooks(candidate, json::LOADS_UNIQUE_FINITE, 0) {
+            Ok(value @ Value::Object(_)) => return Ok(Some(value)),
+            Err(("RECURSIONERROR", message)) => return Err(message),
             _ => {}
         }
     }
@@ -269,7 +324,7 @@ pub fn json_object(stdout: &str) -> Result<Option<Value>, PoolRefused> {
 
 // agiw-suite, agiw/free_pool_lane.py: def _token(value, pattern=r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}")
 pub fn token(value: Option<&Value>, punctuation: &str, tail: usize) -> Result<String, PoolRefused> {
-    let Some(Value::String(text)) = value else {
+    let Some(text) = value.and_then(Value::as_str) else {
         return Err(PoolRefused("RESPONSE_INVALID"));
     };
     let mut chars = text.chars();
@@ -281,7 +336,7 @@ pub fn token(value: Option<&Value>, punctuation: &str, tail: usize) -> Result<St
             .iter()
             .all(|c| c.is_ascii_alphanumeric() || punctuation.contains(*c))
     {
-        Ok(text.clone())
+        Ok(text.to_owned())
     } else {
         Err(PoolRefused("RESPONSE_INVALID"))
     }
@@ -296,7 +351,7 @@ pub fn usage_counts(usage: Option<&Value>, fields: &[&str]) -> Result<Value, Poo
     for field in fields {
         let value = usage.get(field).cloned().unwrap_or(Value::Null);
         match &value {
-            Value::Integer(lexeme) if !lexeme.starts_with('-') => counts.set(field, value),
+            Value::Integer(lexeme) if !lexeme.starts_with('-') => counts.set(*field, value),
             _ => return Err(PoolRefused("RESPONSE_INVALID")),
         }
     }
@@ -314,16 +369,14 @@ fn either<'a>(data: &'a Value, first: &str, second: &str) -> Option<&'a Value> {
 // agiw-suite, agiw/free_pool_lane.py: def _script_fields(data)
 pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
     let invalid = PoolRefused("RESPONSE_INVALID");
-    let text = match data.get("output_text") {
-        Some(Value::String(text)) if !strip(text).is_empty() => text.clone(),
-        _ => return Err(invalid),
-    };
+    let text = data
+        .get("output_text")
+        .and_then(Value::as_str)
+        .filter(|s| !strip(s).is_empty())
+        .ok_or(invalid)?;
     let served = token(either(data, "model", "model_served"), "_.:-", 255)?;
     let response_id = token(either(data, "response_id", "id"), "_.:-", 255)?;
-    if [&served, &response_id, &text]
-        .iter()
-        .any(|value| contains_secret(value))
-    {
+    if contains_secret(&served) || contains_secret(&response_id) || contains_secret(text) {
         return Err(PoolRefused("SECRET_VALUE_REFUSED"));
     }
     let usage = data.get("usage");
@@ -337,9 +390,9 @@ pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
         }
     }
     let mut result = Value::object(vec![
-        ("model_served", Value::String(served)),
-        ("response_id", Value::String(response_id)),
-        ("output_text", Value::String(text)),
+        ("model_served", Value::string(served)),
+        ("response_id", Value::string(response_id)),
+        ("output_text", Value::string(text)),
         ("usage", counts),
     ]);
     let billing_payer = match data.get("billing") {
@@ -352,25 +405,37 @@ pub fn script_fields(data: &Value) -> Result<Value, PoolRefused> {
         billing_payer
     };
     if let Some(payer) = payer.filter(|p| *p != Value::Null) {
-        result.set("payer", Value::String(token(Some(&payer), "._-", 32)?));
+        result.set("payer", Value::string(token(Some(&payer), "._-", 32)?));
     }
     Ok(result)
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _mkdir_private(path)
-pub fn mkdir_private(path: &Path) {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).expect("create parent directories");
-    }
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
-        Err(error) => panic!("mkdir {}: {error}", path.display()),
+pub fn mkdir_private(path: &Path) -> Result<(), PoolRefused> {
+    let created = match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    PoolRefused(crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR"))
+                })?;
+                std::fs::DirBuilder::new().mode(0o700).create(path)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    };
+    if created.is_err() && !path.is_dir() {
+        return Err(PoolRefused(
+            crate::fleet::io_error_code(created.err().unwrap().kind()).unwrap_or("OSERROR"),
+        ));
     }
     drop(std::fs::set_permissions(
         path,
         std::fs::Permissions::from_mode(0o700),
     ));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -379,7 +444,7 @@ mod tests {
 
     fn parse(text: &str) -> Value {
         match json::loads(text, json::LOADS) {
-            Parsed::Value(v) => v,
+            json::Parsed::Value(v) => v,
             other => panic!("{other:?}"),
         }
     }
@@ -448,60 +513,47 @@ mod tests {
     #[test]
     fn child_env_is_minimal() {
         let host = vec![
-            ("PATH".to_string(), "/bin".to_string()),
-            ("HOME".to_string(), String::new()),
-            ("SECRET".to_string(), "x".to_string()),
-            ("TMPDIR".to_string(), "/t".to_string()),
+            ("PATH".into(), "/bin".into()),
+            ("HOME".into(), OsString::new()),
+            ("SECRET".into(), "x".into()),
+            ("TMPDIR".into(), "/t".into()),
         ];
         assert_eq!(
             child_env(None, &host),
             vec![
-                ("PATH".to_string(), "/bin".to_string()),
-                ("TMPDIR".to_string(), "/t".to_string())
+                (OsString::from("PATH"), OsString::from("/bin")),
+                (OsString::from("TMPDIR"), OsString::from("/t"))
             ]
         );
     }
 
     #[test]
+    // agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
     fn child_env_forwards_free_pool_not_paid_key() {
+        let entry = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
         let host = vec![
-            ("PATH".to_string(), "/bin".to_string()),
-            ("HOME".to_string(), "/Users/me".to_string()),
-            ("OPENAI_API_KEY".to_string(), "sk-paid".to_string()),
-            (
-                "CODEX_API_FREE_POOL_ENV".to_string(),
-                "/tmp/free.env".to_string(),
-            ),
-            (
-                "OPENAI_FREE_POOL_API_KEY".to_string(),
-                "sk-free".to_string(),
-            ),
-            ("SECRET".to_string(), "x".to_string()),
+            entry("PATH", "/bin"),
+            entry("HOME", "/Users/me"),
+            entry("OPENAI_API_KEY", "sk-paid"),
+            entry("CODEX_API_FREE_POOL_ENV", "/tmp/free.env"),
+            entry("OPENAI_FREE_POOL_API_KEY", "sk-free"),
+            entry("SECRET", "x"),
         ];
         assert_eq!(
             child_env(None, &host),
             vec![
-                ("PATH".to_string(), "/bin".to_string()),
-                ("HOME".to_string(), "/Users/me".to_string()),
-                (
-                    "CODEX_API_FREE_POOL_ENV".to_string(),
-                    "/tmp/free.env".to_string()
-                ),
-                (
-                    "OPENAI_FREE_POOL_API_KEY".to_string(),
-                    "sk-free".to_string()
-                )
+                entry("PATH", "/bin"),
+                entry("HOME", "/Users/me"),
+                entry("CODEX_API_FREE_POOL_ENV", "/tmp/free.env"),
+                entry("OPENAI_FREE_POOL_API_KEY", "sk-free"),
             ]
         );
         let empty = vec![
-            ("PATH".to_string(), "/bin".to_string()),
-            ("OPENAI_API_KEY".to_string(), "sk-paid".to_string()),
-            ("CODEX_API_FREE_POOL_ENV".to_string(), String::new()),
-            ("OPENAI_FREE_POOL_API_KEY".to_string(), String::new()),
+            entry("PATH", "/bin"),
+            entry("OPENAI_API_KEY", "sk-paid"),
+            entry("CODEX_API_FREE_POOL_ENV", ""),
+            entry("OPENAI_FREE_POOL_API_KEY", ""),
         ];
-        assert_eq!(
-            child_env(None, &empty),
-            vec![("PATH".to_string(), "/bin".to_string())]
-        );
+        assert_eq!(child_env(None, &empty), vec![entry("PATH", "/bin")]);
     }
 }

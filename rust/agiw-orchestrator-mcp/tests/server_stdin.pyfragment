@@ -1,0 +1,67 @@
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+root = Path(sys.argv[1]).resolve()
+assert Path.home() == Path(sys.argv[2])
+script = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import server
+try:
+    result = server.read_native_capability(os.getppid())
+    print("present" if result else "None")
+except AttributeError as exc:
+    assert sys.stdin is None
+    print(f"AttributeError: {exc}")
+"""
+
+def run(command, closed, data, **extra):
+    def setup():
+        for fd, name in enumerate(("stdin", "stdout", "stderr")):
+            if name in closed:
+                os.close(fd)
+    child = subprocess.run(command, input=data, capture_output=True, timeout=5,
+                           preexec_fn=setup, env=dict(os.environ, **extra))
+    return [child.returncode, child.stdout.decode(), child.stderr.decode()]
+
+for line in sys.stdin:
+    signal.alarm(15)
+    binary, mode, args = json.loads(line)
+    if mode == "read":
+        closed = ["stdin"] if args == ["closed"] else []
+        data = b"" if closed or args == ["0"] else b"1" * int(args[0]) + b"\n"
+        code, output, err = run([sys.executable, "-I", "-B", "-c", script, root], closed, data)
+        assert code == 0 and not err, (code, err)
+        expected = output.strip()
+        code, output, err = run([binary, "--exact", "closed_stdin"], closed, data, AGIW_STDIN_CHILD="1")
+        assert code == 0 and not err, (code, output, err)
+        answer = Path("answer")
+        actual = answer.read_text()
+        answer.unlink()
+    else:
+        args = [str(os.getpid()) if arg == "parent" else arg for arg in args]
+        closed = mode.split("-")
+        data = b"1" * 64 + b"\n" if mode == "valid" else b""
+        python = [sys.executable, "-B", "-s", root / "server.py"]
+        if "detached" in closed:
+            guard = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+import server
+server.MonitorServer = None
+server.main()
+"""
+            python = [sys.executable, "-I", "-B", "-c", guard, root]
+        expected = run([*python, *args], closed, data)
+        actual = run([binary, *args], closed, data)
+        if expected[2].startswith("Traceback (most recent call last):\n"):
+            expected[2] = "".join(row for row in expected[2].splitlines(True) if not row.startswith("  "))
+        if "stdin" in closed and args[-1] == str(os.getpid()) and "stderr" not in closed:
+            assert expected[2].endswith("AttributeError: 'NoneType' object has no attribute 'readline'\n")
+        assert expected[0] == (0 if "--help" in args else 2 if "--bad" in args else 1)
+        assert not Path(".local/state/inference-monitor/endpoint.json").exists()
+    print(json.dumps([expected, actual]), flush=True)

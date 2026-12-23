@@ -1,0 +1,130 @@
+import hashlib
+import hmac
+import io
+import json
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+
+class Wire:
+    def __init__(self, raw):
+        self.raw = raw
+        self.sent = bytearray()
+
+    def makefile(self, mode):
+        return io.BufferedReader(io.BytesIO(self.raw))
+
+    def sendall(self, data):
+        self.sent.extend(data)
+
+    def close(self):
+        pass
+
+def transport(method, path, name, value, body, limit, keep, raw):
+    wire = Wire(raw.encode())
+    conn = p.http.client.HTTPConnection("127.0.0.1", 0)
+    conn.sock = wire
+    conn.auto_open = 0
+    try:
+        code, headers, reply = p._http("127.0.0.1", 0, method, path, {name:value},
+                                       body.encode() if body else None, limit,
+                                       connection=conn, keep_alive=keep)
+        return [code, headers, reply.hex(), conn.sock is not None]
+    finally:
+        trace.append(wire.sent.hex())
+        conn.close()
+
+def deadline(seconds):
+    def check_timeout(address, timeout, *args, **kwargs):
+        with p.socket.socket() as unused:
+            unused.settimeout(timeout)
+        raise AssertionError("expected invalid socket timeout")
+    with patch.object(p.socket, "create_connection", check_timeout), patch.object(p.threading, "Timer"):
+        return p._http("127.0.0.1", 0, "GET", "/", {}, None, 128, deadline=float(seconds))
+
+def failure(class_name, on_write):
+    import builtins
+    class FailedReader(io.BytesIO):
+        def readline(self, *args):
+            raise getattr(builtins, class_name)("fixture")
+
+    class FailedSocket(Wire):
+        def sendall(self, data):
+            if on_write:
+                raise getattr(builtins, class_name)("fixture")
+
+        def makefile(self, mode):
+            return FailedReader()
+
+    conn = p.http.client.HTTPConnection("127.0.0.1", 0)
+    conn.sock = FailedSocket(b"")
+    conn.auto_open = 0
+    return p._http("127.0.0.1", 0, "GET", "/", {}, None, 128, connection=conn)
+
+def fetch(mode, nonce, now, raw):
+    def send(address, port, method, path, headers, body, limit):
+        record(address, port, method, path, headers, body, limit, False)
+        key = p.Subkeys(b"fixture").reply
+        message = p._reply_header(nonce, "server", "client") + raw.encode()
+        signature = hmac.new(key, message, hashlib.sha256).hexdigest()
+        result = {"x-agiw-node": "server", "x-agiw-sig": signature}
+        if mode == "other":
+            result["x-agiw-node"] = "other"
+        if mode == "missing":
+            del result["x-agiw-sig"]
+        if mode == "tampered":
+            result["x-agiw-sig"] += "0"
+        if mode == "nonascii":
+            result["x-agiw-sig"] = "é"
+        return (403 if mode == "denied" else 200), result, raw.encode()
+    with patch.object(p, "_http", send), patch.object(p.secrets, "token_hex", lambda n: nonce), patch.object(p.time, "time", lambda: now):
+        return p.fetch_status(b"fixture", "client", "127.0.0.1", 0, "server", "mac", now)
+
+def record(address, port, method, path, headers, body, limit, keep):
+    fields = [address, port, method, path, headers, (body or b"").hex(), limit, keep]
+    trace.append(hashlib.sha256(p.canonical(fields)).hexdigest())
+
+def control(mode, nonce, payload, raw, seconds):
+    class Fake:
+        def __init__(self, *a, **kw):
+            self.sock = self
+
+        def settimeout(self, timeout):
+            with p.socket.socket() as unused:
+                unused.settimeout(timeout)
+
+        def close(self):
+            pass
+
+    def send(address, port, method, path, headers, body, limit, **kw):
+        record(address, port, method, path, headers, body, limit, kw.get("keep_alive", False))
+        if path != "/control/hello":
+            return (409 if mode == "conflict" else 200), {}, raw.encode()
+        ns = "A" * 32 if mode == "format" else "a" * 32
+        proof = p.control_server_proof("fixture", nonce, ns)
+        if mode == "unverified":
+            proof += "0"
+        if mode == "nonascii":
+            proof = "é"
+        if mode == "closed":
+            kw["connection"].sock = None
+        hello = p.canonical({"ns": ns, "proof": proof})
+        if mode == "malformed":
+            hello = b"{"
+        return (401 if mode == "denied" else 200), {}, hello
+    with patch.object(p, "_http", send), patch.object(p.secrets, "token_hex", lambda n: nonce), \
+            patch.object(p, "load_control_token", lambda root: "fixture"), \
+            patch.object(p.http.client, "HTTPConnection", Fake):
+        return p.control_request(sys.argv[2], 0, "POST" if payload is not None else "GET",
+                                 "/control/test", payload, 512, deadline=float(seconds))
+
+for line in sys.stdin:
+    trace = []
+    command, *args = json.loads(line)
+    try:
+        answer = ["ok", {"failure":failure, "transport":transport, "fetch":fetch, "control":control, "deadline":deadline}[command](*args)]
+    except Exception as error:
+        answer = [type(error).__name__.upper(), str(error)]
+    print(json.dumps([answer, trace]))

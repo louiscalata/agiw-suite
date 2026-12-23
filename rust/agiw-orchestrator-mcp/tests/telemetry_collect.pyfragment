@@ -1,0 +1,149 @@
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import telemetry as t
+
+home = Path(sys.argv[2])
+assert home == Path.home()
+original_pipeline = t._pipeline
+original_mode = t._online_code_mode
+original_worker = t._windows_worker
+original_headless = t._windows_headless
+original_jobs = t._windows_jobs
+original_nisi = t.collect_nisi_v02
+original_endpoint = t._native_api_endpoint
+
+def check(reader):
+    calls.append(reader)
+    if reader in flags:
+        raise OSError(reader)
+
+def lms(arguments, limit, **kwargs):
+    key = "status" if arguments == ["server", "status", "--json"] else "cli"
+    calls.append("path")
+    if "noPath" in flags:
+        raise FileNotFoundError()
+    check(key)
+    if key == "status" and "missing" in flags:
+        raise FileNotFoundError()
+    if key == "cli" and "cliTimeout" in flags:
+        raise TimeoutError()
+    return case[key]
+
+def endpoint(status):
+    calls.append("env")
+    return original_endpoint(status)
+
+def command(arguments, **kwargs):
+    assert arguments[0] == "/usr/sbin/lsof"
+    check("listener")
+    pid = 12 if "changed" in flags and calls.count("listener") == 2 else 11
+    return f"p{pid}\nn*:{t._API_PORT}\n"
+
+def executable(pid):
+    calls.append("executable")
+    if "noExecutable" in flags:
+        return None
+    return str(home / "Applications/LM Studio.app/Contents/MacOS/LM Studio")
+
+def http(target):
+    assert target["host"] == t._API_HOST and target["port"] == t._API_PORT
+    check("http")
+    for name, error in [
+        ("timeout", TimeoutError()), ("refused", ConnectionRefusedError()),
+        ("nonJson", UnicodeError()), ("oversize", ValueError("too large")),
+        ("invalid", ValueError())
+    ]:
+        if name in flags:
+            raise error
+    return case["api"]
+
+def pipeline(now, router):
+    check("pipeline")
+    assert router is t._LAST_ROUTER_OBSERVATION["value"]
+    result, source = original_pipeline(now, router)
+    if "live" in flags:
+        result.update(runId="run", status="unresolved", pendingMarkerAttributedTo="run")
+        result["steps"] = [{"state": "blocked"}]
+    return result, source
+
+def mode(now, observed, router):
+    check("mode")
+    assert router is t._LAST_ROUTER_OBSERVATION["value"]
+    result = original_mode(now, observed, router)
+    if "live" in flags:
+        result.update(state="processing", routeId="run")
+    return result
+
+def worker(now):
+    calls.append("worker")
+    t._WINDOWS_WORKER_CACHE = case["cache"]
+    assert t._WINDOWS_WORKER_CACHE["probeRunning"] is True
+    return original_worker(now)
+
+def headless(now):
+    check("headless")
+    return original_headless(now)
+
+def peers(now):
+    check("peers")
+    return case["feeds"]
+
+def jobs(now):
+    check("jobs")
+    return original_jobs(now)
+
+def nisi(now):
+    check("nisi")
+    pins, source = original_nisi(now, home=home)
+    if "unverified" not in flags:
+        pins.update(runtimeIntegrity="VERIFIED", hostBinding="VERIFIED")
+        source.update(state="recorded", ageSeconds=0.0)
+    return pins, source
+
+def wall():
+    calls.append("wall")
+    return next(stamps)
+
+t._bounded_lms_json = lms
+t._native_api_endpoint = endpoint
+t._bounded_command = command
+t._listener_executable = executable
+t._bounded_http = http
+t._pipeline = pipeline
+t._online_code_mode = mode
+t._windows_worker = worker
+t._windows_headless = headless
+t.peer_feed = SimpleNamespace(peer_feeds=peers)
+t._windows_jobs = jobs
+t._pid_alive = lambda pid: False
+t._windows_worker_reader_blocked = lambda: True
+t.collect_nisi_v02 = nisi
+t.time = SimpleNamespace(time=wall, monotonic=lambda: 0.75)
+
+for line in sys.stdin:
+    signal.alarm(30)
+    case = json.loads(line)
+    flags = case["flags"]
+    if not case["repeat"]:
+        t._LMS_STATUS_CACHE.update(nextCheck=float("-inf"), value=None)
+        t._JEV_CACHE.update(key=None, when=None, model=None)
+        t._LAST_ROUTER_OBSERVATION.update(sampledAt=None, value=None)
+    if case["env"] is None:
+        os.environ.pop(t._API_PORT_ENV, None)
+    else:
+        os.environ[t._API_PORT_ENV] = case["env"]
+    calls = []
+    stamps = iter([case["now"], case["routerAt"], case["routerAt"]])
+    try:
+        result = t.collect_snapshot()
+    except (OSError, AttributeError, KeyError, TypeError) as error:
+        result = {"error": type(error).__name__.upper(), "message": str(error)}
+    last = t.last_router_observation()
+    print(json.dumps([result, last, calls], separators=(",", ":"), allow_nan=False), flush=True)

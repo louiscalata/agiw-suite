@@ -1,5 +1,5 @@
-use crate::json::{self, Parsed, Value};
-use crate::python_str::{decimal_value, is_word, isspace, lstrip, splitlines};
+use crate::json::{self, Parsed, PyStr, Value};
+use crate::python_str::{decimal_value, is_word, isspace};
 
 // CPython 3.13, Modules/_sre/sre_lib.h: SRE(match) with SRE_OP_LITERAL_IGNORE and Lib/re/_casefix.py: _EXTRA_CASES
 fn literal_ignore(pattern: char, c: char) -> bool {
@@ -185,8 +185,10 @@ fn assignment_at(chars: &[char], at: usize) -> Option<(usize, usize)> {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def _contains_secret(text)
-pub fn contains_secret(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
+pub fn contains_secret(text: &(impl json::text::Text + ?Sized)) -> bool {
+    let chars: Vec<char> = json::text::codepoints(text)
+        .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     if (0..chars.len()).any(|at| secret_at(&chars, at)) {
         return true;
     }
@@ -276,8 +278,10 @@ fn log_body(chars: &[char], at: usize) -> bool {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: _LOG_LINE = re.compile(...).match(line)
-pub fn log_line_match(line: &str) -> bool {
-    let chars: Vec<char> = line.chars().collect();
+pub fn log_line_match(line: &(impl json::text::Text + ?Sized)) -> bool {
+    let chars: Vec<char> = json::text::codepoints(line)
+        .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     let start = run_length(&chars, 0, isspace);
     if chars.get(start) == Some(&'<') {
         let priority = decimal_run(&chars, start + 1);
@@ -300,15 +304,16 @@ pub fn log_line_match(line: &str) -> bool {
 
 const LOG_KEYS: [&str; 5] = ["level", "severity", "ts", "timestamp", "time"];
 
-// agiw-suite, agiw/free_pool_lane.py: def _is_log_line(line)
-pub fn is_log_line(line: &str) -> bool {
-    if log_line_match(line) {
+// agiw/free_pool_lane.py: def _is_log_line(line), agiw/free_pool_call.py: def _is_log_line(line)
+pub fn is_log_line(line: impl Into<PyStr>) -> bool {
+    let line = line.into();
+    if log_line_match(&line) {
         return true;
     }
-    if !lstrip(line).starts_with('{') {
+    if !line.strip().starts_with("{") {
         return false;
     }
-    match json::loads(line, json::LOADS) {
+    match json::loads_unicode(&line, json::LOADS) {
         Parsed::Value(row @ Value::Object(_)) => LOG_KEYS.iter().any(|key| row.contains_key(key)),
         _ => false,
     }
@@ -321,16 +326,18 @@ pub enum TextRefusal {
 }
 
 // agiw-suite, agiw/free_pool_lane.py: def _check_text(text)
-pub fn check_text(text: &str) -> Option<TextRefusal> {
-    if contains_secret(text) {
+pub fn check_text(text: impl Into<PyStr>) -> Option<TextRefusal> {
+    let text = text.into();
+    if contains_secret(&text) {
         return Some(TextRefusal::SecretValue);
     }
     let traceback = text.contains("Traceback (most recent call last):");
     let mut log_lines = 0;
     let mut frames = 0;
-    for line in splitlines(text.trim_start_matches('\u{feff}')) {
-        log_lines += usize::from(is_log_line(line));
+    let body: PyStr = text.codepoints().skip_while(|&c| c == 0xfeff).collect();
+    for line in body.splitlines() {
         frames += usize::from(line.starts_with("  File \""));
+        log_lines += usize::from(is_log_line(line));
         if log_lines >= 5 || (traceback && frames >= 3) {
             return Some(TextRefusal::RawLog);
         }
@@ -388,8 +395,8 @@ mod tests {
 
     #[test]
     fn check_text_counts() {
-        assert_eq!(check_text(&"INFO a\n".repeat(5)), Some(TextRefusal::RawLog));
-        assert_eq!(check_text(&"INFO a\n".repeat(4)), None);
+        assert_eq!(check_text("INFO a\n".repeat(5)), Some(TextRefusal::RawLog));
+        assert_eq!(check_text("INFO a\n".repeat(4)), None);
         let frames =
             "Traceback (most recent call last):\n".to_string() + &"  File \"x\"\n".repeat(3);
         assert_eq!(check_text(&frames), Some(TextRefusal::RawLog));

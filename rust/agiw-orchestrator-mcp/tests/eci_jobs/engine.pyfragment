@@ -1,0 +1,66 @@
+import builtins
+
+def progress_wire(case):
+    result = check(case)
+    wire = json.dumps(result, separators=(",", ":"))
+    if result["progress"] is not None:
+        result["progress"] = [
+            [key if isinstance(key, str) else json.dumps(key), value]
+            for key, value in result["progress"].items()
+        ]
+    return [result, wire]
+
+def callback(case):
+    operation, site, failure, message, record = case
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        events = []
+        armed = False
+
+        def call(name, value):
+            events.append(name)
+            if armed and name == site:
+                if failure == "close":
+                    engine.close()
+                elif failure == "refuse":
+                    engine.close()
+                    return False
+                else:
+                    raise getattr(builtins, failure)(message)
+            return value
+
+        rule = policy()
+        rule.gate = lambda: call("gate", True)
+        engine = j.Engine(root, policy=rule, targets=lambda: call("targets", targets()),
+                          sample_sets={"screening": [root / "sample.json"]},
+                          plan_size=lambda files, count: call("plan", count),
+                          runner=lambda *args: call("runner", record),
+                          sink=lambda candidate: call("sink", None),
+                          now=lambda: call("now", now()), clock=lambda: call("clock", 0))
+        try:
+            req = request()
+            normalized = j.normalize_request(req, rule)
+            job_id = j.job_id_for(normalized)
+            def review(attempt):
+                return dict(reviewed=True, review_sha256=j.review_digest(job_id, attempt, normalized))
+            if operation in ("resume", "run_next"):
+                engine.submit(req, review(1))
+            if operation == "resume":
+                engine.cancel(job_id)
+            armed = True
+            try:
+                if operation == "preview":
+                    result = engine.preview(req)
+                elif operation == "submit":
+                    result = engine.submit(req, review(1))
+                elif operation == "resume":
+                    result = engine.resume(job_id, review(2))
+                else:
+                    result = engine.run_next()
+            except j.Refused as error:
+                result = ["REFUSED", str(error), error.code]
+            except BaseException as error:
+                result = f"{type(error).__name__}: {error}"
+            return [result, events, (root / "jobs.jsonl").read_text(), (root / "runs" / job_id).is_dir()]
+        finally:
+            engine.close()

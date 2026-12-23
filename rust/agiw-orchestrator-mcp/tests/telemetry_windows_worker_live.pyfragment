@@ -1,0 +1,100 @@
+import json
+import sys
+import threading
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+LIMIT = 30
+WALL = 1000000.0
+entered = threading.Event()
+release = threading.Event()
+holds = []
+clocks = []
+report = []
+mono = 0.0
+outcome = None
+
+def read_clock(name, value):
+    clocks.append([name, telemetry._WINDOWS_WORKER_IO_LOCK.locked()])
+    return value
+
+def fake_probe_locked():
+    entered.set()
+    if not release.wait(LIMIT):
+        report.append("timeout")
+        raise TimeoutError()
+    kind, reason = outcome
+    if kind == "self":
+        report.append(telemetry.stop_windows_worker_probe(timeout=5))
+        with telemetry.hold_windows_worker_probe(timeout=5) as done:
+            report.append(done)
+    report.append(telemetry._WINDOWS_WORKER_CANCEL.is_set())
+    if kind == "observed":
+        return WALL - 50.0, ["gemma", "qwen"], 2, None, None
+    if kind in ("missing", "self"):
+        return None
+    if kind in ("degraded", "stopped"):
+        raise telemetry._WindowsWorkerCondition(kind, 5.0, None, None)
+    if kind == "paused":
+        raise telemetry._WindowsWorkerPaused(reason)
+    raise RuntimeError()
+
+telemetry._windows_worker_probe_locked = fake_probe_locked
+telemetry.time = SimpleNamespace(
+    monotonic=lambda: read_clock("mono", mono),
+    time=lambda: read_clock("wall", WALL),
+)
+
+def wait_for_probe():
+    with telemetry.hold_windows_worker_probe(timeout=LIMIT) as done:
+        if not done:
+            raise TimeoutError()
+
+def answer(case):
+    global mono, outcome
+    op = case[0]
+    if op == "poll":
+        mono, now, busy = case[1:]
+        if busy:
+            if not telemetry._WINDOWS_WORKER_IO_LOCK.acquire(blocking=False):
+                raise RuntimeError()
+            try:
+                result = telemetry._windows_worker(now)
+                wait_for_probe()
+                if entered.is_set():
+                    raise AssertionError()
+            finally:
+                telemetry._WINDOWS_WORKER_IO_LOCK.release()
+        else:
+            result = telemetry._windows_worker(now)
+        return result
+    if op == "entered":
+        return entered.wait(LIMIT) and telemetry._WINDOWS_WORKER_IO_LOCK.locked()
+    if op == "finish":
+        outcome = case[1:]
+        release.set()
+        wait_for_probe()
+        entered.clear()
+        release.clear()
+        result = [report.copy(), clocks.copy()]
+        report.clear()
+        clocks.clear()
+        return result
+    if op == "hold":
+        guard = telemetry.hold_windows_worker_probe(timeout=0)
+        holds.append(guard)
+        return guard.__enter__()
+    if op == "drop":
+        holds.pop(0).__exit__(None, None, None)
+        return telemetry._WINDOWS_WORKER_HOLD.is_set()
+    if op == "stop":
+        return telemetry.stop_windows_worker_probe(timeout=0)
+    if op == "cancel":
+        telemetry.cancel_windows_worker_probe()
+        return telemetry._WINDOWS_WORKER_CANCEL.is_set()
+    raise ValueError()
+
+for line in sys.stdin:
+    print(json.dumps(answer(json.loads(line))), flush=True)

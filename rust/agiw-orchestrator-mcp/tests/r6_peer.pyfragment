@@ -1,0 +1,78 @@
+import errno
+import io
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import peer_link as peer
+
+root = Path(sys.argv[2])
+
+def status(case):
+    events = []
+    name = "before"
+
+    def read(path, timeout):
+        nonlocal name
+        events.append(path)
+        name = "after"
+        if case == "fallback" and path == "/api/v0/models":
+            return io.BytesIO(b'{}')
+        return io.BytesIO(b'{"data":[{}]}' if case == "bad" else b'{"data":[]}')
+
+    def hostname():
+        events.append("host")
+        return name
+
+    def now():
+        events.append("clock")
+        return 1000.
+
+    with (patch.object(peer.socket, "gethostname", hostname),
+          patch.object(peer.time, "time", now),
+          patch.object(peer.urllib.request, "urlopen", read)):
+        try:
+            if case.startswith("linux"):
+                path = root / "observed"
+                if case == "linux-file":
+                    path.write_text('{"host":"file"}')
+                elif path.exists():
+                    path.unlink()
+                value = peer.linux_status(path)()
+            else:
+                value = peer.lmstudio_status("")()
+            return [value["host"], events]
+        except ValueError as exc:
+            return [str(exc), events]
+
+def install(fail):
+    path = root / "python-backup"
+    path.write_text("old")
+    original = os.fdopen
+    class Writer:
+        def __init__(self, *args, **kwargs):
+            self.handle = original(*args, **kwargs)
+        def __enter__(self):
+            return self.handle
+        def __exit__(self, *args):
+            self.handle.close()
+            if fail:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+    with (patch.object(peer, "_restrict_dir"), patch.object(os, "fdopen", Writer),
+          patch.object(peer, "_only_me") as acl):
+        try:
+            peer._write_private(path, "new")
+            error = None
+        except OSError as exc:
+            error = [type(exc).__name__.upper(), str(exc)]
+    return [error, path.read_text() == "old", len(list(root.glob(".python-backup.*.tmp"))), acl.call_count]
+
+for line in sys.stdin:
+    case = json.loads(line)
+    result = install(case) if isinstance(case, bool) else status(case)
+    print(json.dumps(result), flush=True)

@@ -1,0 +1,83 @@
+import contextlib, copy, io, json, sys, types
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import live_feed as feed
+
+def capture(fn, *args):
+    try:
+        return [fn(*args)]
+    except Exception as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+def mark(*objects):
+    trace.append("mark")
+    for obj in objects:
+        obj["marked"] = True
+
+def pipeline(now, router):
+    trace.append(["pipeline", now, router])
+    running = {"live": True, "status": "running"}
+    return (
+        dict(router, pipelinesComplete=True, pipelines=[running]),
+        {"id": "pipeline-router", "state": "live", "observationAgeSeconds": 0},
+    )
+
+def router_overlay(case):
+    import activity
+
+    t = feed.telemetry
+    now = case["now"]
+    t.time = activity.time = types.SimpleNamespace(time=lambda: case["wall"])
+    t._LAST_ROUTER_OBSERVATION.update(sampledAt=now, value={"observedAt": now})
+    activity._receipt_files = activity._archive_files = activity._Listing
+    activity._active_rows = lambda sampled: (
+        [{"runId": "r", "activity": "running", "layout": "legacy", "ageSeconds": 0}], False, "ok"
+    )
+    collected = {}
+
+    def collect(clock, *, current_evidence):
+        trace.append(["activity", clock, current_evidence])
+        collected.update(activity.collect_activity(clock, current_evidence=current_evidence), extra=True)
+        return collected
+
+    feed.collect_activity = collect
+    overlay = watcher.overlay(case["base"], ["router"], now)
+    return [collected, overlay, trace]
+
+def dispatch():
+    global trace
+    case = json.loads(line)
+    trace = []
+    t = feed.telemetry
+    t.observe_router = lambda now: trace.append("observe") or {"observedAt": now}
+    t._pipeline = pipeline
+    t._online_code_mode = lambda now, observed, router: trace.append(["mode", now, observed, router]) or {"stamp": observed}
+    t._mark_live_route = mark
+    if isinstance(case, dict):
+        return router_overlay(case)
+    base, now, groups, delta, fresh, cached, activity, path = case
+    t._pair_snapshot = lambda now, refresh: trace.append(["pair", now, refresh]) or cached
+    t.pair_status = types.SimpleNamespace(source_row=lambda pair: trace.append("row") or {"id": "pair", "status": pair})
+    t._windows_jobs = lambda now: trace.append("jobs") or (now, {"id": "jobs"})
+    t._windows_headless = lambda now: trace.append("headless") or now
+
+    def collect(clock, *, current_evidence):
+        trace.append(["activity", clock, current_evidence])
+        return activity
+
+    feed.collect_activity = collect
+    with patch.object(t, "last_router_observation", return_value={"observedAt": 1000.4}):
+        overlay = capture(watcher.overlay, base, groups, now)
+    shifted = capture(feed.shift_ages, copy.deepcopy(base), delta)
+    replaced = capture(feed._replace_sources, base.get("sources", []), fresh)
+    changes = watcher.changed()
+    baseline = watcher.set_baseline(changes[1])
+    return [{k: list(map(str,v)) for k,v in feed._paths().items()}, feed.fingerprint(path), watcher.fingerprints(), changes, baseline, shifted, replaced, overlay, trace, base]
+
+watcher = feed.LiveFeed()
+for line in sys.stdin:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        result = dispatch()
+    print(json.dumps([result, out.getvalue(), err.getvalue()], separators=(",", ":")), flush=True)

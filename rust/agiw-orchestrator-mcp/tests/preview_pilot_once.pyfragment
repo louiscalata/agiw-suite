@@ -1,0 +1,145 @@
+import contextlib
+import datetime
+import io
+import json
+import os
+import runpy
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+home = Path(sys.argv[2]).resolve()
+pilot = home / "preview-pilot"
+sys.path[:0] = [str(pilot), sys.argv[1]]
+from agiw import fleet_local_pilot as p
+
+p.PILOT = pilot
+p.ROUTER_CONFIG = pilot / "fleet-workers.json"
+now = 1700000000.125
+p.time = SimpleNamespace(time=lambda: now)
+
+class Clock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromtimestamp(now, tz)
+
+def cleanup(proc, log):
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+    finally:
+        log.close()
+
+def check(script, args, env, port, scenario, replies):
+    trace = []
+    samples = []
+    elapsed = 0
+    output, errors = io.StringIO(), io.StringIO()
+
+    def free_port():
+        if scenario == "port":
+            raise OSError("no port")
+        return port
+
+    def sleep(seconds):
+        nonlocal elapsed
+        assert seconds == 0.2
+        elapsed += 1
+        assert elapsed <= 2
+
+    def sample(argv, text, timeout):
+        assert text and timeout == 5 and argv == ["/bin/ps", "-o", "rss=", "-p", str(owned.pid)]
+        samples.append("rss")
+        if scenario == "probe":
+            raise OSError("probe failed")
+        return "1024" if len(samples) == 1 else "512"
+
+    class Response:
+        def open(self, url, timeout):
+            assert timeout == 2
+            trace.append(url)
+            self.status, self.body = replies[len(trace) - 1]
+            return self
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def read(self, limit):
+            assert limit == 65537
+            return self.body.encode()[:limit]
+
+    def start(*values):
+        nonlocal owned
+        owned, log = launch(*values)
+        guard.callback(cleanup, owned, log)
+        if scenario == "early":
+            owned.wait(timeout=5)
+        else:
+            deadline = time.monotonic() + 5
+            while not (pilot / "ready").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+        if scenario in ("reap", "both"):
+            def terminate():
+                raise OSError("reap failed")
+            owned.terminate = terminate
+        if scenario == "wait-timeout":
+            def wait(timeout):
+                assert timeout == 5
+                raise subprocess.TimeoutExpired(owned.args, timeout)
+            guard.enter_context(patch.object(owned, "wait", wait))
+        if scenario in ("close", "both"):
+            def close():
+                log.close()
+                raise OSError("close failed")
+            return owned, SimpleNamespace(close=close)
+        return owned, log
+
+    owned = None
+    with contextlib.ExitStack() as guard:
+        guard.enter_context(patch.dict(os.environ, env, clear=True))
+        guard.enter_context(patch.object(sys, "argv", [script, *args]))
+        guard.enter_context(patch.object(sys, "path", sys.path.copy()))
+        module = runpy.run_path(str(pilot / script))
+        c = module["c"]
+        if scenario == "required":
+            codes = []
+            for fn in (c.model_metadata, c.resolve_server):
+                try:
+                    fn(None)
+                except c.Refused as exc:
+                    codes.append(str(exc))
+            return codes
+        launch = c.start_server
+        p._NODE_MAJOR.clear()
+        guard.enter_context(patch.object(p.urllib.request, "build_opener", return_value=Response()))
+        clock = SimpleNamespace(monotonic=lambda: 25.0 if elapsed >= 2 else elapsed * 0.2,
+                                time_ns=lambda: 1700000000125000000, sleep=sleep)
+        guard.enter_context(patch.multiple(c, free_port=free_port, start_server=start, time=clock,
+            datetime=SimpleNamespace(datetime=Clock, timezone=datetime.timezone),
+            subprocess=SimpleNamespace(Popen=subprocess.Popen, STDOUT=subprocess.STDOUT,
+                TimeoutExpired=subprocess.TimeoutExpired, check_output=sample)))
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                code = module["main"]()
+            except SystemExit as exc:
+                code = exc.code
+        if owned is not None and scenario not in ("reap", "both", "wait-timeout"):
+            assert owned.returncode is not None
+    return [code, output.getvalue(), errors.getvalue(), trace, samples, elapsed]
+
+for line in sys.stdin:
+    case = json.loads(line)
+    if isinstance(case, str):
+        sys.path.insert(0, str(Path(sys.argv[1]) / "preview-pilot"))
+        import once_common
+        try:
+            once_common.model_metadata(case)
+        except Exception as exc:
+            print(json.dumps([type(exc).__name__.upper(), str(exc)]), flush=True)
+    else:
+        print(json.dumps(check(*case)), flush=True)

@@ -1,0 +1,31 @@
+from unittest.mock import patch
+
+def reader(rows):
+    def read(now):
+        if isinstance(rows, str):
+            raise feed.FeedUnavailable(rows)
+        return rows
+    return read
+
+def run(case):
+    kind, args = case
+    if kind == "summarize_document" or kind == "bytes":
+        doc, via, now, platform, host = args
+        if kind == "bytes":
+            doc = bytes(doc)
+        return feed.summarize_document(doc, via, now, platform=platform, host=host)
+    if kind == "from_peer_link_hosts":
+        now, scope, status, listing = args
+        with patch.object(feed.os, "lstat"), patch.object(feed, "_control_get", return_value=(status, listing)):
+            return feed.from_peer_link_hosts(now, home / scope)
+    if kind == "_attach_diagnostic":
+        feed._attach_diagnostic(*args)
+        return args[0]
+    if kind == "peer_feeds":
+        local, peers, shares = args
+        with patch.object(feed, "host_id", return_value=local):
+            return feed.peer_feeds(0.0, peer_reader=reader(peers), share_reader=reader(shares))
+    if kind == "validate_status":
+        feed.peer_link.validate_status(*args)
+        return None
+    return getattr(feed, kind)(*args)

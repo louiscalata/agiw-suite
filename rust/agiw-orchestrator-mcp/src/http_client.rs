@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 pub const MAX_LINE: usize = 65536;
 pub const MAX_HEADERS: usize = 100;
-// One interim reply is normal. A peer that keeps sending them never answers.
+pub(crate) const MAX_INTERIM_RESPONSES: usize = 100;
+// The readiness GET has a tighter budget than CPython's general response reader.
 const MAX_CONTINUE: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,15 +16,33 @@ pub struct Response {
 
 struct Reader {
     stream: TcpStream,
+    failure: ErrorKind,
+    deadline: Option<Instant>,
     buffer: Vec<u8>,
     closed: bool,
 }
 
 impl Reader {
+    fn new(stream: TcpStream, deadline: Option<Instant>) -> Self {
+        Self {
+            stream,
+            failure: ErrorKind::InvalidData,
+            deadline,
+            buffer: Vec::new(),
+            closed: false,
+        }
+    }
+
     // CPython 3.13, Lib/socket.py: SocketIO.readinto(b) with socket.settimeout(timeout)
     fn fill(&mut self) -> Option<bool> {
         if self.closed {
             return Some(false);
+        }
+        if let Some(deadline) = self.deadline {
+            self.stream
+                .set_read_timeout(Some(deadline.checked_duration_since(Instant::now())?))
+                .inspect_err(|error| self.failure = error.kind())
+                .ok()?;
         }
         let mut chunk = [0u8; 8192];
         match self.stream.read(&mut chunk) {
@@ -36,7 +55,10 @@ impl Reader {
                 Some(true)
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => Some(true),
-            Err(_) => None,
+            Err(error) => {
+                self.failure = error.kind();
+                None
+            }
         }
     }
 
@@ -89,14 +111,21 @@ pub fn illegal_header_value(value: &[u8]) -> bool {
 }
 
 // CPython 3.13, Lib/socket.py: def create_connection(address, timeout=..., source_address=None, *, all_errors=False)
-fn connect(host: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
-    let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs().ok()?.collect();
+fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
+    let host = if cfg!(target_os = "macos") && host.is_empty() {
+        "localhost"
+    } else {
+        host
+    };
+    let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+    let mut last = std::io::Error::other("getaddrinfo returns an empty list");
     for address in addresses {
-        if let Ok(stream) = TcpStream::connect_timeout(&address, timeout) {
-            return Some(stream);
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = error,
         }
     }
-    None
+    Err(last)
 }
 
 // CPython 3.13, Lib/http/client.py: def _read_headers(fp)
@@ -155,13 +184,15 @@ fn header_line(line: &str) -> bool {
 // CPython 3.13, Lib/email/_policybase.py: Compat32.header_source_parse(self, sourcelines)
 fn header_source_parse(lines: &[&str]) -> (String, String) {
     let (name, value) = lines[0].split_once(':').expect("header line has a colon");
-    let mut value = value.trim_start_matches([' ', '\t']).to_string();
-    for line in &lines[1..] {
-        value.push_str(line);
-    }
+    let value = std::iter::once(value)
+        .chain(lines[1..].iter().copied())
+        .collect::<String>();
     (
         name.to_string(),
-        value.trim_end_matches(['\r', '\n']).to_string(),
+        value
+            .trim_start_matches([' ', '\t', '\r', '\n'])
+            .trim_end_matches(['\r', '\n'])
+            .to_string(),
     )
 }
 
@@ -221,7 +252,7 @@ pub fn bytes_strip(bytes: &[u8]) -> &[u8] {
 }
 
 // CPython 3.13, Objects/longobject.c: PyObject *_PyLong_FromBytes(const char *s, Py_ssize_t len, int base) with base 16
-fn int_from_hex_bytes(line: &[u8]) -> Option<i128> {
+pub(crate) fn int_from_hex_bytes(line: &[u8]) -> Option<i128> {
     let body = bytes_strip(line);
     let (negative, rest) = match body.first() {
         Some(b'-') => (true, &body[1..]),
@@ -270,12 +301,13 @@ fn chunked(reader: &mut Reader, limit: usize) -> Option<Vec<u8>> {
             .expect("split yields one part");
         let size = int_from_hex_bytes(size_text)?;
         if size == 0 {
-            loop {
+            for _ in 0..=MAX_HEADERS {
                 let trailer = reader.line()?;
                 if matches!(trailer.as_slice(), b"\r\n" | b"\n" | b"") {
                     return Some(body);
                 }
             }
+            return None;
         }
         if size < 0 {
             return None;
@@ -292,6 +324,14 @@ fn chunked(reader: &mut Reader, limit: usize) -> Option<Vec<u8>> {
 // CPython 3.13, Lib/http/client.py: def _read_status(self)
 fn read_status(reader: &mut Reader) -> Option<(String, i128)> {
     let line = reader.line()?;
+    if line.is_empty() {
+        reader.failure = ErrorKind::UnexpectedEof;
+    }
+    parse_status(&line)
+}
+
+// CPython 3.13, Lib/http/client.py: def _read_status(self)
+pub(crate) fn parse_status(line: &[u8]) -> Option<(String, i128)> {
     let text: String = line.iter().map(|b| char::from(*b)).collect();
     let mut words = text
         .split(crate::python_str::isspace)
@@ -314,13 +354,23 @@ pub fn get(
     timeout: Duration,
     limit: usize,
 ) -> Option<Response> {
+    let stream = send_get(host, host_header, port, path, headers_out, timeout).ok()?;
+    let mut reader = Reader::new(stream, None);
+    parse_response(&mut reader, limit, Some(timeout), |status, _| status == 200)
+}
+
+// CPython 3.13, Lib/urllib/request.py: def do_open(self, http_class, req, **http_conn_args)
+pub(crate) fn send_get(
+    host: &str,
+    host_header: &str,
+    port: u16,
+    path: &str,
+    headers_out: &[(&str, &[u8])],
+    timeout: Duration,
+) -> std::io::Result<TcpStream> {
     let mut stream = connect(host, port, timeout)?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .expect("set_read_timeout");
-    stream
-        .set_write_timeout(Some(timeout))
-        .expect("set_write_timeout");
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let mut request = format!("GET {path} HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: {host_header}\r\nUser-Agent: Python-urllib/3.13\r\n").into_bytes();
     for (name, value) in headers_out {
         request.extend_from_slice(name.as_bytes());
@@ -329,31 +379,61 @@ pub fn get(
         request.extend_from_slice(b"\r\n");
     }
     request.extend_from_slice(b"Connection: close\r\n\r\n");
-    stream.write_all(&request).ok()?;
-    let mut reader = Reader {
-        stream,
-        buffer: Vec::new(),
-        closed: false,
-    };
+    stream.write_all(&request)?;
+    Ok(stream)
+}
+
+// telemetry.py: def _bounded_http(endpoint=None)
+pub(crate) fn read_response(
+    stream: TcpStream,
+    limit: usize,
+    deadline: Option<Instant>,
+) -> Result<Response, ErrorKind> {
+    read_response_if(stream, limit, deadline, |status, _| status == 200)
+}
+
+// fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
+pub(crate) fn read_response_if(
+    stream: TcpStream,
+    limit: usize,
+    deadline: Option<Instant>,
+    read_body: impl FnOnce(u16, &[(String, String)]) -> bool,
+) -> Result<Response, ErrorKind> {
+    let mut reader = Reader::new(stream, deadline);
+    parse_response(&mut reader, limit, None, read_body).ok_or(reader.failure)
+}
+
+// CPython 3.13, Lib/http/client.py: def begin(self)
+fn parse_response(
+    reader: &mut Reader,
+    limit: usize,
+    continue_timeout: Option<Duration>,
+    read_body: impl FnOnce(u16, &[(String, String)]) -> bool,
+) -> Option<Response> {
     let started = Instant::now();
     let mut continues = 0;
     let (version, status) = loop {
-        let (version, status) = read_status(&mut reader)?;
+        let (version, status) = read_status(reader)?;
         if status != 100 {
             break (version, status);
         }
         continues += 1;
-        if continues > MAX_CONTINUE || started.elapsed() > timeout {
+        if continue_timeout
+            .is_some_and(|timeout| continues > MAX_CONTINUE || started.elapsed() > timeout)
+        {
             return None;
         }
-        read_headers(&mut reader)?;
+        read_headers(reader)?;
+        if continues == MAX_INTERIM_RESPONSES {
+            return None;
+        }
     };
     if !(version == "HTTP/1.0" || version == "HTTP/0.9" || version.starts_with("HTTP/1.")) {
         return None;
     }
-    let response_headers = parse_headers(&read_headers(&mut reader)?);
+    let response_headers = parse_headers(&read_headers(reader)?);
     let status = u16::try_from(status).expect("status below 1000");
-    if status != 200 {
+    if !read_body(status, &response_headers) {
         return Some(Response {
             status,
             body: Vec::new(),
@@ -361,7 +441,7 @@ pub fn get(
     }
     let encoding = header(&response_headers, "transfer-encoding").filter(|value| !value.is_empty());
     let body = if encoding.is_some_and(|value| value.eq_ignore_ascii_case("chunked")) {
-        chunked(&mut reader, limit)?
+        chunked(reader, limit)?
     } else {
         let length = header(&response_headers, "content-length")
             .filter(|value| !value.is_empty())
@@ -380,19 +460,20 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    fn serve(raw: &'static [u8]) -> u16 {
+    fn serve(raw: &[u8]) -> u16 {
+        let raw = raw.to_vec();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut request = [0u8; 4096];
             drop(stream.read(&mut request));
-            stream.write_all(raw).expect("respond");
+            stream.write_all(&raw).expect("respond");
         });
         port
     }
 
-    fn fetch(raw: &'static [u8]) -> Option<Response> {
+    fn fetch(raw: &[u8]) -> Option<Response> {
         let port = serve(raw);
         get(
             "127.0.0.1",
@@ -428,22 +509,14 @@ mod tests {
             302
         );
         assert_eq!(fetch(b"garbage\r\n\r\n"), None);
-        assert_eq!(
-            fetch(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
-                .expect("continue")
-                .body,
-            b"{}"
-        );
-        let flood: &'static [u8] = Box::leak(
-            [
-                "HTTP/1.1 100 Continue\r\n\r\n".repeat(9),
-                "HTTP/1.1 200 OK\r\n\r\n".into(),
-            ]
-            .concat()
-            .into_bytes()
-            .into_boxed_slice(),
-        );
-        assert_eq!(fetch(flood), None);
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+        for count in [1, 8] {
+            let wire = interim.repeat(count) + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+            let body = fetch(wire.as_bytes()).expect("continue").body;
+            assert_eq!(body, b"{}", "{count}");
+        }
+        let flood = interim.repeat(9) + "HTTP/1.1 200 OK\r\n\r\n";
+        assert_eq!(fetch(flood.as_bytes()), None);
     }
 
     #[test]

@@ -1,0 +1,24 @@
+import json, pathlib, sys
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+import speculative_telemetry as telemetry
+assert pathlib.Path(telemetry.__file__).resolve() == root / "speculative_telemetry.py"
+
+for line in sys.stdin:
+    number, timings, slot, record, reason = json.loads(line)
+    data = timings if isinstance(timings, dict) else {}
+    counts = telemetry._draft_counts(data)
+    answer = [
+        telemetry._bounded_number(number, 1.0),
+        telemetry._speed(number),
+        telemetry._count(number),
+        telemetry._first_valid(data, telemetry._count, "draft_n", "n_draft", "n_drafted"),
+        counts,
+        telemetry._with_draft_rate(counts),
+        telemetry.parse_llama_timings(timings),
+        telemetry.parse_slot_speculative(slot),
+        telemetry.normalize_fallback_reason(reason),
+        telemetry.receipt_speculative_fields(timings=timings, record=record, fallback_reason=reason),
+    ]
+    print(json.dumps(answer, separators=(",", ":")))

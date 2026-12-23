@@ -1,0 +1,9 @@
+import contextlib, io, mem_guard
+from unittest.mock import patch
+out = io.StringIO()
+with patch("threading.Thread.start", side_effect=RuntimeError("no threads")) as start, contextlib.redirect_stdout(out):
+    try:
+        mem_guard.main(["--help"])
+    except SystemExit as error:
+        assert out.getvalue().startswith("usage:")
+        sys.stderr.write(f"{error.code} {start.call_count}")

@@ -1,0 +1,118 @@
+import atexit, contextlib, io, json, os, signal, socket, subprocess, sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+signal.alarm(120)
+sys.path.insert(0, sys.argv[1])
+home = Path(sys.argv[2])
+import peer_link as p
+import server
+
+def offline(event, args):
+    if event in {"socket.bind", "socket.connect", "socket.getaddrinfo", "socket.sendto"}:
+        raise AssertionError(event)
+
+sys.addaudithook(offline)
+
+if sys.argv[3:] == ["closed"]:
+    monitor = MagicMock(server_address=("127.0.0.1", 0))
+    guard = MagicMock()
+    server.MonitorServer = MagicMock(return_value=monitor)
+    server.memory_guard = MagicMock(return_value=guard)
+    server.peer_options = lambda *_: ({"lanLink": False}, None)
+    server.threading.Thread.start = lambda self: None
+    server.write_endpoint = MagicMock()
+    def cleanup():
+        counts = [guard.close.call_count, monitor.server_close.call_count,
+                  server.write_endpoint.call_count, monitor.serve_forever.call_count]
+        (home / "cleanup.json").write_text(json.dumps(counts))
+    atexit.register(cleanup)
+    sys.argv = ["server.py", "--port", "0"]
+    server.main()
+    raise AssertionError("unexpected startup")
+
+def failure(code):
+    reports, errors = [], io.StringIO()
+    state = home / "python"
+    def fail(*args, **kwargs):
+        if code == "IDENTITYDAMAGED":
+            p.load_identity(state)
+            raise AssertionError("unexpected identity")
+        if code == "TIMEOUTEXPIRED":
+            raise subprocess.TimeoutExpired("fixture", 10)
+        if code == "CALLEDPROCESSERROR":
+            raise subprocess.CalledProcessError(1, "fixture")
+        classes = [p.LooseSecret, subprocess.SubprocessError, PermissionError, ValueError,
+                   OSError, FileNotFoundError, RuntimeError, socket.gaierror, TimeoutError,
+                   EOFError, io.UnsupportedOperation, LookupError]
+        raise next(cls for cls in classes if cls.__name__.upper() == code)("fixture")
+    if code == "IDENTITYDAMAGED":
+        state.mkdir(mode=0o700, exist_ok=True)
+        path = state / "identity.json"
+        path.write_text("{")
+        path.chmod(0o600)
+    with (patch.object(p, "PeerLink", fail), patch.object(socket, "gethostname", return_value="fixture"),
+          patch.object(p, "directed_broadcasts", return_value=()),
+          patch.object(p, "default_state_dir", return_value=state), contextlib.redirect_stderr(errors)):
+        link = server.start_peer_link(server.SnapshotStore(), lambda e: reports.append(type(e).__name__))
+    return [errors.getvalue(), reports, link is not None]
+
+def status(raw):
+    sock = MagicMock()
+    sock.makefile.return_value = io.BytesIO(raw.encode())
+    output, errors = io.BytesIO(), io.StringIO()
+    sock.sendall.side_effect = output.write
+    with contextlib.redirect_stderr(errors), patch.object(p.time, "time", return_value=1700000000):
+        try:
+            p.LinkHandler(sock, ("127.0.0.1", 0), listener)
+        except Exception:
+            listener.handle_error(sock, ("127.0.0.1", 0))
+        finally:
+            listener.shutdown_request(sock)
+    sock.close.assert_called_once()
+    lines = errors.getvalue().splitlines()
+    if lines:
+        assert "Exception occurred during processing" in lines[1]
+        assert lines[-2].startswith("PermissionError: ")
+    return [output.getvalue().decode(), lines[-2] if lines else None]
+
+def case(op, arg=None):
+    global listener
+    if op == "failure":
+        return failure(arg)
+    if op == "prepare":
+        listener = p.LinkServer.__new__(p.LinkServer)
+        listener.link = p.PeerLink(home / "state", "mac", "fixture", lambda: arg,
+                                   status_port=0, beacon_port=0, bind="127.0.0.1",
+                                   broadcast=(), allow_loopback=True)
+        return listener.link.node
+    if op == "status":
+        return status(arg)
+    if op == "poll_error":
+        return listener.link.snapshot()["pollError"]
+    if op == "open":
+        read, write = os.pipe()
+        with os.fdopen(write, "wb", buffering=0) as parent, os.fdopen(
+            read, encoding="utf8", errors="surrogateescape", newline="\n"
+        ) as stream:
+            parent.write(bytes([arg, 10]))
+            return server.read_native_capability(os.getppid(), stream) is not None
+    if op == "tail":
+        stream = io.TextIOWrapper(io.BytesIO(bytes.fromhex(arg)), encoding="utf8",
+                                  errors="surrogateescape", newline="\n")
+        result = server.read_native_capability(os.getppid(), stream)
+        tail = stream.read().encode("utf8", "surrogateescape")
+        return [result is not None, len(tail), tail.hex()]
+    if op == "endpoint":
+        file = home / "python/a/b/endpoint.json"
+        old = os.umask(0)
+        try:
+            server.write_endpoint(0, file)
+        finally:
+            os.umask(old)
+        assert file.is_file()
+        return [folder.stat().st_mode & 0o777 for folder in file.parents[:3]]
+    raise AssertionError(op)
+
+for line in sys.stdin:
+    print(json.dumps(case(*json.loads(line))), flush=True)
