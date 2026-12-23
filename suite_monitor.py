@@ -11,7 +11,9 @@ import re
 import sys
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
+from time import monotonic as _wait_clock
 
 import suite_lanes_local
 
@@ -237,18 +239,56 @@ def suite_request_deadline_seconds():
     return suite_lanes_local.TIMEOUT + suite_lanes_local.PROBE_WAIT_SECONDS + _COLLECT_TIMEOUT_SECONDS + 1.0
 
 
-def cached_suite():
+def _finish_collection(cache, flight, value=None, finished=None):
     with _LOCK:
+        if value is not None:
+            cache.update(value=value, at=finished)
+        del cache["flight"]
+        flight.set_result(value)
+
+
+def _collect_cached(cache, flight):
+    try:
+        value = collect_suite()
+        finished = time.monotonic()
+    except BaseException:  # noqa: BLE001 - wake every waiter even if the collector exits the worker
+        _finish_collection(cache, flight)
+    else:
+        _finish_collection(cache, flight, value, finished)
+
+
+def cached_suite():
+    # Reserve half a second for the HTTP reply. A timeout leaves the worker
+    # in place so even a later request cannot start a second collection.
+    deadline = _wait_clock() + suite_request_deadline_seconds() - 0.5
+    flight = None
+    start = False
+    with _LOCK:
+        cache = _CACHE
         now = time.monotonic()
-        if _CACHE["value"] is None or now - _CACHE["at"] >= 2:
-            # Keep each lane collector bounded independently: a stuck probe must not
-            # hold the HTTP request open, and the two remote collectors run together.
-            value = collect_suite()
-            # Stamp when collection finishes. A collect longer than the TTL would
-            # otherwise be stale as soon as it is stored, and the next poll collects again.
-            _CACHE["value"] = value
-            _CACHE["at"] = time.monotonic()
-        return copy.deepcopy(_CACHE["value"])
+        value = cache["value"]
+        if value is None or now - cache["at"] >= 2:
+            flight = cache.get("flight")
+            if flight is None:
+                cache["flight"] = flight = Future()
+                start = True
+    if start:
+        try:
+            threading.Thread(target=_collect_cached, args=(cache, flight), daemon=True, name="suite-cache").start()
+        except BaseException:
+            _finish_collection(cache, flight)
+            raise
+    if flight is not None:
+        value = flight.result(timeout=max(0, deadline - _wait_clock()))
+        # Publication can win the race to reacquire the condition after timeout.
+        if _wait_clock() >= deadline:
+            raise TimeoutError()
+        if value is None:
+            raise OSError("collector failed")
+    result = copy.deepcopy(value)
+    if _wait_clock() >= deadline:
+        raise TimeoutError()
+    return result
 
 
 def _table(data):

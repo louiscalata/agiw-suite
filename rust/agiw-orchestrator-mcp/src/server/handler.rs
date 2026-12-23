@@ -20,7 +20,7 @@ use std::io::{self, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -277,24 +277,6 @@ fn owner_route(path: &str) -> Option<(&'static str, &'static [&'static str])> {
 }
 
 // server.py: def do_GET(self)
-fn suite_error_caught(error: &crate::suite_monitor::Exception) -> bool {
-    let code = error.code();
-    crate::service::os_error_class(&code).is_some()
-        || matches!(
-            code.as_str(),
-            "URLERROR"
-                | "TYPEERROR"
-                | "VALUEERROR"
-                | "UNICODEERROR"
-                | "UNICODEENCODEERROR"
-                | "UNICODEDECODEERROR"
-                | "UNICODETRANSLATEERROR"
-                | "JSONDECODEERROR"
-                | "TOMLDECODEERROR"
-        )
-}
-
-// server.py: def do_GET(self)
 fn check_json(data: &Value, allow_nan: bool) -> model_control::Outcome<()> {
     const MAX_CONTAINERS: usize = 9996;
     let mut pending = vec![(data, 0)];
@@ -547,11 +529,7 @@ impl Handler {
                     }
                 }
             }
-            "/api/suite" => finite_collector(match self.collect_suite(extend_deadline) {
-                Ok(value) => value,
-                Err(e) if suite_error_caught(&e) => None,
-                Err(e) => return Err(ControlError::exception(e.class, e.message)),
-            })?.map_or_else(
+            "/api/suite" => finite_collector(self.collect_suite(extend_deadline))?.map_or_else(
                 || Response::reply(503, br#"{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}"#, JSON),
                 |data| Response::json(200, &data)),
             "/api/online-code-mode/readiness" => {
@@ -580,14 +558,16 @@ impl Handler {
     }
 
     // server.py: def do_GET(self)
-    fn collect_suite(
-        &self,
-        extend_deadline: Option<&mut dyn FnMut(Duration)>,
-    ) -> crate::suite_monitor::Outcome<Option<Value>> {
+    fn collect_suite(&self, extend_deadline: Option<&mut dyn FnMut(Duration)>) -> Option<Value> {
+        // Share the limit across handlers, like server.py's _SUITE_WAITERS.
+        // Keep one of eight request slots free even with three streams.
+        static SUITE_WAITERS: LazyLock<Arc<Slots>> = LazyLock::new(|| Slots::new(4));
+        let _waiter = SUITE_WAITERS.claim(Duration::ZERO)?;
         if let Some(extend) = extend_deadline {
             extend(crate::suite_monitor::suite_request_deadline());
         }
-        (self.options.suite)(ProbeContext::suite_handler())
+        // The suite worker parses probe JSON on its own stack.
+        (self.options.suite)(ProbeContext::DIRECT).ok().flatten()
     }
 
     // server.py: def check_jobs(self, path)

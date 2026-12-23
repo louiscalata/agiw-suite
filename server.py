@@ -68,6 +68,8 @@ from telemetry import cancel_windows_worker_probe, collect_snapshot, stop_window
 
 _SUPPRESSED_SEEN = set()
 _SUPPRESSED_LOCK = threading.Lock()
+# Leave one of eight request slots free even with three active streams.
+_SUITE_WAITERS = threading.BoundedSemaphore(4)
 
 
 def note_suppressed(where, exc):
@@ -776,14 +778,22 @@ class Handler(BaseHTTPRequestHandler):
             view = {**inference, 'suitePageAvailable': True}
             return self.reply(200, json.dumps(view, allow_nan=False).encode(), 'application/json')
         if path == '/api/suite':
+            failure = b'{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}'
+            if not _SUITE_WAITERS.acquire(blocking=False):
+                return self.reply(503, failure, 'application/json')
             try:
                 import suite_monitor
                 # The ordinary 2s cap closes the socket before a full collect can answer.
                 self.server.extend_deadline(self.request, suite_monitor.suite_request_deadline_seconds())
                 data = suite_monitor.cached_suite()
+            except Exception:
+                return self.reply(503, failure, 'application/json')
+            finally:
+                _SUITE_WAITERS.release()
+            try:
                 return self.reply(200, json.dumps(data, allow_nan=False).encode(), 'application/json')
             except (OSError, ValueError, TypeError):
-                return self.reply(503, b'{"schema":"agiw-suite-monitor/1","lanes":[],"errors":[{"lane":"suite","error":"collector failed"}]}', 'application/json')
+                return self.reply(503, failure, 'application/json')
         if path == '/api/snapshot':
             data = self.server.store.read()
             if data is None:

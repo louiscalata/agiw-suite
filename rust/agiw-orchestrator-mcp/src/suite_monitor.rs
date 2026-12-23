@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Integer, Null, Object, String as Text};
 
@@ -751,42 +751,145 @@ fn collect_suite_in(
 }
 
 #[derive(Default)]
-pub struct Cache(Mutex<Option<(PathBuf, Instant, Value)>>);
+pub struct Cache(Arc<Mutex<CacheState>>);
+
+#[derive(Default)]
+struct CacheState {
+    cached: Option<(PathBuf, Instant, Arc<Value>)>,
+    collecting: HashMap<PathBuf, Arc<Flight>>,
+}
+
+// Waiters keep their own collection's result even if a retry has already begun.
+#[derive(Default)]
+struct Flight {
+    ready: Condvar,
+    result: OnceLock<Outcome<Arc<Value>>>,
+}
+
+struct CacheWorker {
+    cache: Arc<Mutex<CacheState>>,
+    root: PathBuf,
+    result: Option<Outcome<(Instant, Value)>>,
+}
+
+fn collector_failed() -> Exception {
+    Exception {
+        class: "OSError",
+        message: "collector failed".into(),
+    }
+}
+
+impl Drop for CacheWorker {
+    // Publish on normal return, spawn failure and unwinding. Only this worker
+    // can clear its flight, even after the last HTTP waiter times out.
+    fn drop(&mut self) {
+        let mut state = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let flight = state
+            .collecting
+            .remove(&self.root)
+            .expect("active collection");
+        let result = self
+            .result
+            .take()
+            .unwrap_or_else(|| Err(collector_failed()));
+        let _ = flight.result.set(result.map(|(at, value)| {
+            let value = Arc::new(value);
+            state.cached = Some((self.root.clone(), at, value.clone()));
+            value
+        }));
+        flight.ready.notify_all();
+    }
+}
 
 impl Cache {
     // suite_monitor.py: def cached_suite()
     pub fn cached_suite(
         &self,
         root: &Path,
-        clock: impl FnMut() -> Instant,
-        collect: impl FnOnce() -> Outcome<Value>,
+        clock: impl FnMut() -> Instant + Send + 'static,
+        collect: impl FnOnce() -> Outcome<Value> + Send + 'static,
     ) -> Outcome<Value> {
-        self.cached_with_frames(root, clock, collect, MODULE_FRAMES + 1)
+        self.cached_suite_with_wait_clock(root, clock, collect, Instant::now)
+    }
+
+    // The caller's wait clock is independent of the worker's cache timestamps.
+    pub fn cached_suite_with_wait_clock(
+        &self,
+        root: &Path,
+        clock: impl FnMut() -> Instant + Send + 'static,
+        collect: impl FnOnce() -> Outcome<Value> + Send + 'static,
+        wait_clock: impl FnMut() -> Instant,
+    ) -> Outcome<Value> {
+        self.cached_with_frames(root, clock, collect, MODULE_FRAMES + 1, wait_clock)
     }
 
     // suite_monitor.py: def cached_suite()
     fn cached_with_frames(
         &self,
         root: &Path,
-        mut clock: impl FnMut() -> Instant,
-        collect: impl FnOnce() -> Outcome<Value>,
+        mut clock: impl FnMut() -> Instant + Send + 'static,
+        collect: impl FnOnce() -> Outcome<Value> + Send + 'static,
         frames: usize,
+        mut wait_clock: impl FnMut() -> Instant,
     ) -> Outcome<Value> {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // Reserve half a second for the HTTP reply, independently for each caller.
+        let deadline = wait_clock() + suite_request_deadline() - Duration::from_millis(500);
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = clock();
-        if let Some((cached_root, at, value)) = &*state {
+        if let Some((cached_root, at, value)) = &state.cached {
             if cached_root == root && now.duration_since(*at) < Duration::from_secs(2) {
-                return copy_cached(value, frames);
+                let value = value.clone();
+                drop(state);
+                return copy_cached(&value, frames, deadline, wait_clock);
             }
         }
-        let value = collect()?;
-        let (_, _, cached) = state.insert((root.to_path_buf(), clock(), value));
-        copy_cached(cached, frames)
+        let flight = if let Some(active) = state.collecting.get(root) {
+            active.clone()
+        } else {
+            let flight = Arc::new(Flight::default());
+            state.collecting.insert(root.to_owned(), flight.clone());
+            drop(state);
+            let worker = CacheWorker {
+                cache: self.0.clone(),
+                root: root.to_owned(),
+                result: None,
+            };
+            std::thread::Builder::new()
+                .name("suite-cache".into())
+                .spawn(move || {
+                    let mut worker = worker;
+                    worker.result = Some(collect().map(|value| (clock(), value)));
+                })
+                .map_err(|_| collector_failed())?;
+            state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            flight
+        };
+        let (state, _) = flight
+            .ready
+            .wait_timeout_while(
+                state,
+                deadline.saturating_duration_since(wait_clock()),
+                |_| flight.result.get().is_none(),
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+        // The worker may have published while the waiter reacquired the lock.
+        if wait_clock() >= deadline {
+            return Err(collector_failed());
+        }
+        let result = flight.result.get().ok_or_else(collector_failed)?;
+        drop(state);
+        let value = result.as_ref().map_err(Clone::clone)?;
+        copy_cached(value, frames, deadline, wait_clock)
     }
 }
 
 // suite_monitor.py: def cached_suite() using copy.deepcopy
-fn copy_cached(value: &Value, callers: usize) -> Outcome<Value> {
+fn copy_cached(
+    value: &Value,
+    callers: usize,
+    deadline: Instant,
+    mut wait_clock: impl FnMut() -> Instant,
+) -> Outcome<Value> {
     const DEEPCOPY_FRAMES: usize = 2;
     let mut pending = vec![(value, callers)];
     while let Some((item, frames)) = pending.pop() {
@@ -798,29 +901,42 @@ fn copy_cached(value: &Value, callers: usize) -> Outcome<Value> {
             _ => {}
         }
     }
-    Ok(value.clone())
+    let result = value.clone();
+    if wait_clock() >= deadline {
+        return Err(collector_failed());
+    }
+    Ok(result)
 }
 
 // suite_monitor.py: def cached_suite()
 pub fn cached_suite(root: &Path) -> Outcome<Value> {
-    cached_suite_in(root, ProbeContext::DIRECT)
+    cached_suite_for(root, ProbeContext::DIRECT, ProbeContext::DIRECT)
 }
 
 // suite_monitor.py: def cached_suite()
 pub fn cached_suite_in(root: &Path, router: ProbeContext) -> Outcome<Value> {
-    static CACHE: Cache = Cache(Mutex::new(None));
+    cached_suite_for(root, router, ProbeContext::suite_handler())
+}
+
+// Only the deepcopy runs on the caller's stack. Collection runs under
+// Thread._bootstrap, _bootstrap_inner, run and _collect_cached in Python.
+fn cached_suite_for(root: &Path, router: ProbeContext, caller: ProbeContext) -> Outcome<Value> {
+    static CACHE: LazyLock<Cache> = LazyLock::new(Cache::default);
+    const WORKER_FRAMES: usize = 4;
     const HANDLER_FRAMES: usize = 11;
-    let callers = if router == ProbeContext::DIRECT {
+    let callers = if caller == ProbeContext::DIRECT {
         MODULE_FRAMES
     } else {
         HANDLER_FRAMES
     };
     let frames = callers + 1;
+    let owned_root = root.to_owned();
     CACHE.cached_with_frames(
         root,
         Instant::now,
-        || collect_suite_in(root, None, None, router, frames),
+        move || collect_suite_in(&owned_root, None, None, router, WORKER_FRAMES),
         frames,
+        Instant::now,
     )
 }
 
