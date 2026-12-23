@@ -1518,16 +1518,40 @@ _WRAPPERS = {
     "timeout",
     "gtimeout",
 }
-# Wrapper options that take a separate value (`nice -n 10`, `sudo --user name`):
-# the value is skipped too. Long forms take that value the same way as the short ones.
+# Wrapper options that take a separate value (`nice -n 10`, `sudo --group staff`):
+# the next word is skipped too, for the long name and the short one. `--opt=value` is one token.
 _WRAPPER_VALUE_OPTIONS = {
-    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "--user"},
-    "env": {"-u", "-C", "-P", "-S"},
+    "sudo": {
+        "-u",
+        "-g",
+        "-h",
+        "-p",
+        "-C",
+        "-D",
+        "-r",
+        "-t",
+        "-T",
+        "-U",
+        "-R",
+        "--user",
+        "--group",
+        "--host",
+        "--prompt",
+        "--close-from",
+        "--chdir",
+        "--chroot",
+        "--role",
+        "--type",
+        "--command-timeout",
+        "--other-user",
+    },
+    "env": {"-u", "-C", "-P", "-S", "-a", "--unset", "--chdir", "--split-string", "--argv0"},
     "nice": {"-n", "--adjustment"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
     "gtimeout": {"-s", "-k", "--signal", "--kill-after"},
     "caffeinate": {"-t", "-w"},
-    "stdbuf": {"-i", "-o", "-e"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "time": {"-o", "-f", "--output", "--format"},
     "exec": {"-a"},
 }
 # xargs runs its operands as a command; GNU and BSD options that take a separate value.
