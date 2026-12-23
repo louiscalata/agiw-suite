@@ -237,29 +237,35 @@ fn retry_requires_mapping() {
 #[test]
 // suite_monitor.py: def cached_suite()
 fn cache_and_fallback() {
+    use std::sync::Mutex;
     let mut oracle = Oracle::new(SOURCE);
-    let mut counter = 0;
+    let counter = Arc::new(Mutex::new(0));
     let mut results = vec![];
     let cache = suite::Cache::default();
     let start = Instant::now();
     // The first collection outlasts the TTL. Poll at completion, then
     // 1.999 and 2 seconds later. Only misses consume a second clock tick.
-    let mut ticks = [10_000, 13_000, 13_000, 14_999, 15_000, 18_000].into_iter();
+    let ticks = Arc::new(Mutex::new(
+        [10_000, 13_000, 13_000, 14_999, 15_000, 18_000].into_iter(),
+    ));
     for _ in 0..4 {
+        let ticks = ticks.clone();
+        let counter = counter.clone();
         let mut current = cache
             .cached_suite(
                 &oracle.home,
-                || start + Duration::from_millis(ticks.next().unwrap()),
-                || {
-                    counter += 1;
-                    Ok(Value::object(vec![("n", num(counter))]))
+                move || start + Duration::from_millis(ticks.lock().unwrap().next().unwrap()),
+                move || {
+                    let mut counter = counter.lock().unwrap();
+                    *counter += 1;
+                    Ok(Value::object(vec![("n", num(*counter))]))
                 },
             )
             .unwrap();
         results.push(current.clone());
         current.set("n", Null);
     }
-    assert_eq!(ticks.next(), None);
+    assert_eq!(ticks.lock().unwrap().next(), None);
     check(&mut oracle, vec![s("cache")], Ok(Array(results)), "", "");
     let (a, b, c) = suite::missing(NOW, &Null).unwrap();
     check(
@@ -269,6 +275,33 @@ fn cache_and_fallback() {
         "",
         "",
     );
+}
+
+#[test]
+// suite_monitor.py: def cached_suite()
+fn waiter_rejects_result_ready_just_after_its_deadline() {
+    let root = std::path::Path::new("late-suite");
+    let cache = suite::Cache::default();
+    let start = Instant::now();
+    // The waiter has its full budget before waiting and resumes 1 ms late.
+    let mut ticks = [start, start, start + Duration::from_millis(6601)].into_iter();
+    let result = cache.cached_suite_with_wait_clock(
+        root,
+        move || start,
+        || Ok(s("published")),
+        || ticks.next().unwrap(),
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        Exception {
+            class: "OSError",
+            message: "collector failed".into(),
+        }
+    );
+    let cached = cache
+        .cached_suite(root, move || start, || panic!("unexpected retry"))
+        .unwrap();
+    assert_eq!(cached, s("published"));
 }
 
 // suite_monitor.py: def collect_suite(now=None, config=None)

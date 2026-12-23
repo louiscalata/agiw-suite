@@ -2543,7 +2543,7 @@ class SuiteSlotTest(unittest.TestCase):
 
         self.started = threading.Event()
         self.release = threading.Event()
-        self.entered = Queue()
+        self.registered = Queue()
         self.fail_first = False
         self.calls = 0
         self.lock = threading.Lock()
@@ -2551,15 +2551,17 @@ class SuiteSlotTest(unittest.TestCase):
         self.finished = {}
         stack = ExitStack()
         self.addCleanup(stack.close)
-        cached_suite = suite_monitor.cached_suite
+        registered = self.registered
 
-        def observe_waiter():
-            self.entered.put(True)
-            return cached_suite()
+        class ObservedFlight(suite_monitor.Future):
+            def result(self, timeout=None):
+                # This caller now holds its collection even if a retry starts.
+                registered.put(self)
+                return super().result(timeout=timeout)
 
         stack.enter_context(patch.object(suite_monitor, "_CACHE", {"at": 0.0, "value": None}))
         stack.enter_context(patch.object(suite_monitor, "collect_suite", self.collect))
-        stack.enter_context(patch.object(suite_monitor, "cached_suite", observe_waiter))
+        stack.enter_context(patch.object(suite_monitor, "Future", ObservedFlight))
         store = SnapshotStore()
         store.publish({**snapshot(), "inference": {"schema": "agiw.inference-map.v1", "nodes": [], "edges": []}})
         # Pick before binding. Every reserved port is below this range.
@@ -2706,8 +2708,9 @@ class SuiteSlotTest(unittest.TestCase):
     def test_suite_exception_reaches_all_waiters_then_retries(self):
         self.fail_first = True
         pending = self.burst(4)
-        for _ in pending:
-            self.entered.get(timeout=2)
+        flights = [self.registered.get(timeout=2) for _ in pending]
+        for flight in flights:
+            self.assertIs(flight, flights[0])
         self.assertEqual(self.calls, 1)
         self.release.set()
         replies = self.suite_replies(pending)

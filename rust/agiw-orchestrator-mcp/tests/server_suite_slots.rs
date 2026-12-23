@@ -33,6 +33,7 @@ fn decode(text: &str) -> Value {
 #[derive(Default)]
 struct Collection {
     calls: AtomicUsize,
+    registered: AtomicUsize,
     released: Mutex<bool>,
     ready: Condvar,
     // None means the cache call is still holding the HTTP handler, even if
@@ -91,7 +92,22 @@ fn bind(collection: &Arc<Collection>, panic_first: bool) -> Arc<MonitorServer> {
                 waits.push(None);
                 waits.len() - 1
             };
-            let result = cache.cached_suite(root, Instant::now, || Ok(fake.collect(panic_first)));
+            let worker = fake.clone();
+            let mut reads = 0;
+            let result = cache.cached_suite_with_wait_clock(
+                root,
+                Instant::now,
+                move || Ok(worker.collect(panic_first)),
+                || {
+                    // The first read sets the deadline. The second computes
+                    // the remaining wait while holding the shared flight.
+                    reads += 1;
+                    if reads == 2 {
+                        fake.registered.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Instant::now()
+                },
+            );
             fake.waits.lock().unwrap()[index] = Some(start.elapsed());
             result.map(Some)
         });
@@ -148,6 +164,11 @@ impl Drop for Running {
 }
 
 fn with_monitor<T>(panic_first: bool, test: impl FnOnce(u16, &Collection) -> T) -> T {
+    // Each scenario needs all four process-wide permits for its own burst.
+    static SCENARIO: Mutex<()> = Mutex::new(());
+    let _scenario = SCENARIO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let collection = Arc::new(Collection::default());
     let server = bind(&collection, panic_first);
     let listener = server.clone();
@@ -280,8 +301,9 @@ fn suite_panic_reaches_all_waiters_then_retries() {
     let (replies, before_retry, retry, total) = with_monitor(true, |port, collection| {
         let pending = burst(port, 4, collection, Duration::ZERO);
         assert!(wait_until(IO_TIMEOUT, || {
-            collection.waits.lock().unwrap().len() == pending.len()
+            collection.registered.load(Ordering::SeqCst) == pending.len()
         }));
+        assert_eq!(collection.waits.lock().unwrap().len(), pending.len());
         assert_eq!(collection.count(), 1);
         collection.release();
         let replies = suite_replies(pending);
