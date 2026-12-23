@@ -169,3 +169,7 @@ pub mod worker_service;
 #[cfg(test)]
 #[path = "../tests/monitoring/mod.rs"]
 mod monitoring;
+
+#[cfg(test)]
+#[path = "../tests/release_scripts/private.rs"]
+mod release_script_tests;
