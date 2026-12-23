@@ -1,3 +1,4 @@
+mod sigint;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::{json::Value, process::ChildGuard};
@@ -25,11 +26,14 @@ fn main() {
         fs::write("result", outcome).unwrap();
         return;
     }
-    let mut oracle = suite_oracle::Oracle::new(include_str!("peer_open_eintr.pyfragment"));
+    let mut oracle = suite_oracle::Oracle::with_command(
+        include_str!("peer_open_eintr.pyfragment"),
+        sigint::command(Command::new(suite_oracle::oracle_io::python())),
+    );
     let expected = oracle.ask(&Value::Null);
     let home = &oracle.home;
     let mut child = ChildGuard(
-        Command::new(std::env::current_exe().unwrap())
+        sigint::command(Command::new(std::env::current_exe().unwrap()))
             .env_clear()
             .env("HOME", home)
             .env("TMPDIR", home)
@@ -38,7 +42,9 @@ fn main() {
             .spawn()
             .unwrap(),
     );
-    let start = Instant::now();
+    let pid = child.0.id();
+    let timeout = Duration::from_secs(5);
+    let mut deadline = Instant::now() + timeout;
     let mut sent = None;
     let mut writer = None;
     loop {
@@ -46,11 +52,21 @@ fn main() {
             assert!(status.success() && sent.is_some());
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(
+            Instant::now() < deadline,
+            "rust PID {pid} timed out waiting for {}",
+            if sent.is_some() {
+                "exit after SIGINT"
+            } else {
+                "FIFO readiness"
+            }
+        );
         if sent.is_none() && home.join("ready").exists() {
             std::thread::sleep(Duration::from_millis(50));
-            agiw_posix_sys::kill(child.0.id().try_into().unwrap(), agiw_posix_sys::SIGINT).unwrap();
-            sent = Some(Instant::now());
+            agiw_posix_sys::kill(pid.try_into().unwrap(), agiw_posix_sys::SIGINT).unwrap();
+            let at = Instant::now();
+            sent = Some(at);
+            deadline = at + timeout;
         }
         if writer.is_none() && sent.is_some_and(|at| at.elapsed() >= Duration::from_millis(100)) {
             writer = OpenOptions::new()
