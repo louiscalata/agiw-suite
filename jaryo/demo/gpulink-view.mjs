@@ -11,7 +11,7 @@ export function renderGpuLinkView(root, state) {
     const frame = pane.querySelector('[data-gl-frame]');
     frame.style.aspectRatio = `${preset.width} / ${preset.height}`;
     pane.querySelector('.gl-model-size').textContent = `${preset.width} × ${preset.height} ${preset.unit}`;
-    pane.querySelector('[data-gl-label]').textContent = view.frameLabel;
+    pane.querySelector('[data-gl-label]').textContent = view.markLabel;
     setStateFrame(frame, view.frameState);
   }
   for (const band of root.querySelectorAll('[data-gl-band]')) {
@@ -25,6 +25,10 @@ export function renderGpuLinkView(root, state) {
     const rows = ledger.dataset.glLedger === 'cover' ? view.coverLedger : view.ledger;
     ledger.replaceChildren(...rows.map((row) => createLedgerRow(ledger.ownerDocument, row)));
   }
+  const answerNode = root.querySelector('[data-gl-answer]');
+  if (answerNode) answerNode.textContent = view.answer;
+  const rewriteUndo = root.querySelector('[data-gl-rewrite-undo]');
+  if (rewriteUndo) rewriteUndo.hidden = !view.rewriteUndo;
   for (const bus of root.querySelectorAll('[data-gl-bus]')) bus.dataset.transport = view.transport;
   for (const button of root.querySelectorAll('[data-gl-layout]')) button.setAttribute('aria-pressed', String(button.dataset.glLayout === state.layout));
   return view;

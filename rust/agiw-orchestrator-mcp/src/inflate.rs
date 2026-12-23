@@ -62,6 +62,7 @@ impl Bits<'_> {
         if let Some(bytes) = &mut output.bytes {
             bytes.extend_from_slice(block);
         }
+        output.flush(false)?;
         if block.len() != size {
             return Err(SHORT);
         }
@@ -121,6 +122,13 @@ impl<const N: usize> Huff<N> {
                 *symbols.get_mut(*next).ok_or("too many symbols")? = symbol as u16;
                 *next += 1;
             }
+        }
+        // An empty distance tree, or the unused branch of a one-bit tree,
+        // is invalid as soon as it is selected. Don't read into the next
+        // block (or report truncation) looking for a longer code.
+        if empty || singleton {
+            counts[0] = 2;
+            symbols[used..2].fill(u16::MAX);
         }
         Ok(Self { counts, symbols })
     }
@@ -222,17 +230,58 @@ impl Trees {
                 }
                 _ => return Err("invalid literal symbol"),
             }
+            output.flush(false)?;
         }
     }
 }
 
-struct Output {
+// Preserve stream error details for gzip readers. The whole-buffer API
+// continues to use its original static decoder messages.
+pub(crate) enum GzipError {
+    Magic(Vec<u8>),
+    Crc(u32, u32),
+    Decode(&'static str),
+}
+
+struct Chunks<'a> {
+    consume: &'a mut dyn FnMut(&[u8]) -> bool,
+    crc: u32,
+    stopped: Option<Result<(), GzipError>>,
+}
+
+struct Output<'a> {
     bytes: Option<Vec<u8>>,
     size: usize,
     limit: usize,
+    chunks: Option<Chunks<'a>>,
 }
 
-impl Output {
+impl Output<'_> {
+    // gzip.py: def read(self, size=-1)
+    fn flush(&mut self, end_of_member: bool) -> Decode<()> {
+        let (Some(chunks), Some(bytes)) = (&mut self.chunks, &mut self.bytes) else {
+            return Ok(());
+        };
+        // Keep the full DEFLATE back-reference window until the member ends.
+        const WINDOW: usize = 32 * 1024;
+        if bytes.is_empty() || (!end_of_member && bytes.len() < 2 * WINDOW) {
+            return Ok(());
+        }
+        let count = if end_of_member {
+            bytes.len()
+        } else {
+            bytes.len() - WINDOW
+        };
+        let chunk = &bytes[..count];
+        if !(chunks.consume)(chunk) {
+            chunks.stopped = Some(Ok(()));
+            return Err("gzip consumer stopped");
+        }
+        chunks.crc = crc32(chunks.crc, chunk);
+        bytes.drain(..count);
+        Ok(())
+    }
+
     // CPython 3.13, Modules/zlibmodule.c: def decompress(data, /, wbits=MAX_WBITS, bufsize=DEF_BUF_SIZE)
     fn advance(&mut self, count: usize) -> Decode<()> {
         if count > self.limit - self.size {
@@ -247,11 +296,12 @@ impl Output {
         if distance == 0 || distance > self.size - start {
             return Err("invalid distance");
         }
-        let from = self.size - distance;
         self.advance(length)?;
         if let Some(bytes) = &mut self.bytes {
-            while bytes.len() < self.size {
-                let count = (self.size - bytes.len()).min(bytes.len() - from);
+            let from = bytes.len() - distance;
+            let end = bytes.len() + length;
+            while bytes.len() < end {
+                let count = (end - bytes.len()).min(bytes.len() - from);
                 bytes.extend_from_within(from..from + count);
             }
         }
@@ -296,6 +346,7 @@ fn decompress(
         bytes: None,
         size: 0,
         limit,
+        chunks: None,
     };
     decode(data, &mut output)?;
     let mut bytes = Vec::new();
@@ -321,8 +372,8 @@ fn adler32(data: &[u8]) -> u32 {
 }
 
 // CPython 3.13, Lib/gzip.py: def decompress(data)
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
+fn crc32(previous: u32, data: &[u8]) -> u32 {
+    let mut crc = !previous;
     for &byte in data {
         crc ^= u32::from(byte);
         let mut bit = 0u32;
@@ -358,10 +409,14 @@ fn zlib_stream(mut data: &[u8], output: &mut Output) -> Decode<()> {
 }
 
 // CPython 3.13, Lib/gzip.py: def decompress(data)
-fn gzip_header(data: &mut &[u8]) -> Decode<()> {
+fn gzip_header(data: &mut &[u8], strict: bool) -> Decode<()> {
+    let header = *data;
     let [0x1f, 0x8b, 8, flags, ..] = read::<10>(data)? else {
         return Err("invalid gzip header");
     };
+    if strict && flags & 0xe0 != 0 {
+        return Err("reserved gzip flags");
+    }
     if flags & 4 != 0 {
         let size = usize::from(u16::from_le_bytes(read(data)?));
         data.split_off(..size).ok_or(SHORT)?;
@@ -373,32 +428,98 @@ fn gzip_header(data: &mut &[u8]) -> Decode<()> {
         }
     }
     if flags & 2 != 0 {
-        read::<2>(data)?;
+        let end = header.len() - data.len();
+        let expected = u16::from_le_bytes(read(data)?);
+        if strict && crc32(0, &header[..end]) as u16 != expected {
+            return Err("gzip header CRC mismatch");
+        }
     }
     Ok(())
 }
 
 // CPython 3.13, Lib/gzip.py: def decompress(data)
 fn gzip_members(mut data: &[u8], output: &mut Output) -> Decode<()> {
+    // Only the release checker uses the streaming reader. Its input must
+    // consist entirely of members. Keep gzip.decompress padding semantics
+    // for the other callers, including the prefix reader.
+    let strict = output.chunks.is_some();
     while !data.is_empty() {
-        gzip_header(&mut data)?;
+        if let Some(chunks) = &mut output.chunks {
+            // GzipFile checks the magic before it asks for eight more bytes.
+            if !data.starts_with(b"\x1f\x8b") {
+                let magic = &data[..data.len().min(2)];
+                chunks.stopped = Some(Err(GzipError::Magic(magic.to_vec())));
+                return Err("invalid gzip header");
+            }
+        }
+        gzip_header(&mut data, strict)?;
         let start = output.size;
-        inflate(&mut data, output)?;
+        if let Err(reason) = inflate(&mut data, output) {
+            // Preserve the initial probe diagnostic. A delivered prefix
+            // never proves success: the wrapper drains through the result.
+            if let (Some(chunks), Some(bytes)) = (&mut output.chunks, &mut output.bytes) {
+                if chunks.stopped.is_none() {
+                    if reason != SHORT {
+                        let produced = output.size - start;
+                        let complete = produced.saturating_sub(1) / 8192 * 8192;
+                        bytes.truncate(complete.saturating_sub(produced - bytes.len()));
+                    }
+                    output.flush(true)?;
+                }
+            }
+            return Err(reason);
+        }
+        output.flush(true)?;
         let crc = u32::from_le_bytes(read(&mut data)?);
         let size = u32::from_le_bytes(read(&mut data)?);
-        if (output.size - start) as u32 != size {
+        let wrong_length = (output.size - start) as u32 != size;
+        if wrong_length && output.chunks.is_none() {
             return Err("incorrect gzip length");
         }
         if let Some(bytes) = &output.bytes {
-            if crc32(&bytes[start..]) != crc {
+            let actual = match &mut output.chunks {
+                Some(chunks) => std::mem::take(&mut chunks.crc),
+                None => crc32(0, &bytes[start..]),
+            };
+            if actual != crc {
+                if let Some(chunks) = &mut output.chunks {
+                    chunks.stopped = Some(Err(GzipError::Crc(crc, actual)));
+                }
                 return Err("gzip crc mismatch");
             }
         }
-        while let Some(rest) = data.strip_prefix(&[0]) {
-            data = rest;
+        if wrong_length {
+            return Err("incorrect gzip length");
+        }
+        if !strict {
+            while let Some(rest) = data.strip_prefix(&[0]) {
+                data = rest;
+            }
         }
     }
     Ok(())
+}
+
+// gzip.py: def read(self, size=-1)
+pub(crate) fn gzip_chunks(
+    data: &[u8],
+    mut consume: impl FnMut(&[u8]) -> bool,
+) -> Result<(), GzipError> {
+    let mut output = Output {
+        bytes: Some(Vec::new()),
+        size: 0,
+        limit: usize::MAX,
+        chunks: Some(Chunks {
+            consume: &mut consume,
+            crc: 0,
+            stopped: None,
+        }),
+    };
+    let result = gzip_members(data, &mut output);
+    output
+        .chunks
+        .and_then(|chunks| chunks.stopped)
+        .unwrap_or_else(|| result.map_err(GzipError::Decode))
 }
 
 // CPython 3.13, Modules/zlibmodule.c: def decompress(data, /, wbits=MAX_WBITS, bufsize=DEF_BUF_SIZE)

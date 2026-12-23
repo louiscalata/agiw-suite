@@ -1,8 +1,22 @@
+mod compression;
+mod input;
+mod links;
+mod pax;
+mod policy;
+mod tar;
+
+use self::compression::Compression;
+use self::links::Links;
+use self::tar::{members, Member, TextMode};
+use crate::json::PyStr;
 use crate::{posix_path, python_str, sha256};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::rc::Rc;
 
 const SCRIPT: &str = "scripts/appstore-distribution.sh";
 pub const REQUIRED: [&str; 10] = [
@@ -22,20 +36,14 @@ pub const FORBIDDEN: [&str; 2] = [
     "App/Resources/node-runtime/bin/node",
 ];
 
-struct Member<'a> {
-    name: String,
-    kind: u8,
-    link: String,
-    data: &'a [u8],
-}
-
 // check-wrapper-archive.py: def names_of(archive)
-fn field(bytes: &[u8]) -> String {
+fn field(bytes: &[u8]) -> &[u8] {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    &bytes[..end]
 }
 
-// check-wrapper-archive.py: def names_of(archive)
+// The vendor-sync reader still uses unsigned fields. The wrapper uses
+// tar::nti for signed GNU fields and Python's octal syntax.
 pub(crate) fn number(bytes: &[u8]) -> io::Result<usize> {
     if let [0x80, digits @ ..] = bytes {
         return digits.iter().try_fold(0usize, |n, &b| {
@@ -44,7 +52,8 @@ pub(crate) fn number(bytes: &[u8]) -> io::Result<usize> {
                 .ok_or_else(|| io::Error::other("tar number out of range"))
         });
     }
-    let text = field(bytes);
+    let text =
+        std::str::from_utf8(field(bytes)).map_err(|_| io::Error::other("invalid tar header"))?;
     if text.trim().is_empty() {
         return Ok(0);
     }
@@ -59,13 +68,6 @@ pub(crate) fn checksums(header: &[u8; 512]) -> (usize, isize) {
     (unsigned, signed)
 }
 
-#[derive(Clone, Default)]
-struct Overrides {
-    path: Option<String>,
-    link: Option<String>,
-    size: Option<usize>,
-}
-
 // tarfile.py: def _proc_pax(self, tarfile)
 pub(crate) fn pax_record<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     let space = bytes.iter().position(|&b| b == b' ')?;
@@ -78,207 +80,236 @@ pub(crate) fn pax_record<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(record)
 }
 
-impl Overrides {
-    // check-wrapper-archive.py: def names_of(archive)
-    fn apply(&mut self, mut bytes: &[u8]) -> io::Result<()> {
-        let invalid = || io::Error::other("invalid PAX record");
-        while !bytes.is_empty() {
-            let record = pax_record(&mut bytes).ok_or_else(invalid)?;
-            let record = String::from_utf8_lossy(record);
-            let (key, value) = record.split_once('=').ok_or_else(invalid)?;
-            match key {
-                "path" => self.path = Some(value.trim_end_matches('/').to_owned()),
-                "linkpath" => self.link = Some(value.to_owned()),
-                "size" => self.size = Some(value.parse().map_err(|_| invalid())?),
-                key if key.starts_with("GNU.sparse.") => {
-                    return Err(io::Error::other("unsupported sparse tar"))
+// tarfile.py: def nts(s, encoding, errors)
+fn decode(bytes: &[u8]) -> PyStr {
+    python_str::fsdecode(OsStr::from_bytes(bytes))
+}
+
+// CPython bytes.__repr__, used by gzip and the in-band sparse reader.
+fn bytes_repr(bytes: &[u8]) -> String {
+    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut result = format!("b{quote}");
+    for &byte in bytes {
+        match byte {
+            b'\t' => result.push_str("\\t"),
+            b'\n' => result.push_str("\\n"),
+            b'\r' => result.push_str("\\r"),
+            b' '..=b'~' => {
+                if byte == b'\\' || byte == quote as u8 {
+                    result.push('\\');
                 }
-                _ => {}
+                result.push(byte.into());
             }
+            _ => result.push_str(&format!("\\x{byte:02x}")),
         }
-        Ok(())
     }
+    result.push(quote);
+    result
+}
+
+// tarfile.py: def _apply_pax_info(self, pax_headers, encoding, errors)
+fn trim_slashes(name: Rc<PyStr>) -> Rc<PyStr> {
+    if !name.ends_with("/") {
+        return name;
+    }
+    let n = name.codepoints().rev().take_while(|&c| c == 47).count();
+    Rc::new(name.slice(0, name.len() - n))
+}
+
+// check-wrapper-archive.py: def relative_member(name)
+pub fn relative_member(name: &PyStr) -> Option<PyStr> {
+    if name.starts_with("/") || name.starts_with("\\") || name.codepoints().nth(1) == Some(58) {
+        return None;
+    }
+    let mut relative = PyStr::new();
+    for part in name.split('/').filter(|part| !part.is_empty()) {
+        if part == "." || part == ".." {
+            return None;
+        }
+        if !relative.is_empty() {
+            relative.push('/');
+        }
+        relative.append(&part);
+    }
+    (!relative.is_empty()).then_some(relative)
 }
 
 // check-wrapper-archive.py: def names_of(archive)
-fn members(mut bytes: &[u8]) -> io::Result<Vec<Member<'_>>> {
-    if bytes.starts_with(b"\x1f\x8b")
-        || (bytes.starts_with(b"BZh") && bytes.get(4..10) == Some(b"1AY&SY"))
-        || bytes.starts_with(b"\xfd7zXZ\0")
-    {
-        return Err(io::Error::other("compressed tar archives are unsupported"));
+fn names(entries: &[Member]) -> (HashSet<PyStr>, Vec<&PyStr>) {
+    let mut found = HashSet::new();
+    let mut unsafe_names = Vec::new();
+    for member in entries {
+        if let Some(name) = relative_member(&member.name) {
+            found.insert(name);
+        } else if !member.name.is_empty() {
+            unsafe_names.push(member.name.as_ref());
+        }
     }
-    let mut entries = Vec::new();
-    let mut global = Overrides::default();
-    let mut next = Overrides::default();
-    let mut pending = false;
-    while !bytes.is_empty() {
-        let (header, rest) = bytes
-            .split_first_chunk::<512>()
-            .ok_or_else(|| io::Error::other("truncated tar header"))?;
-        if header.iter().all(|&b| b == 0) && !pending {
-            return Ok(entries);
-        }
-        let sum = number(&header[148..156])?;
-        let (unsigned, signed) = checksums(header);
-        if sum != unsigned && sum != signed as usize {
-            return Err(io::Error::other("bad tar checksum"));
-        }
-        let mut kind = header[156];
-        if kind == b'S' {
-            return Err(io::Error::other("unsupported sparse tar"));
-        }
-        let extended = matches!(kind, b'x' | b'g' | b'X' | b'L' | b'K');
-        let size = number(&header[124..136])?;
-        let size = match kind {
-            b'1'..=b'6' => 0,
-            _ if extended => size,
-            _ => next.size.unwrap_or(size),
-        };
-        let padded = size
-            .checked_next_multiple_of(512)
-            .ok_or_else(|| io::Error::other("tar member too large"))?;
-        let (block, remaining) = rest
-            .split_at_checked(padded)
-            .ok_or_else(|| io::Error::other("ReadError: unexpected end of data"))?;
-        let data = &block[..size];
-        bytes = remaining;
-        if extended {
-            match kind {
-                b'g' => {
-                    global.apply(data)?;
-                    next = global.clone();
-                }
-                b'L' => next.path = Some(field(data)),
-                b'K' => next.link = Some(field(data)),
-                _ => next.apply(data)?,
-            }
-            pending = true;
-            continue;
-        }
-        let mut name = next.path.unwrap_or_else(|| {
-            let name = field(&header[..100]);
-            let prefix = field(&header[345..500]);
-            if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            }
-        });
-        if kind == 0 && name.ends_with('/') {
-            kind = b'5';
-        }
-        if kind == b'5' {
-            name.truncate(name.trim_end_matches('/').len());
-        }
-        let link = next.link.unwrap_or_else(|| field(&header[157..257]));
-        entries.push(Member {
-            name,
-            kind,
-            link,
-            data,
-        });
-        next = global.clone();
-        pending = false;
-    }
-    if entries.is_empty() || pending {
-        return Err(io::Error::other("empty or truncated tar archive"));
-    }
-    Ok(entries)
+    (found, unsafe_names)
 }
 
 // check-wrapper-archive.py: def names_of(archive)
-fn clean(name: &str) -> &str {
-    name.trim_start_matches(['.', '/'])
+pub fn names_of(archive: &Path) -> io::Result<(HashSet<PyStr>, Vec<PyStr>)> {
+    let (entries, _, _) = members(&fs::read(archive)?)?;
+    let (found, unsafe_names) = names(&entries);
+    Ok((found, unsafe_names.into_iter().cloned().collect()))
 }
 
-// check-wrapper-archive.py: def names_of(archive)
-pub fn names_of(archive: &Path) -> io::Result<HashSet<String>> {
-    Ok(members(&fs::read(archive)?)?
-        .iter()
-        .map(|member| clean(&member.name))
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect())
+// tarfile.py: def _getmember(self, name, tarinfo=None, normalize=False)
+fn link_key(name: &PyStr) -> String {
+    // Keep literal backslashes distinct from escaped surrogate code points.
+    let escaped = name.map_utf8(|s| s.replace('\\', "\\\\"));
+    posix_path::normpath(&python_str::fs_text(&escaped, None))
+}
+
+// tarfile.py: _find_link_target joins only nonempty dirname/linkname parts.
+// Keep the unnormalized spelling for KeyError, including an empty GNU K.
+fn symlink_target(member: &Member) -> Rc<PyStr> {
+    let Some((mut parent, _)) = member.name.rsplit_once("/") else {
+        return member.link.clone();
+    };
+    let parent = if parent.codepoints().all(|c| c == 47) {
+        parent.push('/');
+        Rc::new(parent)
+    } else {
+        trim_slashes(Rc::new(parent))
+    };
+    if member.link.is_empty() {
+        parent
+    } else {
+        Rc::new(Rc::unwrap_or_clone(parent) + "/" + member.link.as_ref())
+    }
 }
 
 // check-wrapper-archive.py: def text_of(archive, suffix)
 pub fn text_of(archive: &Path, suffix: &str) -> io::Result<String> {
     let bytes = fs::read(archive)?;
-    let entries = members(&bytes)?;
-    let mut index = entries
-        .iter()
-        .position(|m| clean(&m.name) == suffix)
-        .ok_or_else(|| io::Error::other(format!("missing {suffix}")))?;
-    let mut visited = HashSet::new();
-    while visited.insert(index) {
-        let member = &entries[index];
-        match member.kind {
-            b'1' | b'2' => {
-                let (scope, target) = if member.kind == b'1' {
-                    (&entries[..index], member.link.clone())
-                } else {
-                    let parent = member.name.rsplit_once('/').map_or("", |(p, _)| p);
-                    let target = if parent.is_empty() {
-                        member.link.clone()
-                    } else {
-                        format!("{parent}/{}", member.link)
-                    };
-                    (&entries[..], target)
-                };
-                let name = posix_path::normpath(&target);
-                index = scope
-                    .iter()
-                    .rposition(|m| posix_path::normpath(&m.name) == name)
-                    .ok_or_else(|| {
-                        let error = format!("linkname {} not found", python_str::repr(&target));
-                        io::Error::other(format!("KeyError: {}", python_str::repr(&error)))
-                    })?;
-            }
-            b'3'..=b'6' => return Err(io::Error::other(format!("missing text {suffix}"))),
-            _ => {
-                return python_str::utf8_decode(member.data)
-                    .map_err(|error| io::Error::other(format!("UnicodeDecodeError: {error}")))
-            }
-        }
+    let (entries, compression, policy) = members(&bytes)?;
+    if let Some(reason) = policy.compression_error {
+        return Err(reason);
     }
-    Err(io::Error::other("cyclic tar link"))
+    let links = Links::new(&entries);
+    links.validate()?;
+    text(
+        &bytes,
+        compression,
+        &entries,
+        &links,
+        suffix,
+        TextMode::Exact,
+    )
+}
+
+// check-wrapper-archive.py: def text_of(archive, suffix)
+fn text(
+    bytes: &[u8],
+    compression: Compression,
+    entries: &[Member],
+    links: &Links,
+    suffix: &str,
+    mode: TextMode,
+) -> io::Result<String> {
+    let index = entries
+        .iter()
+        .position(|m| relative_member(&m.name).is_some_and(|name| name == suffix))
+        .ok_or_else(|| io::Error::other(format!("missing {suffix}")))?;
+    let member = links.resolve(entries, index)?;
+    if matches!(member.kind, b'3'..=b'6') {
+        return Err(io::Error::other(format!("missing text {suffix}")));
+    }
+    std::thread::scope(|scope| {
+        let mut input = input::Input::new(scope, bytes, compression)?;
+        member.read(&mut input, mode)
+    })
 }
 
 // check-wrapper-archive.py: def check(archive)
-pub fn check(archive: &Path) -> io::Result<Vec<String>> {
+fn skips_pin(line: &str) -> bool {
+    // Python re.IGNORECASE also matches these non-ASCII variants of s, k and i.
+    let folded: String = line
+        .chars()
+        .map(|c| match c {
+            'ſ' => 's',
+            'K' => 'k',
+            'İ' | 'ı' => 'i',
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect();
+    folded.contains("skip") && folded.contains("27a266a")
+}
+
+// check-wrapper-archive.py: def check(archive)
+pub fn check(archive: &Path) -> io::Result<Vec<PyStr>> {
     if !archive.is_file() {
-        return Ok(vec![format!("missing archive {}", archive.display())]);
+        return Ok(vec![format!("missing archive {}", archive.display()).into()]);
     }
     let mut problems = Vec::new();
-    let found = names_of(archive)?;
+    let bytes = fs::read(archive)?;
+    let (entries, compression, policy) = members(&bytes)?;
+    let (found, unsafe_names) = names(&entries);
     for path in REQUIRED {
-        if !found.contains(path) {
-            problems.push(format!("missing {path}"));
+        if !found.contains(&PyStr::from(path)) {
+            problems.push(format!("missing {path}").into());
         }
     }
     for path in FORBIDDEN {
-        if found.contains(path) {
-            problems.push(format!("forbidden binary {path}"));
+        if found.contains(&PyStr::from(path)) {
+            problems.push(format!("forbidden binary {path}").into());
         }
     }
+    for name in unsafe_names {
+        problems.push(PyStr::from("unsafe member name ") + name);
+    }
     if problems.is_empty() {
-        let script = text_of(archive, SCRIPT)?;
+        let links = Links::new(&entries);
+        let script = text(
+            &bytes,
+            compression,
+            &entries,
+            &links,
+            SCRIPT,
+            TextMode::CheckPin,
+        )?;
         if !script.contains("RELEASE_XCODE_BUILD=27A266a") {
             problems.push("distribution pin 27A266a is absent".into());
         }
-        if script.contains("27A266a") && script.contains("SKIP") {
+        if script.split('\n').any(skips_pin) {
             problems.push("distribution script names a skip for the pin".into());
+        }
+        if problems.is_empty() {
+            policy.finish()?;
+            links.validate()?;
         }
     }
     Ok(problems)
 }
 
+// Keep printable names and surrogateescaped bytes intact. An archive name,
+// member name or error detail must never add a line to the CLI report.
+fn escape_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{2028}' | '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            _ if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 // check-wrapper-archive.py: def main()
-fn report(archive: &Path) -> io::Result<(u8, String)> {
+fn report(archive: &Path) -> io::Result<(u8, PyStr)> {
     let problems = check(archive)?;
     let digest = if archive.is_file() {
-        sha256::hexdigest(&fs::read(archive)?)
+        sha256::hexdigest_reader(fs::File::open(archive)?)?
     } else {
         "absent".into()
     };
@@ -288,27 +319,34 @@ fn report(archive: &Path) -> io::Result<(u8, String)> {
             format!(
                 "wrapper archive {digest} OK required={} forbidden=0\n",
                 REQUIRED.len()
-            ),
+            )
+            .into(),
         ));
     }
-    let mut out = format!("wrapper archive {digest} FAILED\n");
+    let mut out = PyStr::from(format!("wrapper archive {digest} FAILED"));
     for problem in problems {
-        out.push_str(&format!("- {problem}\n"));
+        out.push_str(" - ");
+        out.append(&problem.map_utf8(escape_controls));
     }
+    out.push('\n');
     Ok((1, out))
 }
 
 // check-wrapper-archive.py: def main()
-pub fn main(argv: &[String]) -> (u8, String, String) {
+pub fn main(argv: &[String]) -> (u8, PyStr, String) {
     let [path] = argv else {
         return (
             1,
-            String::new(),
+            PyStr::new(),
             "usage: check-wrapper-archive.py ARCHIVE\n".into(),
         );
     };
     match report(Path::new(&posix_path::pure(path))) {
         Ok((code, out)) => (code, out, String::new()),
-        Err(error) => (1, String::new(), format!("{error}\n")),
+        Err(error) => (
+            1,
+            PyStr::new(),
+            format!("{}\n", escape_controls(&error.to_string())),
+        ),
     }
 }

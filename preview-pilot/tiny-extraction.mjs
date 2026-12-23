@@ -10,6 +10,7 @@ import {modelTimeoutMs,workflowDeadlineMs,reasoningFields,errorEvidence,maxToken
 import {runWorkflow,createCandidate} from './vendor/nisi-0.3.1/workflow/engine.mjs';
 import {strictJSON} from './vendor/nisi-0.3.1/adapters/local-chat.mjs';
 import {sha256Text,stableStringify} from './vendor/nisi-0.3.1/workflow/contracts.mjs';
+import {createReportStore} from './report-store.mjs';
 let input='';for await(const c of process.stdin){input+=c;if(input.length>8192)throw Error('INPUT_CAP');}
 const cfg=JSON.parse(input),u=new URL(cfg.endpoint);
 if(cfg.mode!=='live')throw Error('MODE_REFUSED');
@@ -40,19 +41,6 @@ const valid=c=>{try{const o=strictJSON(c.files[0].content);return c.files.length
 const finding={code:'EXTRACTION_INCORRECT',message:'Expected exactly the color stated in the input sentence.'};
 const task={...programTask(import.meta.url),protectedFiles:[],protectedSnapshots:{},policy:{repairBudget:0,totalDeadlineMs:workflowDeadlineMs(cfg),requiredReviewers:1,requireReportStore:true}};
 const {maxTokens:MAX_TOKENS,jevPlan}=await programPlan(cfg,task,maxTokens(cfg,64));
-let reportStorePath=null;
-const reportStore={async store({report,reportSha256,binding}){
- const target=path.join(cfg.reportStore,`${report.runId}.json`);
- const handle=await fs.open(target,'wx',0o600);
- try{
-  await handle.writeFile(JSON.stringify(report,null,2)+'\n');
-  // Node's permission model disables fsync; every other failure is fatal.
-  try{await handle.sync();}catch(e){if(e?.code!=='ERR_ACCESS_DENIED')throw e;}
- }finally{await handle.close();}
- const readBack=JSON.parse(await fs.readFile(target,'utf8'));
- if(sha256Text(`nisi/run-report/v1\0${stableStringify(readBack)}`)!==reportSha256)throw Error('REPORT_SHA_MISMATCH');
- reportStorePath=target;
- return {status:'PASS',evidence:{...binding,outcome:report.outcome,reportSha256}};
-}};
+const reportStore=createReportStore({directory:cfg.reportStore,sha256Text,stableStringify});
 const report=await runWorkflow(task,{adapters:{author,authorizeContext:{authorize:({binding})=>({status:'PASS',evidence:{...binding,reason:''}})},staticChecks:{check({candidate,binding}){let ok;try{const o=strictJSON(candidate.files[0].content);ok=Object.keys(o).length===1&&typeof o.color==='string';}catch{ok=false;}return {status:ok?'PASS':'FAIL',evidence:{...binding,findings:ok?[]:[finding],reason:ok?'':'Invalid JSON shape.'}};}},tests:{run({candidate,binding}){const ok=valid(candidate);return {status:ok?'PASS':'FAIL',evidence:{...binding,assertionsExecuted:1,assertionsPassed:ok?1:0,failures:ok?[]:[finding],reason:ok?'':'Incorrect answer.'}};}},reviewers:[{id:'preview.deterministic-extraction-check',review({candidate,checks,tests,binding,reviewerId}){const ok=valid(candidate)&&checks.status==='PASS'&&tests.status==='PASS';return {status:ok?'PASS':'FAIL',evidence:{...binding,reviewerId,findings:ok?[]:[finding],reason:ok?'':'Rejected candidate.',summary:'Deterministic extraction check, not independent LLM review.'}};}}]},reportStore});
-console.log(JSON.stringify({mode:'live',nisiVersion:'0.3.1',route:cfg.route,jevPlan,independentLLMReview:false,modelCalls:receipts.length,report,reportStorePath,authorReceipts:receipts}));process.exitCode=report.outcome==='COMPLETED'?0:1;
+console.log(JSON.stringify({mode:'live',nisiVersion:'0.3.1',route:cfg.route,jevPlan,independentLLMReview:false,modelCalls:receipts.length,report,reportStorePath:reportStore.path(),authorReceipts:receipts}));process.exitCode=report.outcome==='COMPLETED'?0:1;

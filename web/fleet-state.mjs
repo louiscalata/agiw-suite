@@ -91,6 +91,10 @@ export function fleetMachineCoverage(fact, lanes = []) {
   } else if (answeredUnknown) {
     text = `${answeredUnknown === counts.lanes ? answeredUnknown : `${answeredUnknown} of ${counts.lanes}`} ${noun} answered · identity unknown`;
     state = 'partial'; glyph = '?';
+  } else if (counts.unavailable) {
+    // An endpoint failure is settled even when a sibling lane has not been observed yet.
+    text = `${counts.unavailable} of ${counts.lanes} ${noun} endpoint unavailable`;
+    state = 'partial'; glyph = '?';
   } else if (observed || fact?.state === 'reported') {
     text = children.length ? `${counts.lanes} ${noun} · endpoint evidence pending` : 'peer report observed';
     state = 'partial'; glyph = '?';

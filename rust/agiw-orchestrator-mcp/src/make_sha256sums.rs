@@ -1,23 +1,61 @@
 use crate::argparse::{ArgumentParser, Help, Kind, Parsed};
+use crate::export_build_inputs::file_error;
 use crate::json::{text::utf8_with_message, PyStr};
+use crate::python_casefold::casefold;
 use crate::python_str::{fs_text, fsdecode, repr, splitlines, universal_newlines, utf8_decode};
-use crate::{posix_path, sha256};
+use crate::{posix_path, sha256, urandom};
+use agiw_posix_sys::peer_feed;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 pub const SUM_NAME: &str = "SHA256SUMS.txt";
 
+// make_sha256sums.py: def _same_sum_file(folder, path)
+fn same_sum_file(folder: &Path, name: &OsStr) -> io::Result<bool> {
+    if name == SUM_NAME {
+        return Ok(true);
+    }
+    let Some(text) = name.to_str() else {
+        return Ok(false);
+    };
+    if casefold(text) != casefold(SUM_NAME) {
+        return Ok(false);
+    }
+    // On a case-sensitive volume even hard links can be distinct entries.
+    let mut canonical = false;
+    let mut variant = false;
+    for entry in fs::read_dir(folder).map_err(|e| file_error(e, Some(folder), None))? {
+        let listed = entry?.file_name();
+        canonical |= listed == SUM_NAME;
+        variant |= listed == name;
+        if canonical && variant {
+            return Ok(false);
+        }
+    }
+    // Do not follow a dangling link when comparing the two spellings.
+    let stat = |name: &OsStr| match folder.join(name).symlink_metadata() {
+        Ok(meta) => Ok(Some((meta.dev(), meta.ino()))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(file_error(e, Some(&folder.join(name)), None)),
+    };
+    let Some(identity) = stat(name)? else {
+        return Ok(false);
+    };
+    Ok(stat(OsStr::new(SUM_NAME))? == Some(identity))
+}
+
 // make_sha256sums.py: def _files(folder)
 fn files(folder: &Path) -> io::Result<Vec<OsString>> {
     let mut found = Vec::new();
-    for entry in fs::read_dir(folder)? {
+    for entry in fs::read_dir(folder).map_err(|e| file_error(e, Some(folder), None))? {
         let entry = entry?;
         let name = entry.file_name();
         let path = entry.path();
-        if name == SUM_NAME || path.is_symlink() || !path.is_file() {
+        if same_sum_file(folder, &name)? || path.is_symlink() || !path.is_file() {
             continue;
         }
         found.push(name);
@@ -28,23 +66,100 @@ fn files(folder: &Path) -> io::Result<Vec<OsString>> {
 
 // make_sha256sums.py: def _line(path)
 fn line(folder: &Path, name: &OsStr) -> io::Result<PyStr> {
-    let digest = sha256::hexdigest(&fs::read(folder.join(name))?);
+    let path = folder.join(name);
+    let digest = sha256::hexdigest(&fs::read(&path).map_err(|e| file_error(e, Some(&path), None))?);
     Ok(PyStr::from(digest) + "  " + &fsdecode(name) + "\n")
 }
 
 // make_sha256sums.py: def write_sums(folder)
 pub fn write_sums(folder: &Path) -> io::Result<()> {
+    write_sums_with(folder, |file, bytes| file.write_all(bytes))
+}
+
+// make_sha256sums.py: def write_sums(folder)
+pub(crate) fn write_sums_with(
+    folder: &Path,
+    write: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(folder).map_err(|e| file_error(e, Some(folder), None))? {
+        let name = entry?.file_name();
+        if name != SUM_NAME && same_sum_file(folder, &name)? {
+            return Err(io::Error::other(format!(
+                "refusing to replace {}: matches {SUM_NAME} on this volume",
+                name.to_string_lossy()
+            )));
+        }
+    }
     let mut body = PyStr::new();
     for name in files(folder)? {
         body.append(&line(folder, &name)?);
     }
-    let temporary = folder.join(format!(".{SUM_NAME}.tmp"));
-    let mut file = fs::File::create(&temporary)?;
-    let text = utf8_with_message(&body)
-        .map_err(|(_, msg)| io::Error::other(format!("UnicodeEncodeError: {msg}")))?;
-    file.write_all(text.as_bytes())?;
-    drop(file);
-    fs::rename(temporary, folder.join(SUM_NAME))
+    // Only the diagnostic uses tempfile's lexical abspath. All operations use
+    // the open folder, including when its spelling contains a symlink and "..".
+    let directory = posix_path::absolute_path(folder).map_err(|(_, msg)| io::Error::other(msg))?;
+    let parent = fs::File::open(folder).map_err(|e| file_error(e, Some(folder), None))?;
+    let (mut temporary, mut pin) =
+        urandom::temporary(&directory, &format!(".{SUM_NAME}."), 20, |base| {
+            let mut name = base
+                .file_name()
+                .ok_or(io::ErrorKind::InvalidInput)?
+                .to_owned();
+            name.push(".tmp");
+            peer_feed::create_at(&parent, &name)
+        })
+        .map_err(|error| match error {
+            urandom::TempError::Entropy(e) => file_error(e, None, None),
+            urandom::TempError::Create(mut path, e) => {
+                path.as_mut_os_string().push(".tmp");
+                file_error(e, Some(&path), None)
+            }
+            urandom::TempError::Exhausted => {
+                io::Error::other("FileExistsError: [Errno 17] No usable temporary file name found")
+            }
+        })?;
+    temporary.as_mut_os_string().push(".tmp");
+    let name = temporary.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let opened = pin.metadata().map_err(|e| file_error(e, None, None))?;
+    let owns_entry = || match peer_feed::stat_at(&parent, name) {
+        Ok(info) => Ok(info.dev == opened.dev() && info.ino == opened.ino()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(file_error(e, Some(&temporary), None)),
+    };
+    // Pin the inode across rename and cleanup without duplicating the writer:
+    // the checked close below must close the last writable handle.
+    let publish = || -> io::Result<()> {
+        // The umask may leave the private file write-only. Use the creating
+        // descriptor until the completed sums have their release permissions.
+        let text = utf8_with_message(&body)
+            .map_err(|(_, msg)| io::Error::other(format!("UnicodeEncodeError: {msg}")))?;
+        write(&mut pin, text.as_bytes()).map_err(|e| file_error(e, None, None))?;
+        pin.set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(|e| file_error(e, Some(&temporary), None))?;
+        let reader = agiw_posix_sys::openat_read(&parent, name, false)
+            .map_err(|e| file_error(e, Some(&temporary), None))?;
+        let info = reader.metadata().map_err(|e| file_error(e, None, None))?;
+        if info.dev() != opened.dev() || info.ino() != opened.ino() {
+            return Err(io::Error::other("Temporary checksum file changed"));
+        }
+        let writer = std::mem::replace(&mut pin, reader);
+        peer_feed::finish_write(writer).map_err(|e| file_error(e, None, None))?;
+        let target = crate::bundle_nisi::pure_path(&folder.join(SUM_NAME));
+        if !owns_entry()? {
+            return Err(io::Error::other("Temporary checksum file changed"));
+        }
+        peer_feed::rename_at(&parent, name, OsStr::new(SUM_NAME))
+            .map_err(|e| file_error(e, Some(&temporary), Some(&target)))
+    };
+    let result = publish();
+    if result.is_err() && owns_entry()? {
+        if let Err(error) = peer_feed::unlink_at(&parent, name) {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(file_error(error, Some(&temporary), None));
+            }
+        }
+    }
+    drop(pin);
+    result
 }
 
 // make_sha256sums.py: def check_sums(folder)

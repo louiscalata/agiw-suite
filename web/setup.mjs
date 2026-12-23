@@ -38,12 +38,10 @@ function machinesStep(snapshot, fresh) {
   const own = rows.findIndex(row => row.host === snapshot.host || row.platform === snapshot.host);
   const others = rows.filter((_, i) => i !== own);
   const up = others.filter(row => row.state === 'up').length;
-  return !snapshot
-    ? step('machines', 'Other machines (optional)', 'UNKNOWN', 'No snapshot could be read.')
-    : up
-      ? step('machines', 'Other machines (optional)', 'DONE', `${up} other machine${up === 1 ? ' is' : 's are'} up.`, null, '/machines')
-      : step('machines', 'Other machines (optional)', 'OPTIONAL', others.length ? `${others.length} other machine${others.length === 1 ? '' : 's'} known, none up.` : 'No other machine in this sample.',
-        'Only if you use one: the PC worker and coding router are installed and set up separately.', '/machines');
+  return up
+    ? step('machines', 'Other machines (optional)', 'DONE', `${up} other machine${up === 1 ? ' is' : 's are'} up.`, null, '/machines')
+    : step('machines', 'Other machines (optional)', 'OPTIONAL', others.length ? `${others.length} other machine${others.length === 1 ? '' : 's'} known, none up.` : 'No other machine in this sample.',
+      'Only if you use one: the PC worker and coding router are installed and set up separately.', '/machines');
 }
 
 // The PC's own row says how its lanes are doing, as `reasonCode` (the shared words) or, on older PC builds,
@@ -104,15 +102,13 @@ export function setupSteps({snapshot, fresh, components, jev}) {
     return [step('monitor', 'The monitor is running', 'UNKNOWN', 'No snapshot could be read from the observer.', 'Start the monitor app. A fresh reading shows LIVE at the top.')];
   }
   const steps = [];
-  steps.push(!snapshot
-    ? step('monitor', 'The monitor is running', 'UNKNOWN', 'No snapshot could be read from the observer.', 'Open the Inference Monitor app. A fresh reading shows LIVE at the top.')
-    : fresh
-      ? step('monitor', 'The monitor is running', 'DONE', 'A fresh sample arrived from the observer.')
-      : step('monitor', 'The monitor is running', 'NOT YET', 'The last sample is old.', 'Wait for LIVE at the top; if it stays stale, restart the Inference Monitor app.'));
+  steps.push(fresh
+    ? step('monitor', 'The monitor is running', 'DONE', 'A fresh sample arrived from the observer.')
+    : step('monitor', 'The monitor is running', 'NOT YET', 'The last sample is old.', 'Wait for LIVE at the top; if it stays stale, restart the Inference Monitor app.'));
 
   const live = fresh === true;
   const api = source(snapshot, 'lmstudio-api');
-  steps.push(!snapshot || !live
+  steps.push(!live
     ? step('lmstudio', 'LM Studio is serving models', 'UNKNOWN', 'Needs a fresh sample first.')
     : api?.state === 'live'
       ? step('lmstudio', 'LM Studio is serving models', 'DONE', "LM Studio's local server is answering.")
@@ -120,7 +116,7 @@ export function setupSteps({snapshot, fresh, components, jev}) {
         "In LM Studio's Developer tab, start the API server on 127.0.0.1:1234."));
 
   const cli = source(snapshot, 'lms-ps');
-  steps.push(!snapshot || !live
+  steps.push(!live
     ? step('activity', 'Model activity is visible', 'UNKNOWN', 'Needs a fresh sample first.')
     : cli?.state === 'live' && snapshot.activityKnown === true
       ? step('activity', 'Model activity is visible', 'DONE', "LM Studio's command line reports which models are working.")

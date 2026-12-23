@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createGpuLinkState, deriveGpuLinkView, GPU_LINK_FIXTURE, GPU_LINK_STATES, reduceGpuLinkState } from './gpulink.mjs';
 import { readFile } from 'node:fs/promises';
 import { mountGpuLink } from './gpulink.mjs';
@@ -12,7 +13,7 @@ class Element {
   addEventListener(k, fn) { this.listeners[k] = fn; }
   contains(x) { return x === this || this.all().includes(x); }
   all() { return this.children.flatMap((c) => [c, ...c.all()]); }
-  querySelectorAll(sel) { const all = this.all(); if (sel === '[data-gl-state]') return all.filter((x) => x.dataset.glState); if (sel === '[data-gl-viewport]') return all.filter((x) => x.dataset.glViewport); if (sel === '[data-gl-layout]') return all.filter((x) => x.dataset.glLayout); if (sel === '[data-gl-destination]') return all.filter((x) => x.dataset.glDestination); if (sel === '[data-gl-label]') return all.filter((x) => x.dataset.glLabel !== undefined); if (sel === '[data-gl-frame]') return all.filter((x) => x.dataset.glFrame !== undefined); if (sel === '[data-gl-sheet]') return all.filter((x) => x.dataset.glSheet); if (sel === 'dialog') return all.filter((x) => x.isDialog); return []; }
+  querySelectorAll(sel) { const all = this.all(); if (sel === '[data-gl-state]') return all.filter((x) => x.dataset.glState); if (sel === '[data-gl-viewport]') return all.filter((x) => x.dataset.glViewport); if (sel === '[data-gl-layout]') return all.filter((x) => x.dataset.glLayout); if (sel === '[data-gl-destination]') return all.filter((x) => x.dataset.glDestination); if (sel === '[data-gl-label]') return all.filter((x) => x.dataset.glLabel !== undefined); if (sel === '[data-gl-frame]') return all.filter((x) => x.dataset.glFrame !== undefined); if (sel === '[data-gl-sheet]') return all.filter((x) => x.dataset.glSheet); if (sel === '[data-gl-ledger]') return all.filter((x) => x.dataset.glLedger); if (sel === 'dialog') return all.filter((x) => x.isDialog); return []; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   closest(sel) { if (sel === '[data-gl-layout]' && this.dataset.glLayout) return this; if (sel === '[data-gl-state]' && this.dataset.glState) return this; if (sel === '[data-gl-destination]' && this.dataset.glDestination) return this; if (sel === '[data-gl-replace]' && this.dataset.glReplace !== undefined) return this; if (sel === '[data-gl-undo-rewrite]' && this.dataset.glUndoRewrite !== undefined) return this; if (sel === 'dialog[open]' && this.isDialog && this.open) return this; return null; }
   focus() { globalThis.document.activeElement = this; this.focused = true; }
@@ -43,10 +44,12 @@ function fakeDom() {
   const rewrite = new Element({ glSheet: 'rewrite' }); rewrite.isDialog = true; rewrite.querySelector = () => new Element();
   const undo = new Element({ glRewriteUndo: '' }); undo.hidden = true;
   const status = new Element({ glStatus: '' });
-  root.children = [ask, stop, replace, undoRewrite, answer, proposed, label, stateButton, view, rewrite, undo, status];
+  const ledger = new Element({ glLedger: 'main' });
+  root.children = [ask, stop, replace, undoRewrite, answer, proposed, label, stateButton, view, rewrite, undo, status, ledger];
   root.querySelector = (s) => ({ '[data-gl-ask]': ask, '[data-gl-stop]': stop, '[data-gl-answer]': answer, '[data-gl-proposed]': proposed, '[data-gl-rewrite-undo]': undo, '[data-gl-status]': status, '[data-gl-sheet="rewrite"]': rewrite }[s] || null);
   globalThis.document = { querySelector: () => root, activeElement: ask, createElement: () => new Element() };
-  return { root, ask, stop, frame, mark, label, replace, undoRewrite, answer, proposed, rewrite, undo, status };
+  ledger.ownerDocument = globalThis.document;
+  return { root, ask, stop, frame, mark, label, replace, undoRewrite, answer, proposed, rewrite, undo, status, ledger };
 }
 
 test('one reducer accepts the five named GPU Link states', () => {
@@ -93,6 +96,11 @@ test('DOM composition keeps semantic ledger rows and state-specific visuals', as
   assert.match(html, /class="jk-device-band"/);
   assert.match(html, /class="jk-thumb-bar"/);
   assert.match(css, /data-transport="paused"/);
+  assert.match(css, /var\(--j-muted\)/);
+  assert.match(css, /var\(--jaryo-surface-2\)/);
+  assert.doesNotMatch(css, /--j-text-muted|--j-surface-2/);
+  assert.match(html, />Answer replaced</);
+  assert.doesNotMatch(html, /Original answer restored/);
 });
 
 test('Ask and Stop mock actions move between answering and paused states', () => {
@@ -114,12 +122,104 @@ test('Ask and Stop mock actions move between answering and paused states', () =>
   assert.equal(d.mark.textContent, '‖');
 });
 
-test('Rewrite Replace and Undo preserve the original fictional answer', () => {
-  const d = fakeDom(); mountGpuLink(d.root);
-  d.root.listeners.click({ target: d.replace, preventDefault() {} });
-  assert.equal(d.answer.textContent, d.proposed.textContent);
+function ledgerAnswer(ledger) {
+  const row = ledger.children.find((item) => item.children.some((child) => child.textContent === 'Answer'));
+  return row.children.find((child) => child.textContent !== 'Answer').textContent;
+}
+
+test('Replace keeps the new answer through the next render and Undo restores it', () => {
+  const d = fakeDom();
+  const app = mountGpuLink(d.root);
+  const click = (target) => d.root.listeners.click({ target, preventDefault() {} });
+  click(d.replace);
+  const proposed = d.proposed.textContent;
+  assert.equal(d.answer.textContent, proposed);
+  assert.equal(ledgerAnswer(d.ledger), proposed);
+  assert.equal(d.label.textContent, 'Idle · Rewritten sample');
   assert.equal(d.undo.hidden, false);
-  d.root.listeners.click({ target: d.undoRewrite, preventDefault() {} });
+  click(d.root.children.find((item) => item.dataset.glState === 'idle'));
+  assert.equal(app.getState().answer, proposed);
+  assert.equal(d.answer.textContent, proposed);
+  assert.equal(ledgerAnswer(d.ledger), proposed);
+  assert.equal(d.label.textContent, 'Idle · Rewritten sample');
+  click(d.undoRewrite);
+  assert.equal(app.getState().answer, null);
   assert.equal(d.answer.textContent, 'A compact answer appears here.');
+  assert.equal(ledgerAnswer(d.ledger), 'A compact answer appears here.');
+  assert.equal(d.label.textContent, 'Idle');
   assert.equal(d.undo.hidden, true);
+});
+
+function cssRules(css) {
+  const rules = [];
+  let i = 0;
+  while (i < css.length) {
+    const open = css.indexOf('{', i);
+    if (open < 0) break;
+    const selector = css.slice(i, open).trim();
+    let depth = 1;
+    let j = open + 1;
+    while (j < css.length && depth) {
+      if (css[j] === '{') depth += 1;
+      else if (css[j] === '}') depth -= 1;
+      j += 1;
+    }
+    const body = css.slice(open + 1, j - 1);
+    if (selector.startsWith('@media')) rules.push(...cssRules(body));
+    else if (selector && !selector.startsWith('@')) rules.push({ selector, body });
+    i = j;
+  }
+  return rules;
+}
+
+// Author display beats the user-agent [hidden] { display: none } rule. A hidden
+// banner stays undisplayed only when no matching author rule sets display.
+function bannerDisplay(css, hidden) {
+  let best = null;
+  let order = 0;
+  for (const rule of cssRules(css)) {
+    for (const part of rule.selector.split(',')) {
+      const sel = part.trim();
+      const kind = sel === '.gl-undo' ? 'class' : sel === '.gl-undo:not([hidden])' ? 'open' : sel === '.gl-undo[hidden]' ? 'hidden' : null;
+      if (!kind || (kind === 'open' && hidden) || (kind === 'hidden' && !hidden)) continue;
+      const found = /(?:^|;)\s*display\s*:\s*([^;]+)/.exec(rule.body);
+      if (!found) continue;
+      const important = found[1].includes('!important');
+      const rank = (important ? 100 : 0) + (kind === 'class' ? 1 : 2);
+      order += 1;
+      if (!best || rank > best.rank || (rank === best.rank && order > best.order)) best = { display: found[1].replace(/!important/g, '').trim(), rank, order };
+    }
+  }
+  if (best) return best.display;
+  return hidden ? 'none' : 'block';
+}
+
+test('a hidden rewrite banner is not displayed before Replace or after Undo', () => {
+  const css = readFileSync(new URL('./gpulink.css', import.meta.url), 'utf8');
+  assert.equal(bannerDisplay(css, true), 'none');
+  assert.equal(bannerDisplay(css, false), 'flex');
+  const overridden = css.replace('.gl-undo:not([hidden]) { display: flex; }', '.gl-undo { display: flex; }');
+  assert.notEqual(overridden, css);
+  assert.equal(bannerDisplay(overridden, true), 'flex');
+});
+
+test('a pulled cable reconnects without forcing the model status back to paused', () => {
+  const d = fakeDom();
+  const app = mountGpuLink(d.root);
+  const click = (target) => d.root.listeners.click({ target, preventDefault() {} });
+  const cable = new Element();
+  cable.closest = (sel) => (sel === '[data-gl-cable-pull]' ? cable : null);
+  click(cable);
+  assert.equal(app.getState().transport, 'paused');
+  assert.equal(app.getState().status, 'paused');
+  const done = new Element({ glState: 'done' });
+  d.root.children.push(done);
+  click(done);
+  assert.equal(app.getState().status, 'done');
+  assert.equal(app.getState().transport, 'paused');
+  assert.equal(deriveGpuLinkView(app.getState()).bandLabel, 'Paused');
+  click(cable);
+  assert.equal(app.getState().transport, 'connected');
+  assert.equal(app.getState().status, 'done');
+  assert.equal(deriveGpuLinkView(app.getState()).bandLabel, 'Connected');
 });

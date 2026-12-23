@@ -6,6 +6,7 @@ pub(crate) fn gzip(data: &[u8], limit: usize) -> Option<Vec<u8>> {
         bytes: None,
         size: 0,
         limit,
+        chunks: None,
     };
     let _ = gzip_members(data, &mut output);
     let mut bytes = Vec::new();

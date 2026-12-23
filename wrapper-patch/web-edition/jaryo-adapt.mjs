@@ -218,14 +218,68 @@ function statementMap(source) {
   return new Map(splitJs(source).statements.map(statement => [statement.key, statement]));
 }
 
+// The imported rule module is shared by every build in the process. Snapshot it once and
+// install a fresh copy on each call so a filtered drop list cannot leak into the next build.
+const ruleBaselines = new WeakMap();
+
+function installFreshRules(rules) {
+  if (!ruleBaselines.has(rules)) ruleBaselines.set(rules, structuredClone({ js: rules.js, html: rules.html, css: rules.css }));
+  const fresh = structuredClone(ruleBaselines.get(rules));
+  for (const bucket of ['js', 'html', 'css']) {
+    const live = rules[bucket];
+    const next = fresh[bucket];
+    if (!live || !next) continue;
+    for (const key of Object.keys(live)) if (!Object.hasOwn(next, key)) delete live[key];
+    for (const [key, spec] of Object.entries(next)) live[key] = spec;
+  }
+}
+
+// Legacy anchors the Jaryo sources replaced: statement, old anchor, new anchor, and a word that must
+// be gone with the old one. Retire a rule only when all three hold, so a reworded copy of the removed
+// logic still fails the build.
+const SUPERSEDED_EDITS = [
+  ['function:models', "(snapshot?.host==='windows'?3:m.host==='windows'?30:3)", 'const evidence=modelFreshness(m,elapsed);', '?30:3'],
+  ['function:renderGlows', "['pipeline','jev'].includes(n.kind)?n.color:null", 'webGlows(graph.nodes,{fresh:fresh()&&!forcedColors()})', 'jev'],
+  ['function:renderGraph', "const web=view==='runtime'?null:renderWeb();if(view==='runtime'){$('web').replaceChildren();webLayout=null;webMotion?.stop();}", 'const web=renderWeb();\n'],
+  ['function:renderGraph', "view==='runtime'?observationRoute(a,b):edgeCurvePath(geometry)", 'edgeCurvePath(geometry)', 'observationRoute'],
+  ['function:visibleMapArea', 'Math.max(74,heading.bottom-box.top+16,bannerBottom)', 'Math.max(74,heading.bottom-box.top+16,bannerBottom,tableBottom)'],
+  ['function:updateFreshness', 'renderInferenceReceipts();', 'updateOnlineCodeMode();if(!fresh()&&!paused&&snapshot){renderSummary();', 'renderInferenceReceipts'],
+  // bindMonitorTabs and renderMonitorTabs were inserted into the same startup line. Either
+  // shape replaces the older anchor; both calls belong to dropped functions.
+  ['new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);pollOnlineCodeAction();', [
+    'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();pollOnlineCodeAction();',
+    'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();renderMonitorTabs();pollOnlineCodeAction();',
+  ]],
+];
+
+function retireSuperseded(spec, map) {
+  if (!spec?.edit) return;
+  for (const [key, from, next, removed] of SUPERSEDED_EDITS) {
+    const edits = spec.edit[key];
+    const statement = map.get(key);
+    if (!edits || !statement) continue;
+    const legacy = edits.find(edit => edit[0] === from);
+    if (!legacy) continue;
+    const found = occurrences(statement.text, from);
+    const nexts = Array.isArray(next) ? next : [next];
+    const nextHit = nexts.some(anchor => occurrences(statement.text, anchor) === 1);
+    // A duplicate or other unexpected count stays so transformJs can reject it.
+    // Only an anchor that is gone is retired.
+    if (found !== 0 || !nextHit || (removed && statement.text.includes(removed))) continue;
+    const kept = edits.filter(edit => edit[0] !== from);
+    if (kept.length) spec.edit[key] = kept;
+    else delete spec.edit[key];
+  }
+}
+
 function stripMissing(spec, map) {
   if (spec.drop) spec.drop = spec.drop.filter(key => map.has(key));
   for (const key of Object.keys(spec.replace || {})) if (!map.has(key)) delete spec.replace[key];
   for (const key of Object.keys(spec.edit || {})) {
     const statement = map.get(key);
-    if (!statement) { delete spec.edit[key]; continue; }
-    spec.edit[key] = spec.edit[key].filter(edit => occurrences(statement.text, edit[0]) === (edit[2] ?? 1));
-    if (!spec.edit[key].length) delete spec.edit[key];
+    // A missing statement has nothing to edit. A present statement keeps a drifted anchor so
+    // transformJs can record the wrong count and stop the build.
+    if (!statement) delete spec.edit[key];
   }
   for (const key of Object.keys(spec.dropLines || {})) {
     const statement = map.get(key);
@@ -259,6 +313,7 @@ function ensureEdit(spec, map, key, from, to, expected = 1) {
 
 /** Mutates the edition rules so the current Jaryo sources match the same removal policy. Idempotent. */
 export function adaptEdition(rules, upstream) {
+  installFreshRules(rules);
   const maps = new Map();
   for (const name of ['app.js', 'map-layout.mjs', 'model-control-view.mjs', 'usage-format.mjs']) {
     maps.set(name, statementMap(upstream.get(name)));
@@ -274,6 +329,7 @@ export function adaptEdition(rules, upstream) {
   for (const [file, spec] of Object.entries(rules.js)) {
     if (file.endsWith('.mjs') || file.endsWith('.js')) stripMissing(spec, maps.get(file) || new Map());
   }
+  retireSuperseded(rules.js['app.js'], maps.get('app.js') || new Map());
   const inspector = rules.js['app.js'].replace?.['function:inspectorBody'];
   if (inspector?.text.includes('workflowInspector')) {
     inspector.text = inspector.text.replace('if(workflowInspector(n,body))return;\n  ', '');
@@ -290,11 +346,13 @@ export function adaptEdition(rules, upstream) {
   ensureEdit(app, appMap, 'function:render', "$('runsTab').hidden=snapshot.host==='windows';if(view==='runs'&&snapshot.host==='windows')view='runtime';", '');
   ensureEdit(app, appMap, 'import:/map-layout.mjs', 'import {constellationLayout,', 'import {factoryLayout,constellationLayout,');
   ensureEdit(app, appMap, 'new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();pollOnlineCodeAction();', '');
+  ensureEdit(app, appMap, 'new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();renderMonitorTabs();pollOnlineCodeAction();', '');
   ensureEdit(app, appMap, 'function:localRuntimeCounts', "...(host==='windows'?['lane-inventory']:[])", '');
   ensureEdit(app, appMap, 'function:renderGraph', 'const web=renderWeb();\n', 'const web=null;\n');
   ensureEdit(app, appMap, 'function:renderGraph', "const windowsMatches=snapshot?.host==='windows'&&view==='runtime'&&query?new Set(windowsMapListEntries(graph.nodes,{host:'windows',query,hostname:snapshot.hostId}).flatMap(entry=>entry.clientId?[entry.key,`client:${entry.clientId}`]:[entry.key])):null;\n", '');
   ensureEdit(app, appMap, 'function:renderGraph', 'windowsMatches?.has(n.id)||', '');
   ensureEdit(app, appMap, 'function:renderGraph', 'edgeCurvePath(geometry)', "'M '+geometry.sx+' '+geometry.sy+' L '+geometry.ex+' '+geometry.ey");
+  ensureEdit(app, appMap, 'function:visibleMapArea', 'Math.max(74,heading.bottom-box.top+16,bannerBottom,tableBottom)', 'Math.max(74,heading.bottom-box.top+16,tableBottom)');
   for (const key of [
     'const:currentPipeline', 'function:windowsLaneLiveRows', 'function:jobEvidence',
     'function:windowsJobsSource', 'function:windowsJobsCurrent', 'const:CHIPS_WINDOWS', 'function:traceGraph',

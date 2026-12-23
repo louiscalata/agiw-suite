@@ -146,7 +146,8 @@ fn add(
     };
     header.write_pax(file, time)?;
     if !directory {
-        let copied = io::copy(&mut File::open(path)?.take(size), file)?;
+        let input = File::open(path).map_err(|e| super::path_error(e, path))?;
+        let copied = io::copy(&mut input.take(size), file)?;
         if copied != size {
             return Err(io::Error::other("unexpected end of data"));
         }
@@ -157,14 +158,16 @@ fn add(
 
 // export-build-inputs.py: def main()
 pub(super) fn write(destination: &Path, archive: &Path, names: &OwnerNames) -> io::Result<()> {
-    let mut file = File::create(archive)?;
+    let mut file = File::create(archive).map_err(|e| super::path_error(e, archive))?;
     let mut pending = vec![
         destination.join("payload"),
         destination.join("manifest.sha256"),
         destination.join("PROVENANCE.txt"),
     ];
     while let Some(path) = pending.pop() {
-        let meta = path.symlink_metadata()?;
+        let meta = path
+            .symlink_metadata()
+            .map_err(|e| super::path_error(e, &path))?;
         let mut name = path
             .strip_prefix(destination)
             .ok()
@@ -180,7 +183,8 @@ pub(super) fn write(destination: &Path, archive: &Path, names: &OwnerNames) -> i
         }
         add(&mut file, &path, &name, &meta, names)?;
         if meta.is_dir() {
-            let mut children = fs::read_dir(path)?
+            let mut children = fs::read_dir(&path)
+                .map_err(|e| super::path_error(e, &path))?
                 .map(|entry| entry.map(|e| e.path()))
                 .collect::<io::Result<Vec<_>>>()?;
             children.sort();
@@ -188,5 +192,6 @@ pub(super) fn write(destination: &Path, archive: &Path, names: &OwnerNames) -> i
         }
     }
     file.write_all(&[0; 1024])?;
-    pad(&mut file, 10240)
+    pad(&mut file, 10240)?;
+    agiw_posix_sys::peer_feed::finish_write(file)
 }
