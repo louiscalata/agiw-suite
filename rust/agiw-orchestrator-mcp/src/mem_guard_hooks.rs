@@ -413,15 +413,19 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
         }
         let wrapper = word.rsplit('/').next().expect("word basename");
         let values = match wrapper {
-            "sudo" => "-u -g -h -p -C -D -r -t -T -U --user",
-            "env" => "-u -C -P -S",
+            "sudo" => {
+                "-u -g -h -p -C -D -r -t -T -U -R --user --group --host --prompt \
+                --close-from --chdir --chroot --role --type --command-timeout --other-user"
+            }
+            "env" => "-u -C -P -S -a --unset --chdir --split-string --argv0",
             "nice" => "-n --adjustment",
             "timeout" | "gtimeout" => "-s -k --signal --kill-after",
             "caffeinate" => "-t -w",
-            "stdbuf" => "-i -o -e",
+            "stdbuf" => "-i -o -e --input --output --error",
+            "time" => "-o -f --output --format",
             "exec" => "-a",
-            "nohup" | "time" | "command" | "then" | "do" | "else" | "elif" | "if" | "while"
-            | "until" | "!" | "{" | "}" => "",
+            "nohup" | "command" | "then" | "do" | "else" | "elif" | "if" | "while" | "until"
+            | "!" | "{" | "}" => "",
             _ => {
                 let base = word
                     .trim_end_matches('`')
