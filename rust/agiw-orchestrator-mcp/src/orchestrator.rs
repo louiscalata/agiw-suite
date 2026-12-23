@@ -199,9 +199,11 @@ pub fn ci_status(rollup: Option<&Value>) -> Result<&'static str, PoolRefused> {
         "STARTUP_FAILURE",
     ];
     const SUCCESS: [&str; 3] = ["SUCCESS", "NEUTRAL", "SKIPPED"];
+    let mut pending = false;
     for item in items {
         if !matches!(item, Value::Object(_)) {
-            return Ok("pending");
+            pending = true;
+            continue;
         }
         let conclusion = ci_word(item.get("conclusion"));
         let status = item
@@ -209,18 +211,21 @@ pub fn ci_status(rollup: Option<&Value>) -> Result<&'static str, PoolRefused> {
             .filter(|v| v.truthy())
             .or_else(|| item.get("state"));
         let state = ci_word(status);
-        if FAILURES.contains(&conclusion.as_str()) {
+        // A StatusContext row has no "status"; a failed one reports it in "state".
+        let failed_context = !item.get("status").is_some_and(Value::truthy)
+            && (state == "FAILURE" || state == "ERROR");
+        if FAILURES.contains(&conclusion.as_str()) || failed_context {
             return Ok("failure");
         }
         if state == "PENDING" || state == "EXPECTED" || (!state.is_empty() && state != "COMPLETED")
         {
-            return Ok("pending");
+            pending = true;
         }
         if !conclusion.is_empty() && !SUCCESS.contains(&conclusion.as_str()) {
-            return Ok("pending");
+            pending = true;
         }
     }
-    Ok("success")
+    Ok(if pending { "pending" } else { "success" })
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _slug(title: str) -> str
@@ -1359,6 +1364,18 @@ mod tests {
             Ok("pending")
         );
         assert_eq!(ci_status(Some(&parse("5"))), Err(PoolRefused("TYPEERROR")));
+    }
+
+    #[test]
+    fn ci_status_failure_is_not_hidden() {
+        for rollup in [
+            "[{\"status\":\"IN_PROGRESS\"},{\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}]",
+            "[5,{\"conclusion\":\"FAILURE\"}]",
+            "[{\"state\":\"FAILURE\"}]",
+            "[{\"state\":\"PENDING\"},{\"state\":\"ERROR\"}]",
+        ] {
+            assert_eq!(ci_status(Some(&parse(rollup))), Ok("failure"), "{rollup}");
+        }
     }
 
     #[test]

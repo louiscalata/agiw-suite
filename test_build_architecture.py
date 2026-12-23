@@ -34,9 +34,10 @@ class ArchitectureTests(unittest.TestCase):
         expected_sign_calls=None,
         server=None,
         linked_checkout=False,
+        home_name="home",
     ):
         repo = Path(__file__).resolve().parent
-        with tempfile.TemporaryDirectory(prefix="agiw-architecture-test-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="agiw architecture-test-") as temporary:
             root = Path(temporary)
             tool_dir = root / "tools"
             tool_dir.mkdir()
@@ -102,6 +103,8 @@ elif name == 'cargo' and args == ['--version']:
 elif name == 'rustc' and args == ['--version']:
     print('rustc 1.85.0')
 elif name == 'cargo' and args[:1] == ['build']:
+    with open(os.environ['ARCH_TEST_CALLS'], 'a') as stream:
+        stream.write(json.dumps(['remaps', os.environ.get('CARGO_ENCODED_RUSTFLAGS'), os.environ['HOME']]) + '\\n')
     target_dir = os.environ.get('CARGO_TARGET_DIR')
     if not target_dir or '--target' not in args:
         sys.exit(98)
@@ -139,7 +142,7 @@ else:
             environment.update(
                 {
                     "PATH": str(tool_dir) + ":/usr/bin:/bin:/usr/sbin:/sbin",
-                    "HOME": str(root / "home"),
+                    "HOME": str(root / home_name),
                     "TMPDIR": str(root),
                     "PYTHONDONTWRITEBYTECODE": "1",
                     "ARCH_TEST_CALLS": str(calls),
@@ -164,14 +167,14 @@ else:
                 ["/bin/bash", str(repo / script)], cwd=repo, env=environment, capture_output=True, text=True, timeout=20
             )
             observed = [json.loads(line) for line in calls.read_text().splitlines()]
-            self.assertFalse((root / "home/Applications/Inference Monitor.app").exists())
-            self.assertFalse((root / "home/.local").exists())
+            self.assertFalse((root / home_name / "Applications/Inference Monitor.app").exists())
+            self.assertFalse((root / home_name / ".local").exists())
             self.assertFalse(any(call[0] == "hdiutil" for call in observed), observed)
             sign_calls = [call for call in observed if call[0] == "codesign"]
             expected = int(inspect_resources) if expected_sign_calls is None else expected_sign_calls
             self.assertEqual(len(sign_calls), expected, observed)
             if result.returncode == 2 and script == "build.sh":
-                self.assertFalse((root / "home/Applications").exists())
+                self.assertFalse((root / home_name / "Applications").exists())
             if inspect_resources:
                 self.assert_compiler_plan(repo / script, root, observed)
             return result, observed
@@ -204,6 +207,33 @@ else:
         result, calls = self.run_script("build.sh", linked_checkout=True)
         self.assertEqual(result.returncode, 97, result.stderr)
         self.assertTrue(any(call[:2] == ["cargo", "build"] for call in calls))
+
+    def test_both_scripts_encode_separate_remaps_with_spaces_in_paths(self):
+        for script in ("build.sh", "package-release.sh"):
+            with self.subTest(script=script):
+                result, calls = self.run_script(script)
+                self.assertEqual(result.returncode, 97, result.stderr)
+                build = next(call for call in calls if call[:2] == ["cargo", "build"])
+                stage = Path(build[build.index("--manifest-path") + 1]).parents[3]
+                _, encoded, home = next(call for call in calls if call[0] == "remaps")
+                self.assertIn(" ", home)
+                self.assertIsNotNone(encoded)
+                self.assertEqual(
+                    encoded.split("\x1f"),
+                    [
+                        f"--remap-path-prefix={stage}/inputs=/frozen",
+                        f"--remap-path-prefix={stage}=/stage",
+                        f"--remap-path-prefix={home}=/home",
+                    ],
+                )
+
+    def test_both_scripts_refuse_a_unit_separator_in_a_remapped_path(self):
+        for script in ("build.sh", "package-release.sh"):
+            with self.subTest(script=script):
+                result, calls = self.run_script(script, home_name="jane\x1fdoe")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("path contains U+001F", result.stderr)
+                self.assertFalse(any(call[:2] == ["cargo", "build"] for call in calls), calls)
 
     def test_native_installer_compiles_only_arm64(self):
         result, calls = self.run_script("build.sh")

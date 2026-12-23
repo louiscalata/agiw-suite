@@ -193,3 +193,37 @@ fn pair_snapshot_parity() {
         compare(&mut oracle, &script(steps));
     }
 }
+
+#[test]
+// telemetry.py: def _pair_snapshot(now: float | None = None, *, refresh: bool = True)
+fn older_refresh_does_not_overwrite_a_newer_one() {
+    fn readings(status: &'static str) -> pair_status::Readings {
+        pair_status::Readings {
+            status,
+            files: BTreeMap::new(),
+        }
+    }
+    fn read_status(
+        _: Option<f64>,
+        loaded: &pair_status::Readings,
+    ) -> Result<Value, pair_status::Error> {
+        Ok(Value::string(loaded.status))
+    }
+    let cache = Rc::new(telemetry_pair::PairCache::new());
+    let inner = Rc::clone(&cache);
+    // The older refresh is still reading while a newer one starts and finishes.
+    let older = move || {
+        let newer = telemetry_pair::pair_snapshot(
+            &inner,
+            1.0,
+            None,
+            true,
+            &|| Ok(readings("newer")),
+            &read_status,
+        );
+        assert_eq!(newer, Some(Value::string("newer")));
+        Ok(readings("older"))
+    };
+    let answer = telemetry_pair::pair_snapshot(&cache, 0.0, None, true, &older, &read_status);
+    assert_eq!(answer, Some(Value::string("newer")));
+}

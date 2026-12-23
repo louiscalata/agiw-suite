@@ -3135,3 +3135,117 @@ test('The initial action status gets one bounded retry on the polling interval',
     assert.equal(fetches.length, 3);
   }
 });
+
+// The POST reply is lost unless `reply` is set; `status` is what the status read returns.
+function lostReplyHarness(status = null) {
+  const calls = {posts: 0, reads: 0, status, reply: null};
+  const {api, $} = harness({extra: {AbortController, setTimeout, clearTimeout, fetch: async (url, options) => {
+    if (options.method === 'POST') {
+      calls.posts++;
+      if (!calls.reply) throw new Error('Reply lost');
+      return {ok: calls.reply.reasonCode !== 'l2_closed', json: async () => calls.reply};
+    }
+    calls.reads++;
+    if (!calls.status) throw new Error('Read failed');
+    return {ok: true, json: async () => calls.status};
+  }}});
+  api.setFeed(pendingFeed());
+  const submit = async () => { await api.requestOnlineCodeAction('fix-local', {reviewed: true}); await settle(); };
+  const poll = async status => { calls.status = status; await api.pollOnlineCodeAction(); };
+  const guarded = async () => {
+    const posts = calls.posts;
+    assert.equal($('onlineCodeStatus').textContent, 'Request status uncertain');
+    assert.equal($('fixInferenceSubmit').disabled, true);
+    await submit();
+    assert.equal(calls.posts, posts);
+  };
+  return {api, $, calls, submit, poll, guarded};
+}
+const op = (operationId, status = 'ready', action = 'fix-local') => ({status, action, operationId, message: status});
+const closedGate = (action = 'fix-local') => ({...op(0, 'needs-action', action), reasonCode: 'l2_closed', readOnly: true,
+  message: 'Owner actions are locked while L2 is closed.'});
+
+test('A lost action reply cannot settle against the preceding operation', async () => {
+  const previous = op(7);
+  const {$, calls, submit, poll, guarded} = lostReplyHarness(previous);
+  await poll(previous);
+  await submit();
+  await guarded();
+  assert.equal(calls.posts, 1);
+  await poll(op(8));
+  assert.equal($('onlineCodeMode').getAttribute('aria-busy'), 'false');
+});
+
+test('A lost action reply with an open gate and no baseline stays guarded', async () => {
+  const {calls, submit, poll, guarded} = lostReplyHarness();
+  await submit();
+  for (const status of [op(0, 'idle', null), op(7), op(8), op(9, 'error')]) {
+    await poll(status);
+    await guarded();
+  }
+  assert.equal(calls.posts, 1);
+});
+
+test('A lost action reply stays guarded across other actions and lower operation ids', async () => {
+  const {calls, submit, poll, guarded} = lostReplyHarness(op(7));
+  await poll(op(7));
+  await submit();
+  for (const status of [op(8, 'ready', 'fix-route'), closedGate('fix-route'), op(1), op(7)]) {
+    await poll(status);
+    await guarded();
+  }
+  assert.equal(calls.posts, 1);
+});
+
+test('A lost action reply reaches the closed-gate diagnosis on the first status read', async () => {
+  for (const baseline of [null, op(0, 'idle', null), op(7), closedGate()]) {
+    const {api, $, calls, submit, poll} = lostReplyHarness();
+    if (baseline) await poll(baseline);
+    calls.status = closedGate();
+    const reads = calls.reads;
+    await submit();
+    assert.equal(calls.reads, reads + 1);
+    assert.equal($('onlineCodeStatus').textContent, 'Local runtime needs action');
+    assert.match($('onlineCodeMeaning').textContent, /locked while L2 is closed/);
+    assert.equal($('onlineCodeMode').getAttribute('aria-busy'), 'false');
+    assert.equal(api.onlineCodePollWanted(), false);
+    assert.equal(calls.posts, 1);
+  }
+});
+
+test('A lost action reply succeeds only on a newer matching operation past the baseline', async () => {
+  const {$, calls, submit, poll, guarded} = lostReplyHarness(op(7));
+  await poll(op(7));
+  await submit();
+  await guarded();
+  await poll(op(8, 'running'));
+  assert.equal($('onlineCodeStatus').textContent, 'Local runtime check running');
+  await poll(op(8));
+  assert.equal($('onlineCodeStatus').textContent, 'Local server ready');
+  await submit();
+  assert.equal(calls.posts, 2);
+});
+
+test('Delivered action replies still settle as before', async () => {
+  for (const [reply, line] of [[op(1), 'Local server ready'], [closedGate(), 'Local runtime failed']]) {
+    const {$, calls, submit} = lostReplyHarness();
+    calls.reply = reply;
+    await submit();
+    assert.equal($('onlineCodeStatus').textContent, line);
+    assert.equal($('onlineCodeMode').getAttribute('aria-busy'), 'false');
+  }
+});
+
+test('A lost action reply keeps its baseline across operationId 0 and stale reads', async () => {
+  for (const between of [closedGate('fix-route'), op(0, 'idle', null), op(6)]) {
+    const {$, calls, submit, poll, guarded} = lostReplyHarness(op(7));
+    await poll(op(7));
+    await submit();
+    await poll(between);
+    await guarded();
+    assert.equal(calls.posts, 1);
+    await poll(op(8));
+    assert.equal($('onlineCodeStatus').textContent, 'Local server ready');
+    assert.equal($('fixInferenceSubmit').disabled, false);
+  }
+});

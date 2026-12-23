@@ -169,6 +169,57 @@ fn provenance_recursion_at_decoder_limit() {
 
 #[test]
 // eci_tuning.py: def main(argv=None)
+fn status_source_and_comparability() {
+    let binary = checkout_bin::binary("eci-tuning");
+    let home = tool_checkout::FixtureDir::new("eci-status-");
+    fs::write(
+        home.0.join("dataset.json"),
+        r#"{"runs":[],"items":[],"schema_version":1,"ingested_at":"then"}"#,
+    )
+    .unwrap();
+    for directory in [&home.0, &home.0.join("absent")] {
+        for class in [
+            None,
+            Some("baseline_protocol"),
+            Some("pipeline_configured"),
+            Some("published_reference"),
+            Some("unclassified"),
+        ] {
+            let mut arguments = vec!["status"];
+            if let Some(class) = class {
+                arguments.extend(["--comparability", class]);
+            }
+            let expected = python(&home.0, "0")
+                .env("AGIW_ECI_TUNING_DATASET_DIR", directory)
+                .args([
+                    "-c",
+                    include_str!("../non_utf8/oracle.pyfragment"),
+                    ROOT,
+                    "eci_tuning",
+                ])
+                .args(&arguments)
+                .output()
+                .unwrap();
+            let actual = Command::new(binary.path())
+                .args(&arguments)
+                .env_clear()
+                .env("HOME", &home.0)
+                .env("AGIW_ECI_TUNING_CONFIG", home.0.join("policy.json"))
+                .env("AGIW_ECI_TUNING_DATASET_DIR", directory)
+                .current_dir(&home.0)
+                .output()
+                .unwrap();
+            assert_eq!(actual.status.code(), expected.status.code());
+            assert_eq!(actual.stderr, expected.stderr);
+            if class.is_none() {
+                assert_eq!(actual.stdout, expected.stdout);
+            }
+        }
+    }
+}
+
+#[test]
+// eci_tuning.py: def main(argv=None)
 fn subcommands_and_abbreviations() {
     let mut oracle = Oracle::new();
     let mut rng = rng(8);

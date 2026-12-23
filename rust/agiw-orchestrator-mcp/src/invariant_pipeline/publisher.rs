@@ -233,6 +233,15 @@ fn expire_runs(activity: &mut Value, now: f64) {
         |stamp: Option<&Value>| number(stamp).is_some_and(|at| (-1.0..=3.).contains(&(now - at)));
     let current = field_mut(activity, "currentEvidence");
     if !valid(current.get("observedAt")) {
+        // A producer that never observed the inventory says why; keep its reason.
+        let reason = if get(current, "observedAt") == &Null
+            && get(current, "complete") == &Bool(false)
+            && get(current, "reason").truthy()
+        {
+            get(current, "reason").clone()
+        } else {
+            s("Run inventory stale or timestamp unavailable")
+        };
         update(
             current,
             [
@@ -240,7 +249,7 @@ fn expire_runs(activity: &mut Value, now: f64) {
                 ("count", Null),
                 ("running", Null),
                 ("queued", Null),
-                ("reason", s("Run inventory stale or timestamp unavailable")),
+                ("reason", reason),
             ],
         );
     }
@@ -483,4 +492,30 @@ pub(super) fn presence(snap: &Value) -> Result<Value, &'static str> {
         ],
     );
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::{loads, Parsed, LOADS};
+
+    fn parse(text: &str) -> Value {
+        match loads(text, LOADS) {
+            Parsed::Value(value) => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    // server.py: def expire_run_evidence(data, now)
+    fn expiry_keeps_the_producer_reason() {
+        let mut activity = parse(
+            r#"{"currentEvidence":{"observedAt":null,"complete":false,"reason":"producer supplied"}}"#,
+        );
+        expire_runs(&mut activity, 100.0);
+        assert_eq!(
+            get(get(&activity, "currentEvidence"), "reason"),
+            &s("producer supplied")
+        );
+    }
 }

@@ -7,6 +7,8 @@ pub const PAIR_TTL: f64 = 5.0;
 
 pub struct PairCache {
     pub state: Mutex<(f64, Option<Arc<pair_status::Readings>>)>,
+    // (issued, stored) refresh numbers; only locked while `state` is held.
+    tickets: Mutex<(u64, u64)>,
 }
 
 impl PairCache {
@@ -14,6 +16,7 @@ impl PairCache {
     pub fn new() -> Self {
         Self {
             state: Mutex::new((f64::NEG_INFINITY, None)),
+            tickets: Mutex::new((0, 0)),
         }
     }
 }
@@ -60,11 +63,17 @@ pub fn pair_snapshot(
     read_files: &ReadFiles,
     read_status: &ReadStatus,
 ) -> Option<Value> {
-    let (mut readings, due) = {
+    // Refreshes are numbered in start order; a slow older one must not replace a newer result.
+    let (mut readings, ticket) = {
         let guard = cache.state.lock().unwrap_or_else(|err| err.into_inner());
-        (guard.1.clone(), clock >= guard.0)
+        let ticket = (refresh && clock >= guard.0).then(|| {
+            let mut tickets = cache.tickets.lock().unwrap_or_else(|err| err.into_inner());
+            tickets.0 += 1;
+            tickets.0
+        });
+        (guard.1.clone(), ticket)
     };
-    if refresh && due {
+    if let Some(ticket) = ticket {
         let fresh = match read_files() {
             Ok(loaded) => loaded,
             Err(_) => pair_status::Readings {
@@ -75,10 +84,14 @@ pub fn pair_snapshot(
         let fresh = Arc::new(fresh);
         {
             let mut guard = cache.state.lock().unwrap_or_else(|err| err.into_inner());
-            guard.0 = clock + PAIR_TTL;
-            guard.1 = Some(Arc::clone(&fresh));
+            let mut tickets = cache.tickets.lock().unwrap_or_else(|err| err.into_inner());
+            if ticket > tickets.1 {
+                tickets.1 = ticket;
+                guard.0 = clock + PAIR_TTL;
+                guard.1 = Some(fresh);
+            }
+            readings = guard.1.clone();
         }
-        readings = Some(fresh);
     }
     let readings = readings.as_deref()?;
     match read_status(now, readings) {

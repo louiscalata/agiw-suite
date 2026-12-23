@@ -12,4 +12,6 @@ for line in sys.stdin:
     command, = (shlex.split(row) for row in lines if "cargo build --release" in row)
     env = dict(item.split("=", 1) for item in command[:command.index("cargo")])
     target = command[command.index("--target") + 1]
-    print(json.dumps([target, env["MACOSX_DEPLOYMENT_TARGET"], env["RUSTFLAGS"]]), flush=True)
+    assert [row.strip() for row in lines if row.strip().startswith("sep=")] == [r"sep=$'\x1f'"]
+    flags = env["CARGO_ENCODED_RUSTFLAGS"].replace("${sep}", "\x1f")
+    print(json.dumps([target, env["MACOSX_DEPLOYMENT_TARGET"], flags]), flush=True)

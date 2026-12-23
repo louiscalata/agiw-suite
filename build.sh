@@ -153,9 +153,14 @@ mkdir -p "$stage_app/Contents/MacOS" "$stage_app/Contents/Resources/web"
 cargo_target_dir="$stage_dir/cargo-target"
 (
     cd -- "$input_dir/$rust_crate"
+    sep=$'\x1f'
+    if [[ "$input_dir$stage_dir$HOME" == *"$sep"* ]]; then
+        echo "Refusing to build: the inputs, staging or HOME path contains U+001F, which would split a Cargo flag." >&2
+        exit 1
+    fi
     CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$cargo_target_dir" \
     MACOSX_DEPLOYMENT_TARGET=13.0 \
-    RUSTFLAGS="--remap-path-prefix=${input_dir}=/frozen --remap-path-prefix=${stage_dir}=/stage --remap-path-prefix=${HOME}=/home" \
+    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${input_dir}=/frozen${sep}--remap-path-prefix=${stage_dir}=/stage${sep}--remap-path-prefix=${HOME}=/home" \
     cargo build --release --locked --offline --target aarch64-apple-darwin \
         --manifest-path "$input_dir/$rust_crate/Cargo.toml" "${bin_args[@]}"
 )

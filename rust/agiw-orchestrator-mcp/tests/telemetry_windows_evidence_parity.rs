@@ -430,6 +430,23 @@ fn windows_evidence_parity() {
         vec![],
         vec![success.clone()],
         vec![success.clone(), serialized(&old)],
+        vec![
+            serialized(&result("cancelled", 100.0)),
+            s(
+                r#"{"v":1,"id":"mac-0123456789ab","event":"result","unix":101,"status":"bogus","model":"qwen3.8-27b"}"#,
+            ),
+        ],
+        vec![
+            serialized(&result("cancelled", 100.0)),
+            s(
+                r#"{"v":1,"id":"mac-0123456789ab","event":"result","unix":101,"status":"cancelled","model":"qwen3.8-27b"}"#,
+            ),
+        ],
+        vec![
+            serialized(&result("cancelled", 101.0)),
+            serialized(&result("bogus", 100.0)),
+        ],
+        vec![success.clone(), serialized(&result("timeout", 0.0))],
         vec![success.clone(), serialized(&result("cancelled", 101.0))],
         vec![
             serialized(&enqueued),

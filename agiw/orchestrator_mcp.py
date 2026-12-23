@@ -311,18 +311,21 @@ class Orchestrator:
             "STARTUP_FAILURE",
         }
         success = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+        pending = False
         for item in rollup:
             if not isinstance(item, dict):
-                return "pending"
+                pending = True
+                continue
             conclusion = str(item.get("conclusion") or "").upper()
             state = str(item.get("status") or item.get("state") or "").upper()
-            if conclusion in failures:
+            # A StatusContext row has no "status"; a failed one reports it in "state".
+            if conclusion in failures or (not item.get("status") and state in {"FAILURE", "ERROR"}):
                 return "failure"
             if state in {"PENDING", "EXPECTED"} or (state and state != "COMPLETED"):
-                return "pending"
+                pending = True
             if conclusion and conclusion not in success:
-                return "pending"
-        return "success"
+                pending = True
+        return "pending" if pending else "success"
 
     def _github(self) -> dict[str, Any]:
         if self._github_cache is not None and time.monotonic() - self._github_cache[0] < 60:

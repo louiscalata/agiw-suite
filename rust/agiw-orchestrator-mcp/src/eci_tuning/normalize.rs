@@ -472,21 +472,42 @@ fn components(row: &Value, run: &Value) -> Result<Value> {
         let admitted = at(run, "source_status") == &s("OK")
             && at(run, "admitted_score") != &Value::Null
             && !partial;
-        result.set(
-            name,
-            Value::object(vec![
-                ("score", at(run, "aggregate_score").clone()),
-                ("normalized_score", Value::Null),
-                ("n", at(run, "n").clone()),
-                ("stderr", at(run, "stderr").clone()),
-                ("scorer_id", at(settings, "scorer_id").clone()),
-                (
-                    "prompt_template_id",
-                    at(settings, "prompt_template_id").clone(),
-                ),
-                ("admitted", Value::Bool(admitted)),
-            ]),
-        );
+        let mut entry = Value::object(vec![
+            ("score", at(run, "aggregate_score").clone()),
+            ("normalized_score", Value::Null),
+            ("n", at(run, "n").clone()),
+            ("stderr", at(run, "stderr").clone()),
+            ("scorer_id", at(settings, "scorer_id").clone()),
+            (
+                "prompt_template_id",
+                at(settings, "prompt_template_id").clone(),
+            ),
+            ("admitted", Value::Bool(admitted)),
+        ]);
+        if let Some(explicit) = result.get(name) {
+            let excluded =
+                components.get(name).and_then(|v| v.get("admitted")) == Some(&Value::Bool(false));
+            let score = at(explicit, "score");
+            let agrees = score == &Value::Null || score == at(run, "aggregate_score");
+            if agrees || !admitted || excluded {
+                entry.set("normalized_score", at(explicit, "normalized_score").clone());
+                if score != &Value::Null {
+                    entry.set("score", score.clone());
+                }
+                for key in ["n", "stderr"] {
+                    if at(explicit, key) != &Value::Null || !agrees {
+                        entry.set(key, at(explicit, key).clone());
+                    }
+                }
+                for key in ["scorer_id", "prompt_template_id"] {
+                    if at(explicit, key) != &Value::Null {
+                        entry.set(key, at(explicit, key).clone());
+                    }
+                }
+                entry.set("admitted", Value::Bool(admitted && !excluded));
+            }
+        }
+        result.set(name, entry);
     }
     Ok(result)
 }

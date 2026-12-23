@@ -615,6 +615,25 @@ pub(super) fn lmstudio_status_with(
             ("loadedState", Value::string(state)),
         ]));
     }
+    // Publishable entries past the MAX_MODELS cut, so a capped list is never read as whole.
+    let omitted = items
+        .iter()
+        .skip(MAX_MODELS)
+        .filter(|item| {
+            if lm {
+                matches!(field(item, "type"), Value::Null)
+                    || matches!(text(item, "type"), Some("llm" | "vlm"))
+            } else {
+                clean_id(item)
+            }
+        })
+        .count();
+    let total = models.len() + omitted;
     let stamp = now();
-    presence(host, &hostname()?, stamp, Some(models))
+    let mut doc = presence(host, &hostname()?, stamp, Some(models))?;
+    if omitted > 0 {
+        doc.set("modelsTotal", Value::integer(total as i128));
+        doc.set("loadedListComplete", Value::Bool(false));
+    }
+    Ok(doc)
 }

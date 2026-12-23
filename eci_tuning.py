@@ -325,17 +325,34 @@ def normalize_run(row, hint=None, run_id=None):
             and not row.get("partial", False),
         }
     if result["benchmark"] and result["aggregate_score"] is not None:
-        result["components"][result["benchmark"]] = {
+        admitted = result["source_status"] == "OK" and result["admitted_score"] is not None and not result["partial"]
+        entry = {
             "score": result["aggregate_score"],
             "normalized_score": None,
             "n": result["n"],
             "stderr": result["stderr"],
             "scorer_id": scorer,
             "prompt_template_id": result["settings"]["prompt_template_id"],
-            "admitted": result["source_status"] == "OK"
-            and result["admitted_score"] is not None
-            and not result["partial"],
+            "admitted": admitted,
         }
+        explicit = result["components"].get(result["benchmark"])
+        if explicit is not None:
+            declared = components.get(result["benchmark"])
+            excluded = isinstance(declared, dict) and declared.get("admitted") is False
+            agrees = explicit["score"] in (None, result["aggregate_score"])
+            # A score that disagrees must not displace an admitted aggregate or bring its own values along.
+            if agrees or not admitted or excluded:
+                entry["normalized_score"] = explicit["normalized_score"]
+                if explicit["score"] is not None:
+                    entry["score"] = explicit["score"]
+                for key in ("n", "stderr"):
+                    if explicit[key] is not None or not agrees:
+                        entry[key] = explicit[key]
+                for key in ("scorer_id", "prompt_template_id"):
+                    if explicit[key] is not None:
+                        entry[key] = explicit[key]
+                entry["admitted"] = admitted and not excluded
+        result["components"][result["benchmark"]] = entry
     return result
 
 
@@ -1111,7 +1128,10 @@ def main(argv=None):
             p.add_argument("--write", action="store_true", help="Explicitly write the displayed diff")
     args = parser.parse_args(argv)
     try:
-        data = ingest(args.inputs or [CATALOG], args.comparability)
+        data = None
+        # A bare status reports the configured or bundled source; a named class still asserts over the catalog.
+        if args.command != "status" or args.inputs or args.comparability:
+            data = ingest(args.inputs or [CATALOG], args.comparability)
         if getattr(args, "manifest", None):
             manifest = load(args.manifest)
             validate_manifest(manifest)
