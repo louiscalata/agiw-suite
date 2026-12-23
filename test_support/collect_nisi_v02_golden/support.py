@@ -98,6 +98,21 @@ def _runtime(module, case, home, runtime, base, identity):
     return archive_sha, manifest_sha
 
 
+def _inside(home, relative):
+    """``home / relative`` for a path a case supplies, refusing one that could leave ``home``.
+
+    No existing component below ``home`` may be a symlink (``is_symlink`` uses lstat), the last one included.
+    Check and use are separate steps; only the same user can write inside the private temporary directory.
+    """
+    path = Path(relative)
+    current = home
+    for part in path.parts:
+        current /= part
+        if path.is_absolute() or part == ".." or current.is_symlink():
+            raise ValueError(f"case path is outside the temporary home: {relative}")
+    return current
+
+
 def _fixture(module, case, home):
     private_mkdir(home)
     if case.get("layout") == "empty":
@@ -140,15 +155,15 @@ def _fixture(module, case, home):
     folder = case.get("receipt_folder", f"rollback-{identity[:8]}-fixture")
     if case.get("reverse_host"):
         receipt["files"] = dict(reversed(list(receipt["files"].items())))
-    receipt_path = base / folder / "receipt.json"
+    receipt_path = _inside(home, base.relative_to(home) / folder / "receipt.json")
     _write(receipt_path, _raw(case, "receipt_raw", _json_raw(receipt, case.get("receipt_size"))))
     _extra_receipts(case, home, base, receipt_path, receipt, identity)
     for relative in case.get("drift", []):
-        _write(home / relative, b"changed fixture")
+        _write(_inside(home, relative), b"changed fixture")
     for relative in case.get("missing", []):
-        (home / relative).unlink()
+        _inside(home, relative).unlink()
     for index, relative in enumerate(case.get("symlinks", [])):
-        path = home / relative
+        path = _inside(home, relative)
         target = home / f"fixture-link-target-{index}"
         _write(target, path.read_bytes())
         path.unlink()
@@ -161,7 +176,8 @@ def _extra_receipts(case, home, base, receipt_path, receipt, identity):
     if "receipts" in case:
         os.utime(receipt_path, ns=(1000000000, 1000000000))
     for index, candidate in enumerate(case.get("receipts", [])):
-        path = base / f"rollback-{identity[:8]}-{candidate.get('suffix', str(index))}" / "receipt.json"
+        name = f"rollback-{identity[:8]}-{candidate.get('suffix', str(index))}"
+        path = _inside(home, base.relative_to(home) / name / "receipt.json")
         if candidate.get("absent"):
             path.parent.mkdir(mode=0o700)
             continue

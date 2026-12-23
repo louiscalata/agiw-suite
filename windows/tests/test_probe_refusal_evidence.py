@@ -142,6 +142,23 @@ class Files(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value))
 
+    def test_redirected_share_component_stops_report_reads(self):
+        directory = probes.peer_dir(self.root)
+        self.write(directory / "mac.json", self.peer())
+        for linked in (self.root, self.root / "llm-lab", directory.parent, directory):
+            with (
+                self.subTest(linked=linked),
+                mock.patch.object(probes, "is_link_or_junction", side_effect=linked.__eq__),
+                mock.patch.object(probes.os, "scandir", wraps=os.scandir) as scan,
+                mock.patch.object(probes, "read_json", wraps=probes.read_json) as read,
+            ):
+                peers, source = probes.read_peers(self.root, "pc", 1000)
+                scan.assert_not_called()
+                if linked != directory:
+                    read.assert_not_called()
+                self.assertEqual(peers, [])
+                self.assertEqual(source["reason"], "peers-unreadable")
+
     def test_alias_is_never_silently_changed(self):
         path = self.root / "windows-llm-pipeline" / "config.json"
         for alias in (" fixture ", "a" * 81, "fi\nxture"):

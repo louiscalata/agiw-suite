@@ -9,6 +9,7 @@ use std::process::Command;
 
 const MODES: [u32; 8] = [0o000, 0o100, 0o300, 0o400, 0o500, 0o555, 0o700, 0o755];
 
+// agiw/free_pool_lane.py: def _cleanup(path)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -113,13 +114,13 @@ fn build(seed: u64, base: &Path) -> PathBuf {
 }
 
 #[test]
+// agiw/free_pool_lane.py: def _cleanup(path)
 fn rust_cleanup_matches_python_cleanup() {
     python_version::require_python();
     let cases: u64 =
         std::env::var("AGIW_FUZZ_CASES").map_or(300, |text| text.parse().expect("cases"));
     let seed: u64 = std::env::var("AGIW_FUZZ_SEED").map_or(7, |text| text.parse().expect("seed"));
-    let scratch = std::env::temp_dir().join(format!("agiw-rmtree-parity-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&scratch));
+    let scratch = agiw_orchestrator_mcp::urandom::mkdtemp("agiw-rmtree-parity-").expect("mkdtemp");
     let mut python_workdirs = Vec::new();
     for case in 0..cases {
         python_workdirs.push(build(seed + case, &scratch.join(format!("python-{case}"))));
@@ -133,6 +134,8 @@ fn rust_cleanup_matches_python_cleanup() {
             script,
             repository_root().to_str().expect("UTF-8"),
         ])
+        .env("HOME", &scratch)
+        .env("TMPDIR", &scratch)
         .args(&python_workdirs)
         .output()
         .expect("python cleanup");

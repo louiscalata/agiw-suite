@@ -1,0 +1,120 @@
+import contextlib, dataclasses, io, json, os, queue, sys, threading
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+from agiw import machine_links as links
+
+def connect(target, timeout, *, source_address):
+    probes.append((target, timeout, source_address))
+    if target[1] in down:
+        raise ConnectionRefusedError("down")
+    return contextlib.nullcontext()
+
+links.socket.create_connection = connect
+
+def send(link, offset, data):
+    sent.append((link.kind, offset, list(data)))
+    if link.kind == "ethernet" and mode == "interrupt":
+        raise KeyboardInterrupt("cancel")
+    if link.kind == "ethernet" and mode == "late":
+        release.wait(10)
+        raise KeyboardInterrupt("expired")
+    if link.kind in fail or (mode == 'partial' and offset > 10):
+        raise RuntimeError("not acknowledged")
+
+def late(args):
+    late_errors.append((args.exc_type.__name__.upper(),str(args.exc_value),args.thread.name))
+    notified.set()
+
+class Activity:
+    def __init__(self):
+        self.gate = threading.Condition()
+        self.active = self.peak = 0
+        self.calls = []
+
+    def visit(self, item):
+        with self.gate:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            self.calls.append(item)
+            if len(self.calls) == 4:
+                self.gate.notify_all()
+            self.gate.wait_for(lambda: len(self.calls) >= 4, timeout=5 if len(self.calls) < 3 else 0.1)
+            self.active -= 1
+
+    def summary(self):
+        return self.peak, sorted(self.calls)
+
+def pools(pair):
+    probes, sends = Activity(), Activity()
+    def probe(target, timeout, *, source_address):
+        probes.visit(target[1])
+        return contextlib.nullcontext()
+    def send_range(link, offset, data):
+        sends.visit(link.port)
+    with patch.object(links.socket, "create_connection", probe):
+        health = links.check_health(pair)
+        initial = probes.summary()
+        probes = Activity()
+        report = links.transfer(pair, bytes(range(len(pair.links))), send_range, bulk=False)
+    return [initial, sorted(health.items()), probes.summary(), sends.summary(), sorted(report.health.items()),
+            report.bytes_sent, [dataclasses.astuple(r) for r in report.pending], report.complete]
+
+def evaluate(command, *args):
+    global down, fail, mode
+    if command == "path":
+        platform, override, base = args
+        with patch.object(sys, "platform", platform), patch.dict(os.environ, AGIW_MACHINE_LINKS=override, LOCALAPPDATA=base, XDG_CONFIG_HOME=base):
+            return str(links.machine_links_path())
+    if command == "blocked":
+        return links._blocked(*args)
+    if command == "open":
+        record, timeout = args
+        with links.open_stream(links.Link(*record), timeout=timeout):
+            return probes
+    path, = args[:1]
+    table = links.load_machine_links(path)
+    if command == "load":
+        return [[dataclasses.astuple(p.source), dataclasses.astuple(p.target), [dataclasses.astuple(l) for l in p.links], sorted(p.blocked)] for _, p in sorted(table.items())]
+    pair = table["a","b"]
+    if command == "pools":
+        return pools(dataclasses.replace(pair, links=tuple(links.Link(*item) for item in args[1])))
+    if command == "capacity":
+        completed = queue.Queue()
+        def stall(link, offset, data):
+            release.wait(10)
+            completed.put(offset)
+        reports = []
+        try:
+            for _ in range(5):
+                report = links.transfer(pair, b"abc", stall, bulk=False, send_timeout=0.03)
+                reports.append([sorted(report.health.items()),report.bytes_sent,[dataclasses.astuple(r) for r in report.pending]])
+        finally:
+            release.set()
+        return [reports,sorted(completed.get(timeout=5) for _ in range(links.MAX_CALLBACK_THREADS))]
+    if command == "health":
+        return sorted(links.check_health(pair, timeout=args[1]).items())
+    _, size, bulk, down, fail, mode, send_timeout, probe_timeout = args
+    payload = bytes(range(size)) if mode != "mutable" else bytearray(size)
+    health = links.check_health(pair)
+    streams = links.pick_streams(pair, health, bulk=bulk)
+    weights = [(s.link.kind,s.weight.numerator,s.weight.denominator) for s in streams]
+    parts = [(l.kind,r.offset,r.size) for l,r in links._split(links.ByteRange(5,size),streams)]
+    with patch.object(threading, "excepthook", late):
+        try:
+            report = links.transfer(pair, payload, send, bulk=bulk, send_timeout=send_timeout, probe_timeout=probe_timeout)
+        finally:
+            release.set()
+        if mode == "late":
+            assert notified.wait(5)
+    return [sorted(health.items()), weights, parts, sorted(report.health.items()), report.bytes_sent, [dataclasses.astuple(r) for r in report.pending], report.complete, sorted(probes), sorted(sent), late_errors]
+
+for line in sys.stdin:
+    down, probes, sent, late_errors = [], [], [], []
+    release, notified = threading.Event(), threading.Event()
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = evaluate(*json.loads(line))
+        except (OSError, ValueError, RuntimeError, TypeError, KeyboardInterrupt) as error:
+            result = [type(error).__name__.upper(), str(error)]
+    print(json.dumps([result, out.getvalue(), err.getvalue()]))

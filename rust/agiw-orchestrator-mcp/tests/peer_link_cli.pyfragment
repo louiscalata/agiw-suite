@@ -1,0 +1,76 @@
+import contextlib
+import getpass
+import io
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+
+home = Path(sys.argv[2])
+p.default_state_dir = lambda: home
+p.detect_host_kind = lambda: host
+p.socket.gethostname = lambda: "fixture.example"
+p.directed_broadcasts = lambda: ()
+p.write_snapshot = lambda path: trace.append(["snapshot", str(path)])
+p.file_status = lambda path: ["file", str(path)]
+p.linux_status = lambda: ["linux"]
+p.lmstudio_status = lambda base, kind: ["lmstudio", base, kind]
+
+class Link:
+    def __init__(self, state_dir, host, name, provider, *, status_port, beacon_port, broadcast):
+        trace.append(["link", str(state_dir), host, name, provider, status_port, beacon_port])
+        self.name, self.node = name, "fixture-node"
+        self.status_port, self.beacon_port = 42000, 42001
+    def start(self):
+        trace.append(["start"])
+    def trusted(self):
+        return {"a": {}, "b": {}}
+    def stop(self):
+        trace.append(["stop"])
+
+def interrupted(seconds):
+    trace.append(["wait", seconds])
+    raise KeyboardInterrupt
+
+def prompt(text):
+    trace.append(["prompt", text])
+    return "\u001c 404040 \r"
+
+def request(state_dir, port, method, path, body=None):
+    trace.append(["request", str(state_dir), port, method, path, body])
+    return status, response
+
+getpass.getpass = prompt
+p.control_request = request
+p.PeerLink = Link
+p.time.sleep = interrupted
+
+for raw in sys.stdin:
+    argv, width, host, status, response, *suffix = json.loads(raw)
+    p.default_state_dir = lambda: home.joinpath(*suffix)
+    os.environ["COLUMNS"] = width
+    trace = []
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            if argv is None:
+                result = ["ok", p._control(home, 0, "GET", "/control/peers")]
+            else:
+                code = p.main(argv)
+                result = ["ok", [code, out.getvalue(), err.getvalue()]]
+        except SystemExit as e:
+            if argv is None:
+                result = ["SYSTEMEXIT", str(e)]
+            else:
+                if isinstance(e.code, int):
+                    code = e.code
+                else:
+                    print(str(e.code), file=err)
+                    code = 1
+                result = ["ok", [code, out.getvalue(), err.getvalue()]]
+        except Exception as e:
+            result = [type(e).__name__.upper(), str(e)]
+    print(json.dumps([result, trace]))

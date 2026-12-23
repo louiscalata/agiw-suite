@@ -1,5 +1,5 @@
-use crate::json::Value;
-use crate::mem_guard_common::{bytes_or_none, clean_text, gb, int_in, number, py_str};
+use crate::json::{PyStr, Value};
+use crate::mem_guard_common::{bytes_or_none, clean_text, gb, int_in, number, py_unicode};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
@@ -73,7 +73,7 @@ pub fn loaded_mac_models(models: &[Value]) -> (usize, Option<i128>) {
 pub fn group_consumers(
     rows: &[(i128, i128, String)],
     models: Option<&[Value]>,
-    simulators: Option<&[String]>,
+    simulators: Option<&[PyStr]>,
     gpu_alloc_bytes: Option<&Value>,
     top_other: i128,
 ) -> Vec<Value> {
@@ -89,7 +89,7 @@ pub fn group_consumers(
 pub fn decorate_consumers(
     base: &[Value],
     models: Option<&[Value]>,
-    simulators: Option<&[String]>,
+    simulators: Option<&[PyStr]>,
     gpu_alloc_bytes: Option<&Value>,
 ) -> Vec<Value> {
     let mut out = base.to_vec();
@@ -97,13 +97,13 @@ pub fn decorate_consumers(
     for row in &mut out {
         match row.get("group").expect("grouped row") {
             Value::String(group) if group == "ios-simulator" && !devices.is_empty() => {
-                let names = devices[..devices.len().min(3)].join(", ");
-                let label = format!("iOS Simulators ({names})");
+                let names = PyStr::join(&devices[..devices.len().min(3)], ", ");
+                let label = PyStr::from("iOS Simulators (") + &names + ")";
                 row.set(
                     "devices",
-                    Value::Array(devices.iter().cloned().map(Value::String).collect()),
+                    Value::Array(devices.iter().map(Value::string).collect()),
                 );
-                row.set("label", Value::String(label.chars().take(80).collect()));
+                row.set("label", Value::string(crate::json::text::take(&label, 80)));
             }
             Value::String(group) if group == "llm-server" => {
                 if let Some(models) = models {
@@ -111,7 +111,7 @@ pub fn decorate_consumers(
                     if !loaded.is_empty() {
                         row.set(
                             "models",
-                            Value::Array(loaded.into_iter().map(Value::String).collect()),
+                            Value::Array(loaded.into_iter().map(Value::string).collect()),
                         );
                     }
                     let (count, total) = loaded_mac_models(models);
@@ -181,7 +181,7 @@ pub fn group_rows(rows: &[(i128, i128, String)], top_other: i128) -> Vec<Value> 
         .map(|(group, label, resident, count)| {
             Value::object(vec![
                 ("group", Value::string(group)),
-                ("label", Value::String(label)),
+                ("label", Value::string(label)),
                 ("residentBytes", Value::integer(resident)),
                 ("processCount", Value::integer(count)),
             ])
@@ -192,10 +192,10 @@ pub fn group_rows(rows: &[(i128, i128, String)], top_other: i128) -> Vec<Value> 
 }
 
 // mem_guard_consumers.py: def describe_consumer(row)
-pub fn describe_consumer(row: &Value) -> String {
-    let label = py_str(row.get("label"));
+pub fn describe_consumer(row: &Value) -> PyStr {
+    let label = py_unicode(row.get("label"));
     let resident = number(row.get("residentBytes"));
-    let mut text = format!("{label} about {}", gb(resident));
+    let mut text = label + " about " + gb(resident).as_str();
     if let Some(count) = int_in(row.get("loadedModelCount"), 1, 1 << 16) {
         let plural = if count == 1 { "" } else { "s" };
         let size = match bytes_or_none(row.get("loadedModelBytes")) {
@@ -247,12 +247,12 @@ pub fn route_roles(route_pair: Option<&Value>) -> HashMap<String, &'static str> 
 }
 
 // mem_guard_consumers.py: def _route_candidates(models)
-pub fn route_candidates<'a>(models: impl IntoIterator<Item = &'a Value>) -> HashSet<String> {
+pub fn route_candidates<'a>(models: impl IntoIterator<Item = &'a Value>) -> HashSet<PyStr> {
     models
         .into_iter()
         .filter(|model| loaded_on_mac(model))
         .map(|model| {
-            py_str(
+            py_unicode(
                 model
                     .get("modelKey")
                     .filter(|key| key.truthy())

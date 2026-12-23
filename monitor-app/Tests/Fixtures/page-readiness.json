@@ -1,0 +1,15 @@
+{
+  "action": "readiness-status",
+  "readOnly": true,
+  "status": "observed",
+  "reasonCode": "cached_observations",
+  "sampledAt": 100,
+  "ageSeconds": 3,
+  "setupState": "invalid",
+  "inferenceReadiness": "unknown",
+  "machines": [
+    {"platform": "mac", "state": "up", "reasonCode": "observed"},
+    {"platform": "windows", "state": "down", "reasonCode": "unreachable"}
+  ],
+  "message": "Cached status only. No readiness command or model inference was run; no receipt was written."
+}

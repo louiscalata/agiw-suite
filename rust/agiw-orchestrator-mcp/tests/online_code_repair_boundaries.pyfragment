@@ -1,0 +1,59 @@
+import contextlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+_, checkout, case, arg = sys.argv
+sys.path.insert(0, checkout)
+import online_code_repair as m
+
+root = Path(arg)
+if case == "clock":
+    with patch.object(time, "time", return_value=float(arg)):
+        result = [time.time(), m.read_only_diagnosis(None, {}, now=time.time())["status"],
+                  m.OnlineCodeRepair(runner=lambda *a: None).read()["status"]]
+elif case == "listing":
+    with (patch.object(m, "_find_lms", return_value=arg),
+          patch.object(m, "_bounded_command", return_value="[]") as run):
+        listing = m.lms_ps_listing()
+    result = [run.call_args.args[0], run.call_args.kwargs["limit"], run.call_args.kwargs["timeout"], listing]
+elif case == "lms":
+    with (patch.object(m, "_find_lms", return_value=str(root / ".lmstudio/bin/lms")),
+          patch.object(m, "_bounded_command", return_value='{"running":false}') as run):
+        stopped = m._local_server_stopped()
+    result = [run.call_args.args[0], run.call_args.kwargs["limit"], run.call_args.kwargs["timeout"], stopped]
+elif case == "launcher":
+    with (patch.object(m, "LAUNCHER", root / "bin/initiate-online-code-mode"),
+          patch.object(m, "_run_bounded", return_value=m.CommandResult(0, b"ok")) as run):
+        reply = m.launcher_runner(m.ROUTE_STATUS, None, 5.0)
+    result = [*run.call_args.args, reply.returncode, reply.stdout.decode()]
+else:
+    action = "off" if case == "off" else "on"
+    info = SimpleNamespace(st_mode=stat.S_IFREG | 0o700, st_uid=os.getuid())
+    repair = m.OnlineCodeRepair(l2_open=True, pc_llm=root / "bin/pc-llm", runner=lambda *a: None)
+    repair._guard_windows_reader = True
+    lock = m._WINDOWS_WORKER_IO_LOCK
+    steps = []
+    repair._step = lambda name, state: steps.append([name, state, lock.locked()])
+    with (patch.object(Path, "lstat", return_value=info), patch.object(os, "access", return_value=True),
+          patch.object(m, "hold_windows_worker_probe", return_value=contextlib.nullcontext(True)),
+          patch.object(m, "_windows_worker_reader_blocked", return_value=False),
+          patch.object(m, "_run_bounded") as run):
+        if case == "timeout":
+            run.side_effect = subprocess.TimeoutExpired(["pc-llm"], 150)
+        else:
+            run.return_value = m.CommandResult(0, json.dumps({"state": action}).encode())
+        try:
+            outcome = repair._headless(action)
+        except m._Stop as exc:
+            outcome = [type(exc).__name__.upper(), exc.status, exc.message]
+    argv, data, timeout = run.call_args.args
+    result = [argv, data, float(timeout), steps, outcome, lock.locked()]
+print(json.dumps(result))

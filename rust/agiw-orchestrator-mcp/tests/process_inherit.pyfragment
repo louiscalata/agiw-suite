@@ -1,0 +1,6 @@
+import os
+import sys
+
+for fd in (9, 50, 51):
+    os.dup2(0, fd, inheritable=True)
+os.execv(sys.argv[1], sys.argv[1:])

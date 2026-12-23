@@ -1,0 +1,46 @@
+import io, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+import peer_link as p
+root=Path(sys.argv[2])/"server"
+link=p.PeerLink(root,"mac","fixture",lambda: {},allow_loopback=True)
+trusted = "00000000-0000-4000-8000-000000000002"
+link.store.pin(trusted, "two", "windows", bytes(32))
+assert trusted in link.trusted()
+
+class OpenClient(io.BytesIO):
+    def readline(self, *args):
+        line = super().readline(*args)
+        assert line, "unexpected read from open client"
+        return line
+
+    def read(self, size=-1):
+        if data.endswith("X-Failed-Body: yes\r\n\r\n"):
+            raise TimeoutError("timed out")
+        return super().read(size)
+
+class Socket:
+    def makefile(self,*args):
+        return OpenClient(data.encode("latin-1"))
+    def sendall(self,raw):
+        output.write(raw)
+    def settimeout(self,delay):
+        pass
+
+for line in sys.stdin:
+    data=json.loads(line)
+    output=io.BytesIO()
+    invalid_signature = (f"X-Agiw-Node: {trusted}\r\nX-Agiw-Ts: 1700000000.125\r\n"
+                         f"X-Agiw-Nonce: {'1' * 32}\r\nX-Agiw-Sig: é\r\n") in data
+    with patch.object(p.time,"time",return_value=1700000000.125):
+        try:
+            p.LinkHandler(Socket(),("127.0.0.1",0),SimpleNamespace(link=link))
+        except TypeError as exc:
+            assert invalid_signature
+            assert str(exc) == "comparing strings with non-ASCII characters is not supported"
+            assert output.getvalue() == b""
+        else:
+            assert not invalid_signature
+    print(json.dumps(output.getvalue().decode("latin-1")))

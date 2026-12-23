@@ -1,0 +1,16 @@
+import json
+import signal
+import sys
+from pathlib import Path
+
+signal.alarm(60)
+sys.path.insert(0, sys.argv[1])
+import peer_feed
+
+app = Path(sys.argv[2]) / "app"
+app.mkdir()
+for line in sys.stdin:
+    prefix, extra, codec = json.loads(line)
+    body = "<plist><dict><key>CFBundleShortVersionString</key><string>1.2</string>"
+    (app / "Info.plist").write_bytes((prefix + body + extra + "</dict></plist>").encode(codec))
+    print(json.dumps(peer_feed.app_version(app)), flush=True)

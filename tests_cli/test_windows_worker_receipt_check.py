@@ -117,6 +117,18 @@ class ReceiptCheckTests(unittest.TestCase):
             self.assertNotIn("SECRET_FIXTURE", out.getvalue())
             self.assertFalse(json.loads(out.getvalue())["admission"])
 
+    def test_deep_heartbeat_is_malformed(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td).resolve() / "deep"
+            p.write_text("[" * 12000 + "0" + "]" * 12000)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["--receipt", str(p), "--expected-model", "x"]), 2)
+            report = json.loads(out.getvalue())
+            self.assertEqual(report["status"], "NOT_RUN")
+            self.assertEqual(report["reason"], "input-unreadable-unsafe-or-malformed")
+            self.assertFalse(report["admission"])
+
     def test_cli_malformed_redacted(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td).resolve() / "bad"

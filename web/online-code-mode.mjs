@@ -99,11 +99,14 @@ export function onlineCodeModeView(mode, { feedFresh = false, paused = false, re
     : unfinished ? 'unfinished' : 'unknown';
   const running = observed ? count(mode.runCounts?.running) : 0, queued = observed ? count(mode.runCounts?.queued) : 0;
   const unresolvedRuns = observed ? count(mode.runCounts?.unresolved) : 0;
-  const countsComplete = observed && mode.runCountsComplete !== false && mode.runsTruncated !== true;
+  const countsComplete = complete && mode.runCountsComplete !== false
+    && mode.runCounts?.running === running && mode.runCounts?.queued === queued;
+  const partialCounts = observed && !countsComplete && (mode.runCounts != null || mode.runCountsComplete === false || mode.runsTruncated === true);
+  const countsConflict = processing && countsComplete && mode.runCounts?.running === 0 && mode.runCounts?.queued === 0;
   const several = processing && countsComplete && running + queued > 1;
   // Only queued runs (waiting for admission or a lane): listed and active, but nothing is running work yet,
   // so the copy never says "processing" and the tab never blinks.
-  const queuedOnly = processing && complete && running === 0 && queued > 0;
+  const queuedOnly = processing && countsComplete && running === 0 && queued > 0;
   const verb = queuedOnly ? 'queued' : 'processing';
   const client = processing && typeof mode.client === 'string' && mode.client.trim() ? mode.client.trim() : null;
   const chatId = processing && typeof mode.chatId === 'string' && mode.chatId.trim() ? mode.chatId.trim() : null;
@@ -116,35 +119,37 @@ export function onlineCodeModeView(mode, { feedFresh = false, paused = false, re
     : setupState === 'absent' ? 'Not checked recently'
       : setupState === 'expired' ? 'Receipt expired; readiness unverified'
         : setupState === 'invalid' ? 'Receipt invalid or unreadable' : 'Unknown';
-  const shownCount = (value, label) => complete ? `${value} ${label}` : value ? `at least ${value} ${label}` : `${label} unknown`;
+  const shownCount = (value, label) => countsComplete ? `${value} ${label}` : value ? `at least ${value} ${label}` : `${label} unknown`;
   const counts = `${shownCount(running, 'running')} · ${shownCount(queued, 'queued')}`;
   const taskLabel = installing ? 'Router install in progress'
-    : processing && !complete ? `Observed routed tasks · ${counts}`
+    : processing && partialCounts ? `Observed routed tasks · ${counts}`
       : several ? `Routed tasks ${verb} · ${counts}`
       : processing ? `Routed task ${verb}`
         : unfinished ? unresolvedRuns > 1 ? `${countsComplete ? '' : 'At least '}${unresolvedRuns} unfinished router tasks` : 'Unfinished router task'
           : idle || ready || (complete && mode.taskState === 'idle') ? 'Idle; no active route' : 'Unknown';
-  const idleLabel = idle ? setupState === 'expired' ? 'Task idle · setup receipt expired'
+  const idleLabel = idle || ready ? setupState === 'expired' ? 'Task idle · setup receipt expired'
     : setupState === 'invalid' ? 'Task idle · setup receipt invalid'
       : setupState === 'fresh' ? `Task idle · setup checked${age === null ? '' : ` ${age}s ago`}`
         : 'Task idle · setup not checked recently' : null;
   const label = installing ? 'Router install in progress'
-    : processing && !complete ? `Observed routed tasks · ${counts}`
+    : processing && partialCounts ? `Observed routed tasks · ${counts}`
       : several ? `Routed tasks ${verb} · ${counts}`
       : processing ? `Routed task ${verb}${attribution ? ` · ${attribution}` : ''}`
         : unfinished ? 'Unfinished router task'
-          : idle ? idleLabel
-            : ready ? `Task idle · setup checked${age === null ? '' : ` ${age}s ago`}`
-              : 'Online Code Mode · Unknown';
+          : idleLabel || 'Online Code Mode · Unknown';
   return {
-    state, label, taskLabel, setupLabel, client, chatId,
+    state: countsConflict ? 'unknown' : state, countsConflict,
+    label: countsConflict ? 'Route evidence inconsistent' : label,
+    taskLabel: countsConflict ? 'Route evidence inconsistent' : taskLabel, setupLabel, client, chatId,
     routeId: processing || unfinished ? routeId : null,
     evidence: observed && typeof mode.evidence === 'string' && mode.evidence.trim()
       ? mode.evidence.trim() : 'No fresh Online Code Mode evidence available.',
     observedAt: observed && typeof mode.observedAt === 'string' ? mode.observedAt : null,
-    blinking: processing && !queuedOnly && mode.blinking === true && !paused && !reducedMotion,
-    queuedOnly,
-    runCounts: { running: observed && !complete && running === 0 ? null : running, queued: observed && !complete && queued === 0 ? null : queued, unresolved: observed && !complete && unresolvedRuns === 0 ? null : unresolvedRuns },
+    blinking: processing && !countsConflict && (!partialCounts || running > 0) && !queuedOnly && mode.blinking === true && !paused && !reducedMotion,
+    queuedOnly, partialCounts,
+    runCounts: { running: observed && !countsComplete && running === 0 ? null : running,
+      queued: observed && !countsComplete && queued === 0 ? null : queued,
+      unresolved: observed && !countsComplete && unresolvedRuns === 0 ? null : unresolvedRuns },
     countsLabel: counts,
     runCountsComplete: countsComplete,
     runRows: observed ? routeRunRows(mode) : [],

@@ -1,0 +1,14 @@
+import json
+import os
+import sys
+from pathlib import Path
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import jev_connection
+
+for raw in json.load(sys.stdin):
+    root = Path(os.fsdecode(bytes(raw)))
+    jev_connection.__file__ = str(root / "jev_connection.py")
+    helper = jev_connection._default_helper()
+    print(json.dumps(None if helper is None else list(os.fsencode(helper))))

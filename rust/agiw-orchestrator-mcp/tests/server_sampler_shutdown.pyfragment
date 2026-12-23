@@ -1,0 +1,147 @@
+import gc, json, signal, socket, subprocess, sys, threading, time, weakref
+from pathlib import Path
+from types import SimpleNamespace as Box
+from unittest.mock import patch
+
+signal.alarm(60)
+sys.path.insert(0,sys.argv[1])
+import server
+from durable_model_journal import DurableModelJournal
+
+now = 1700000000.0
+time.time = lambda: now
+socket.getfqdn = lambda addr: addr
+server.BundledComponents = server.JevConnection = Box
+server.mac_online_code_controls_enabled = lambda: False
+
+def forbidden(*args, **kw):
+    raise AssertionError("outside reader")
+
+socket.create_connection = subprocess.Popen = forbidden
+server.mac_gpu = lambda: (None, dict(id="mac-gpu", state="unavailable"))
+server.memory_sample = lambda *a: ({}, dict(id="mem-guard", state="unavailable"))
+server.remote_machines.load_config = lambda: None
+server.tunnel_targets = lambda *a: (None, [])
+server.load_config = lambda: {}
+server.attach = lambda *a, **kw: None
+server.collect_clients = lambda: ([], [])
+server.collect_activity = lambda **kw: dict(sources=[])
+server.model_control_capability = lambda: {}
+
+def monitor(store, live=False):
+    if live:
+        return server.MonitorServer(("127.0.0.1",0),store)
+    with patch.object(server.ThreadingHTTPServer,"__init__",return_value=None):
+        return server.MonitorServer(("127.0.0.1",0),store)
+
+def state(controller):
+    row = controller.read()
+    if row["operationId"]:
+        row["operationId"] = "current"
+    return row
+
+def operations(case, initial, fresh, stale):
+    entered, release = threading.Event(), threading.Event()
+    store = server.SnapshotStore()
+    store.publish(initial)
+    def run(*args):
+        if case == "running":
+            entered.set()
+            assert release.wait(5)
+        if case == "settled":
+            store.publish(fresh)
+            return
+        raise OSError("fixture")
+    owner = monitor(store)
+    owner.model_control = server.ModelControl(store, runner=run)
+    controller = owner.model_control
+    try:
+        if case != "idle":
+            controller.request("unload", "m")
+            if case == "running":
+                assert entered.wait(3)
+            else:
+                assert controller.join(3)
+        del owner
+        result = [state(controller)]
+        current = controller.read()["operationId"]
+        for operation in (stale, current):
+            try:
+                controller.reconcile(operation)
+                result.append(None)
+            except server.ControlError as exc:
+                result.append(["CONTROLERROR",str(exc)])
+        result.append(state(controller))
+        if case == "running":
+            controller.cancel()
+            start = time.monotonic()
+            result.append(controller.join(.45))
+            assert .4 <= time.monotonic() - start < 1.5
+        return result
+    finally:
+        release.set()
+        assert controller.join(3)
+
+def shutdown(live, fresh):
+    path = Path.home() / "python-journal"
+    journal = DurableModelJournal(path)
+    journal.provision_new()
+    args = dict(operation_id="a"*32, action="unload", model_id="m", model_key="m")
+    journal.begin(**args,started_at=now-2)
+    journal.finish(**args,generation=1,finished_at=now-1,cleanup_confirmed=True)
+    store = server.SnapshotStore()
+    owner = monitor(store,live)
+    owner.model_control = server.ModelControl(store,journal_path=path)
+    controller = owner.model_control
+    ref = weakref.ref(owner)
+    entered, release, stop = threading.Event(),threading.Event(),threading.Event()
+    seen = []
+    def snapshot():
+        entered.set()
+        assert release.wait(6)
+        seen.append(state(controller))
+        return fresh
+    server.collect_snapshot = snapshot
+    if live:
+        address = owner.server_address
+        listener = threading.Thread(target=owner.serve_forever,args=(.025,),daemon=True)
+        listener.start()
+    thread = threading.Thread(target=server.sample,args=(store,stop),kwargs=dict(model_controller=controller,guard=object()),daemon=True)
+    thread.start()
+    try:
+        assert entered.wait(3)
+        stop.set()
+        controller.cancel()
+        if live:
+            stopping = threading.Thread(target=owner.shutdown,daemon=True)
+            stopping.start()
+            stopping.join(3)
+            assert not stopping.is_alive()
+            listener.join(3)
+            assert not listener.is_alive()
+        assert controller.join(.45)
+        if live:
+            owner.server_close()
+        del owner
+        gc.collect()
+        assert ref() is None
+        if live:
+            with socket.socket() as sock:
+                sock.bind(address)
+    finally:
+        release.set()
+        thread.join(4)
+    assert not thread.is_alive()
+    row = store.read()
+    assert controller.read()["settlement"] == "confirmed"
+    return [*seen,state(controller),{key:row[key] for key in fields}]
+
+for line in sys.stdin:
+    signal.alarm(45)
+    case, initial, fresh, extra = json.loads(line)
+    if case in ("shutdown","live"):
+        fields = extra.split()
+        result = shutdown(case == "live", fresh)
+    else:
+        result = operations(case,initial,fresh,extra)
+    print(json.dumps(result),flush=True)

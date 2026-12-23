@@ -503,7 +503,6 @@ class LaneProcesses:
         self, ports: dict[int, str], *, record: bool = True
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
         """({lane_id: server process}, [callers], source) for lane ports {port: lane_id}."""
-        now = self.clock()
         try:
             rows = self.table_fn()
         except Exception as error:  # noqa: BLE001
@@ -521,6 +520,7 @@ class LaneProcesses:
         servers: dict[str, Any] = {}
         server_pids: set[int] = set()
         with self._lock:
+            now = self.clock()
             # The lanes are probed at 127.0.0.1, so only a listener on loopback (or every address) can be the
             # lane; one bound to 127.0.0.2 or a LAN address on the same port is another program.
             listeners = sorted(
@@ -682,14 +682,17 @@ class PairCensus:
 
     def __init__(self, images_fn=process_images, table_fn=tcp_table, clock=time.monotonic, ttl: float = 10.0):
         self.images_fn, self.table_fn, self.clock, self.ttl = images_fn, table_fn, clock, ttl
-        self._cached: tuple[float, dict[str, Any]] | None = None
+        self._generation = 0
+        self._cached: tuple[float, dict[str, Any], int] | None = None
         self._lock = threading.Lock()
 
     def sample(self) -> dict[str, Any]:
-        now = self.clock()
         with self._lock:
+            now = self.clock()
             if self._cached is not None and 0 <= now - self._cached[0] < self.ttl:
                 return self._cached[1]
+            self._generation += 1
+            generation = self._generation
         try:
             processes, uninspected = self.images_fn()
             rows = self.table_fn()
@@ -707,7 +710,9 @@ class PairCensus:
         except Exception as error:  # noqa: BLE001 - an unreadable census is unknown, not "PAIR stopped"
             census = {"ok": False, "error": type(error).__name__}
         with self._lock:
-            self._cached = (now, census)
+            if self._cached is not None and self._cached[2] > generation:
+                return self._cached[1]
+            self._cached = (now, census, generation)
         return census
 
 

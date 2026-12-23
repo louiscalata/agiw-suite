@@ -347,6 +347,24 @@ class SuiteMonitorTests(unittest.TestCase):
             suite_monitor.cached_suite()
         self.assertEqual(calls, [100.0])
 
+    def test_waiter_rejects_result_ready_just_after_its_deadline(self):
+        value = {"lanes": []}
+        deadline = suite_monitor.suite_request_deadline_seconds() - 0.5
+        # The remaining wait is positive, but the waiter resumes 1 ms late.
+        with (
+            mock.patch.object(suite_monitor, "_CACHE", {"at": 0.0, "value": None}),
+            mock.patch.object(suite_monitor, "collect_suite", return_value=value) as collect,
+            mock.patch.object(suite_monitor.time, "monotonic", return_value=100.0),
+        ):
+            with (
+                mock.patch.object(suite_monitor, "_wait_clock", side_effect=[0.0, 0.0, deadline + 0.001]),
+                self.assertRaises(TimeoutError),
+            ):
+                suite_monitor.cached_suite()
+            self.assertEqual(suite_monitor._CACHE["value"], value)
+            self.assertEqual(suite_monitor.cached_suite(), value)
+            collect.assert_called_once_with()
+
     def test_timed_out_group_keeps_a_placeholder_for_each_lane(self):
         gate = threading.Event()
 

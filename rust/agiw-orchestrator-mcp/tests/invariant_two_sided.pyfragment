@@ -1,0 +1,56 @@
+import json
+import sys
+import tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import invariant_two_sided as t
+
+def output(row):
+    print(json.dumps(row, allow_nan=False, separators=(",", ":")))
+
+def error(call, *args, **kwargs):
+    try:
+        call(*args, **kwargs)
+    except Exception as exc:
+        output([type(exc).__name__.upper(), str(exc)])
+    else:
+        raise AssertionError(call.__name__)
+
+def files(root):
+    output([[str(f.relative_to(root)), f.read_bytes().decode(), f.stat().st_mode & 0o777, f.stat().st_mtime]
+            for f in sorted(root.rglob("*")) if f.is_file()])
+
+def archive_case(root, age):
+    t.archive(root, age)
+    files(root)
+    file = root / "archive" / "done.json"
+    output([json.loads(file.read_text()), file.stat().st_mtime])
+    output(t.read_activity(root))
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    output(t.healthy(root, "baseline", "unused"))
+    (root / "archive").mkdir(mode=0o700)
+    (root / "receipts").mkdir(mode=0o700)
+    archive_case(root, 10)
+    archive_case(root, 301)
+    (root / "archive" / "done.json").unlink()
+    output(t.read_activity(root))
+error(t.emit, "test", None, {}, None, now=1)
+error(t.manifest, Path("missing"), {})
+error(t.archive, Path("missing"), 10)
+for row in t.generate():
+    output(row)
+for n, age, success, value, label, lane_age, cache_age in json.load(sys.stdin):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "archive").mkdir(mode=0o700)
+        (root / "receipts").mkdir(mode=0o700)
+        archive_case(root, age)
+        output(t.journal(n, age, success))
+        output(t.manifest(root, {"metrics": [{**t.METRIC, "stage": "draft" + label, "tok": value}]}, age))
+        files(root)
+        output(t.healthy(root, "alias-queued", value))
+        output(t.windows_healthy(root, 1 + n % 2, success, lane_age, cache_age))
+        output(t.emit("test", label, {}, value, success=success))
+

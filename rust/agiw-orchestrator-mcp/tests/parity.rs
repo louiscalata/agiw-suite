@@ -1,16 +1,18 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
+#[path = "parity/surrogates.rs"]
+mod surrogates;
 
 use agiw_orchestrator_mcp::free_pool_lane::{json_object, script_fields, PoolRefused};
-use agiw_orchestrator_mcp::json::{self, Parsed, Value};
+use agiw_orchestrator_mcp::json::{self, Parsed, PyStr, Value};
 use agiw_orchestrator_mcp::orchestrator::{ci_status, is_task_id, parse_plan_brief, slug};
 use agiw_orchestrator_mcp::python_str::{int_from_str, splitlines, strip};
 use agiw_orchestrator_mcp::secret_scan::{check_text, contains_secret, is_log_line, TextRefusal};
 use agiw_orchestrator_mcp::sha256::hexdigest;
-use fuzz_support::{soup, XorShift64Star};
-use std::io::Write;
+use fuzz_support::{soup, sweep_seed, XorShift64Star};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import hashlib, json, struct, sys
@@ -77,6 +79,7 @@ for line in sys.stdin:
     print(json.dumps(run(case["kind"], case["text"]), sort_keys=True, separators=(",", ":")), flush=False)
 "#;
 
+// CPython 3.13, Lib/pathlib/_local.py: def resolve(self, strict=False)
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -84,20 +87,8 @@ fn repository_root() -> PathBuf {
         .expect("repository root")
 }
 
-fn oracle(cases: &[(&'static str, String)]) -> Vec<String> {
-    let mut child = Command::new("python3")
-        .args([
-            "-I",
-            "-B",
-            "-c",
-            ORACLE,
-            repository_root().to_str().expect("UTF-8"),
-        ])
-        .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3 is installed");
+// CPython 3.13, Lib/subprocess.py: def communicate(self, input=None, timeout=None)
+fn oracle(cases: &[(&'static str, PyStr)]) -> Vec<String> {
     let mut input = String::new();
     for (kind, text) in cases {
         let case = Value::object(vec![
@@ -107,23 +98,29 @@ fn oracle(cases: &[(&'static str, String)]) -> Vec<String> {
         input.push_str(&json::dumps(&case, json::DUMPS_COMPACT));
         input.push('\n');
     }
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer =
-        std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed oracle"));
-    let output = child.wait_with_output().expect("oracle output");
-    drop(writer);
-    assert!(output.status.success(), "oracle failed");
-    String::from_utf8(output.stdout)
-        .expect("UTF-8")
-        .lines()
-        .map(str::to_string)
-        .collect()
+    oracle_batch::run(
+        Command::new(oracle_batch::python())
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                ORACLE,
+                repository_root().to_str().expect("UTF-8"),
+            ])
+            .env("PYTHONIOENCODING", "utf-8"),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
 }
 
+// CPython 3.13, Lib/json/__init__.py: def dumps(obj, **kw) with sort_keys=True
 fn sorted(value: &Value) -> String {
     json::dumps(value, json::DUMPS_COMPACT_SORTED)
 }
 
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn parse(text: &str) -> Value {
     match json::loads(text, json::LOADS) {
         Parsed::Value(value) => value,
@@ -131,6 +128,7 @@ fn parse(text: &str) -> Value {
     }
 }
 
+// tests/parity.rs, Python oracle: def code(function, *args)
 fn outcome(result: Result<Value, PoolRefused>) -> Value {
     match result {
         Ok(value) => Value::object(vec![("ok", value)]),
@@ -141,25 +139,27 @@ fn outcome(result: Result<Value, PoolRefused>) -> Value {
     }
 }
 
-fn rust_answer(kind: &str, text: &str) -> Value {
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
+fn rust_answer(kind: &str, raw: &PyStr) -> Value {
+    let text = || raw.as_str().expect("UTF-8 fixture");
     match kind {
-        "loads" => match json::loads(text, json::LOADS) {
+        "loads" => match json::loads(text(), json::LOADS) {
             Parsed::Value(value) => Value::object(vec![
                 (
                     "compact",
-                    Value::String(json::dumps(&value, json::DUMPS_COMPACT)),
+                    Value::string(json::dumps(&value, json::DUMPS_COMPACT)),
                 ),
                 (
                     "indent",
-                    Value::String(json::dumps(&value, json::DUMPS_INDENT_1)),
+                    Value::string(json::dumps(&value, json::DUMPS_INDENT_1)),
                 ),
                 ("truthy", Value::Bool(value.truthy())),
             ]),
             Parsed::Invalid => Value::object(vec![("invalid", Value::Bool(true))]),
             Parsed::TooDeep => Value::object(vec![("deep", Value::Bool(true))]),
         },
-        "secret" => Value::Bool(contains_secret(text)),
-        "check_text" => match check_text(text) {
+        "secret" => Value::Bool(contains_secret(raw)),
+        "check_text" => match check_text(raw) {
             None => Value::object(vec![("ok", Value::Null)]),
             Some(TextRefusal::SecretValue) => {
                 Value::object(vec![("refused", Value::string("SECRET_VALUE_REFUSED"))])
@@ -168,37 +168,49 @@ fn rust_answer(kind: &str, text: &str) -> Value {
                 Value::object(vec![("refused", Value::string("RAW_LOG_REFUSED"))])
             }
         },
-        "log_line" => Value::Bool(is_log_line(text)),
-        "json_object" => outcome(json_object(text).map(|found| {
-            Value::String(
+        "log_line" => Value::Bool(is_log_line(raw)),
+        "json_object" => outcome(json_object(text()).map(|found| {
+            Value::string(
                 found.map_or("null".to_string(), |v| json::dumps(&v, json::DUMPS_COMPACT)),
             )
         })),
-        "slug" => Value::String(slug(text)),
-        "task_id" => Value::Bool(is_task_id(text)),
-        "int" => match int_from_str(text) {
+        "slug" => Value::string(slug(raw)),
+        "task_id" => Value::Bool(is_task_id(raw)),
+        "int" => match int_from_str(text()) {
             None => Value::Null,
-            Some(n) if n.unsigned_abs() < 10u128.pow(30) => Value::String(n.to_string()),
+            Some(n) if n.unsigned_abs() < 10u128.pow(30) => Value::string(n.to_string()),
             Some(_) => Value::string("big"),
         },
-        "splitlines" => Value::Array(splitlines(text).into_iter().map(Value::string).collect()),
-        "strip" => Value::string(strip(text)),
+        "splitlines" => {
+            let lines = raw.splitlines();
+            if let Some(s) = raw.as_str() {
+                assert_eq!(lines, splitlines(s));
+            }
+            Value::Array(lines.into_iter().map(Value::string).collect())
+        }
+        "strip" => {
+            let trimmed = raw.strip();
+            if let Some(s) = raw.as_str() {
+                assert_eq!(trimmed, strip(s));
+            }
+            Value::String(trimmed)
+        }
         "plan_brief" => outcome(
-            parse_plan_brief(text).map(|v| Value::String(json::dumps(&v, json::DUMPS_COMPACT))),
+            parse_plan_brief(text()).map(|v| Value::string(json::dumps(&v, json::DUMPS_COMPACT))),
         ),
         "script_fields" => outcome(
-            script_fields(&parse(text))
-                .map(|v| Value::String(json::dumps(&v, json::DUMPS_COMPACT))),
+            script_fields(&parse(text()))
+                .map(|v| Value::string(json::dumps(&v, json::DUMPS_COMPACT))),
         ),
-        "ci_status" => outcome(ci_status(Some(&parse(text))).map(Value::string)),
+        "ci_status" => outcome(ci_status(Some(&parse(text()))).map(Value::string)),
         "float_bits" => {
             let bytes: Vec<u8> = (0..8)
-                .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex"))
+                .map(|i| u8::from_str_radix(&text()[2 * i..2 * i + 2], 16).expect("hex"))
                 .collect();
             let number = f64::from_le_bytes(bytes.try_into().expect("8 bytes"));
-            Value::String(json::dumps(&Value::Float(number), json::DUMPS_COMPACT))
+            Value::string(json::dumps(&Value::Float(number), json::DUMPS_COMPACT))
         }
-        "sha256" => Value::String(hexdigest(text.as_bytes())),
+        "sha256" => Value::string(hexdigest(text().as_bytes())),
         other => panic!("unknown kind {other}"),
     }
 }
@@ -252,10 +264,12 @@ fn random_json(rng: &mut XorShift64Star, depth: usize) -> String {
     format!("{}{}{}", ws(rng), body, ws(rng))
 }
 
+// CPython 3.13, Lib/json/encoder.py: def py_encode_basestring_ascii(s)
 fn encode(text: &str, out: &mut String) {
     json::encode_basestring_ascii(text, out);
 }
 
+// agiw/orchestrator_mcp.py: def _parse_plan_brief(output: str) -> dict[str, Any]
 fn plan_brief_candidate(rng: &mut XorShift64Star) -> String {
     let lanes = [
         "codex",
@@ -291,6 +305,7 @@ fn plan_brief_candidate(rng: &mut XorShift64Star) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
+// agiw/free_pool_lane.py: def _script_fields(data)
 fn script_fields_candidate(rng: &mut XorShift64Star) -> String {
     let token = |rng: &mut XorShift64Star| {
         [
@@ -344,6 +359,7 @@ fn script_fields_candidate(rng: &mut XorShift64Star) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
+// agiw/orchestrator_mcp.py: def _ci_status(rollup: Any) -> str
 fn ci_candidate(rng: &mut XorShift64Star) -> String {
     let words = [
         "\"SUCCESS\"",
@@ -388,6 +404,7 @@ fn ci_candidate(rng: &mut XorShift64Star) -> String {
     }
 }
 
+// agiw/orchestrator_mcp.py: ID_RE.fullmatch(text)
 fn task_id_candidate(rng: &mut XorShift64Star) -> String {
     let middle: String = (0..rng.below(44))
         .map(|_| *rng.choice(&['a', 'z', '0', '-', 'A', '_']))
@@ -404,9 +421,32 @@ fn task_id_candidate(rng: &mut XorShift64Star) -> String {
     format!("{stamp}-{middle}-{hex}")
 }
 
-fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
+fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, PyStr)> {
     let mut rng = XorShift64Star::new(seed);
-    let mut cases = Vec::new();
+    let mut cases = vec![
+        ("script_fields", r#"{"output_text":"\ud800","model":"demo","response_id":"r","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#.to_owned()),
+        ("plan_brief", r#"{"title":"\ud800","goal":"g","steps":["s"],"acceptance":["a"],"risks":[],"lane_hint":"human"}"#.to_owned()),
+        ("json_object", r#"{"\ud800":1,"\ud801":2}"#.to_owned()),
+    ];
+    let Value::String(lone) = &mut parse(r#""\ud800""#) else {
+        panic!("string fixture")
+    };
+    let lone = std::mem::take(lone);
+    let mut mixed = vec![
+        ("strip", PyStr::from(" ") + &lone + " "),
+        ("splitlines", PyStr::from("\r\n") + &lone + "\u{2028}"),
+        ("secret", lone.clone() + "token=aaaaaaaaaaaaaaaa"),
+        ("log_line", PyStr::from("INFO") + &lone),
+        ("log_line", PyStr::from(r#"{"level":""#) + &lone + r#""}"#),
+        ("check_text", (PyStr::from("INFO") + &lone + "\n").repeat(5)),
+        ("slug", PyStr::from("abc") + &lone + "xyz"),
+        ("task_id", "20261214T115211Z-abc-xyz-abcdef".into()),
+        (
+            "task_id",
+            PyStr::from("20261214T115211Z-abc") + &lone + "xyz-abcdef",
+        ),
+    ];
     for _ in 0..per_kind {
         cases.push(("loads", random_json(&mut rng, 0)));
         cases.push(("loads", soup(&mut rng, 8)));
@@ -456,6 +496,14 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
             cases.push(("float_bits", format!("{:016x}", bits.swap_bytes())));
         }
     }
+    let mut random = XorShift64Star::new(seed ^ 0x5d80);
+    for _ in 0..per_kind {
+        let mut value = PyStr::from(soup(&mut random, 8));
+        value.push_codepoint(0xd800 + random.below(0x800) as u32);
+        value.push_str(&soup(&mut random, 8));
+        mixed.push(("strip", value.clone()));
+        mixed.push(("splitlines", value));
+    }
     cases.push((
         "loads",
         "[".repeat(json::DEPTH_LIMIT) + &"]".repeat(json::DEPTH_LIMIT),
@@ -467,9 +515,14 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, String)> {
     cases.push(("loads", "1".repeat(4300)));
     cases.push(("loads", "1".repeat(4301)));
     cases
+        .into_iter()
+        .map(|(kind, s)| (kind, PyStr::from(s)))
+        .chain(mixed)
+        .collect()
 }
 
 #[test]
+// CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn rust_matches_python_on_fuzzed_inputs() {
     python_version::require_python();
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
@@ -523,6 +576,7 @@ fn rust_matches_python_on_fuzzed_inputs() {
 }
 
 #[test]
+// CPython 3.13, Objects/unicodeobject.c: str.isspace(), str.isalnum(), str.isdecimal(), str.isprintable()
 fn unicode_tables_match_python() {
     python_version::require_python();
     let script = "import sys\nfor c in range(sys.maxunicode + 1):\n    s = chr(c)\n    sys.stdout.write('%d%d%d%d\\n' % (s.isspace(), s.isalnum(), s.isdecimal(), s.isprintable()))\n";
@@ -548,6 +602,7 @@ fn unicode_tables_match_python() {
 }
 
 #[test]
+// CPython 3.13, Lib/urllib/parse.py: def _checknetloc(netloc)
 fn nfkc_netloc_separators_match_python() {
     python_version::require_python();
     let script = "import unicodedata\nprint(' '.join(str(c) for c in range(0x80, 0x110000) if not 0xd800 <= c < 0xe000 and any(x in unicodedata.normalize('NFKC', chr(c)) for x in '/?#@:')))";
@@ -567,13 +622,13 @@ fn nfkc_netloc_separators_match_python() {
 }
 
 #[test]
+// CPython 3.13, Lib/ipaddress.py: def ip_address(address)
 fn ip_address_matches_python_ipaddress() {
     python_version::require_python();
     const PARTS: [&str; 22] = [
         "1", "0", "00", "127", "255", "256", "ffff", "FFFF", "fffff", "a", "g", ":", "::", ".",
         "%", "%lo0", "/", "0.0.1", "7f00", "١", "", "1.2.3.4",
     ];
-    let mut rng = XorShift64Star::new(0x1BAD_DE55);
     let mut candidates: Vec<String> = [
         "127.0.0.1",
         "::1",
@@ -598,28 +653,24 @@ fn ip_address_matches_python_ipaddress() {
     .iter()
     .map(|text| text.to_string())
     .collect();
-    for _ in 0..20000 {
-        let count = 1 + rng.below(12);
-        candidates.push((0..count).map(|_| *rng.choice(&PARTS)).collect());
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        let mut rng = XorShift64Star::new(0x1BAD_DE55 ^ sweep);
+        for _ in 0..20000 {
+            let count = 1 + rng.below(12);
+            candidates.push((0..count).map(|_| *rng.choice(&PARTS)).collect());
+        }
     }
     let script = "import ipaddress, sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        a = ipaddress.ip_address(line)\n        print(a.version, int(a.is_loopback))\n    except ValueError:\n        print('-')\n";
-    let mut child = Command::new("python3")
-        .args(["-I", "-c", script])
-        .env("PYTHONIOENCODING", "utf-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3");
     let input = candidates.join("\n");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
-    let output = child.wait_with_output().expect("python output");
-    drop(writer);
-    let expected: Vec<String> = String::from_utf8(output.stdout)
-        .expect("UTF-8")
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let expected: Vec<String> = oracle_batch::run(
+        Command::new(oracle_batch::python())
+            .args(["-I", "-c", script])
+            .env("PYTHONIOENCODING", "utf-8"),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
     assert_eq!(expected.len(), candidates.len());
     use agiw_orchestrator_mcp::ip_address::{ip_address, IpAddress};
     for (candidate, python) in candidates.iter().zip(&expected) {
@@ -633,13 +684,20 @@ fn ip_address_matches_python_ipaddress() {
 }
 
 #[test]
+// CPython 3.13, Lib/encodings/utf_8.py: def decode(input, errors="strict")
 fn utf8_decode_matches_python_unicode_decode_error() {
     python_version::require_python();
+    for sweep in std::iter::once(0).chain(sweep_seed()) {
+        check_utf8_decode(XorShift64Star::new(0x00C0_DEC5 ^ sweep));
+    }
+}
+
+// CPython 3.13, Lib/encodings/utf_8.py: def decode(input, errors="strict")
+fn check_utf8_decode(mut rng: XorShift64Star) {
     const PIECES: [&[u8]; 16] = [
         b"a", b"\x80", b"\xbf", b"\xc0", b"\xc1", b"\xc2", b"\xdf", b"\xe0", b"\xed", b"\xef",
         b"\xf0", b"\xf4", b"\xf5", b"\xff", b"\xa0", b"\x9f",
     ];
-    let mut rng = XorShift64Star::new(0x00C0_DEC5);
     let mut candidates: Vec<Vec<u8>> = Vec::new();
     for _ in 0..20000 {
         let count = 1 + rng.below(6);
@@ -650,12 +708,6 @@ fn utf8_decode_matches_python_unicode_decode_error() {
         );
     }
     let script = "import sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        print('OK', bytes.fromhex(line).decode('utf-8').encode('utf-8').hex())\n    except UnicodeDecodeError as exc:\n        print(exc)\n";
-    let mut child = Command::new("python3")
-        .args(["-I", "-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("python3");
     let input = candidates
         .iter()
         .map(|bytes| {
@@ -666,15 +718,13 @@ fn utf8_decode_matches_python_unicode_decode_error() {
         })
         .collect::<Vec<String>>()
         .join("\n");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).expect("feed"));
-    let output = child.wait_with_output().expect("python output");
-    drop(writer);
-    let expected: Vec<String> = String::from_utf8(output.stdout)
-        .expect("UTF-8")
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let expected: Vec<String> = oracle_batch::run(
+        Command::new(oracle_batch::python()).args(["-I", "-c", script]),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
     assert_eq!(expected.len(), candidates.len());
     let mut failures = 0;
     for (candidate, python) in candidates.iter().zip(&expected) {
@@ -693,4 +743,53 @@ fn utf8_decode_matches_python_unicode_decode_error() {
         assert_eq!(&rust, python, "{candidate:02x?}");
     }
     assert!(failures > 10000, "{failures}");
+}
+
+#[test]
+// CPython 3.13, Lib/ipaddress.py: def _ip_int_from_string(cls, ip_str)
+fn ipv6_group_skips_match_python() {
+    python_version::require_python();
+
+    let mut candidates = vec![
+        "::".to_string(),
+        "::1".to_string(),
+        "1::".to_string(),
+        "1:2:3:4:5:6:7:8".to_string(),
+        "0:0:0:0:0:0:0:0".to_string(),
+        "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".to_string(),
+        "::ffff:1.2.3.4".to_string(),
+    ];
+    for hi in 0..=8 {
+        for lo in 0..=8 {
+            let hi_groups: Vec<String> = (1..=hi).map(|n| format!("{n:x}")).collect();
+            let lo_groups: Vec<String> = ((hi + 1)..=(hi + lo)).map(|n| format!("{n:x}")).collect();
+            let text = match (hi_groups.is_empty(), lo_groups.is_empty()) {
+                (true, true) => "::".to_string(),
+                (true, false) => format!("::{}", lo_groups.join(":")),
+                (false, true) => format!("{}::", hi_groups.join(":")),
+                (false, false) => format!("{}::{}", hi_groups.join(":"), lo_groups.join(":")),
+            };
+            candidates.push(text);
+        }
+    }
+
+    let script = "import ipaddress, sys\nfor line in sys.stdin.read().split('\\n'):\n    try:\n        print(str(int(ipaddress.IPv6Address(line))))\n    except ValueError:\n        print('-')\n";
+    let input = candidates.join("\n");
+    let expected: Vec<String> = oracle_batch::run(
+        Command::new(oracle_batch::python())
+            .args(["-I", "-c", script])
+            .env("PYTHONIOENCODING", "utf-8"),
+        &input,
+    )
+    .lines()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(expected.len(), candidates.len());
+
+    for (text, expected) in candidates.iter().zip(expected.iter()) {
+        let actual = agiw_orchestrator_mcp::ip_address::ipv6_from_string(text)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        assert_eq!(&actual, expected, "mismatch for {text:?}");
+    }
 }

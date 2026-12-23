@@ -1,0 +1,11 @@
+import json
+from agiw.fleet_windows_admission import BoundEvidence
+
+for line in sys.stdin:
+    proof = json.loads(line)
+    try:
+        BoundEvidence(**proof)
+    except TypeError as error:
+        print(json.dumps(f"{type(error).__name__}: {error}".encode("utf-8", "backslashreplace").decode("utf-8")))
+    else:
+        print("null")

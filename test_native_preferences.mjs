@@ -249,13 +249,28 @@ test('later navigation failures and a lost web process recover; cancelled and po
   const rule = between('    static func recoversFromNavigationFailure(', '    /// Document-start script');
   assert.match(rule, /if code == NSURLErrorCancelled \{ return false \}/);
   assert.match(rule, /if domain == "WebKitErrorDomain" && code == 102 \{ return false \}/);
+  const body = signature => between(signature, '\n    }').slice(signature.length)
+    .split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('//'));
+  for (const callback of ['didFailProvisionalNavigation', 'didFail']) {
+    assert.deepEqual(body(`    func webView(_ webView: WKWebView, ${callback} _: WKNavigation!, withError error: Error) {`), [
+      'navigationFailed(webView, error: error)',
+    ]);
+  }
+  assert.deepEqual(body('    private func navigationFailed(_ webView: WKWebView, error: Error) {'), [
+    'let failure = error as NSError',
+    'guard MonitorShellPolicy.recoversFromNavigationFailure(domain: failure.domain, code: failure.code) else { return }',
+    'recoverPage(webView)',
+  ]);
   const failed = between('    private func navigationFailed(_ webView: WKWebView', '    private func controller(for webView');
-  assert.match(failed, /MonitorShellPolicy\.recoversFromNavigationFailure\(domain: failure\.domain, code: failure\.code\)/);
   // The first-load guard is gone from failure handling: any main-frame navigation may recover.
   assert.doesNotMatch(failed, /activeNavigation/);
   assert.match(failed, /func webViewWebContentProcessDidTerminate\(_ webView: WKWebView\) \{ recoverPage\(webView\) \}/);
-  assert.match(failed, /controller\.expectedOrigin == origin,\n\s+origin != nil, serviceError == nil, !terminating/);
-  assert.match(failed, /controller\.navigationFailed\(\)\n\s+if observerHealthy, let origin = origin \{ controller\.retryIfNeeded\(origin\) \}/);
+  assert.deepEqual(body('    fileprivate func recoverPage(_ webView: WKWebView) {'), [
+    'guard let origin = origin, let controller = controller(for: webView), controller.expectedOrigin == origin,',
+    'serviceError == nil, !terminating, !controller.needsRetry else { return }',
+    'controller.navigationFailed()',
+    'controller.retryIfNeeded(origin)',
+  ]);
   // Showing the page still requires the load the shell itself started.
   const finished = between('didFinish navigation: WKNavigation!) {', 'didFailProvisionalNavigation');
   assert.match(finished, /controller\.activeNavigation === navigation/);

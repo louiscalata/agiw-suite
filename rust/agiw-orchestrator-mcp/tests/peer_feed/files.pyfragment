@@ -1,0 +1,40 @@
+def run(case):
+    op, *args = case
+    if op == "config":
+        return feed.load_config(home / args[0]) if args else feed.load_config()
+    if op == "options":
+        return feed.link_options(args[1], args[2], home / args[0])
+    if op == "write":
+        return feed.write_presence(args[1], home / "python" / args[0], require_mount=args[2])
+    if op == "anchor":
+        return str(feed._share_anchor(Path(args[0]), Path(args[1]) if args[1] else None))
+    if op == "refused":
+        return feed._refused_folder(OSError(args[0], "fixture"))
+    if op == "pairs":
+        return feed._no_duplicate_keys(args[0])
+    if op == "constant":
+        return feed._reject_constant(args[0])
+    if op == "below":
+        fd = feed._open_below(home, Path(args[0]).parts)
+    elif op == "dirs":
+        fd = feed._open_dirs(home, Path(args[0]).parts)
+    elif op == "sweep":
+        fd = os.open(home / "python" / args[0], os.O_RDONLY)
+    else:
+        fd = os.open(home / args[0], os.O_RDONLY)
+    try:
+        if op in ("below", "dirs"):
+            return os.fstat(fd).st_ino
+        if op == "sweep":
+            return feed._sweep_own_temps(fd, args[1], args[2])
+        if op == "names":
+            return feed._peer_names(fd)
+        if op == "read":
+            return feed._read_at(fd, args[1]).decode("ascii")
+        if op == "extended":
+            return feed._fd_has_extended_acl(fd)
+        if op == "acl":
+            return feed._config_acl_problem(fd)
+        raise AssertionError(op)
+    finally:
+        os.close(fd)

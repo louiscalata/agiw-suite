@@ -142,3 +142,10 @@ test('the page paints the capacity block with plain words and makes no request',
   assert.match(text(capacity), /Windows PC · GPU 0 · NVIDIA GeForce RTX 3080/);
   assert.match(text(capacity), /NOT AVAILABLE YET/);
 });
+
+test('The adapter limit counts only valid names', () => {
+  const pcGpus = [null, {name: ' '}, {name: 'bad\nname'}, ...Array.from({length: 9}, (_, i) => ({name: 'GPU ' + i}))];
+  const groups = machineCapacity({host: 'windows', sampledAt: now, pcGpus}, {fresh: true, now});
+  assert.deepEqual(groups.slice(0, -1).map(group => group.title),
+    Array.from({length: 8}, (_, i) => 'This PC · GPU · GPU ' + i));
+});

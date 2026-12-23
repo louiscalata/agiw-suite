@@ -1,0 +1,24 @@
+import json, sys
+from unittest.mock import Mock, patch
+sys.path.insert(0, sys.argv[1])
+import model_control as m
+
+for line in sys.stdin:
+    deny = json.loads(line)
+    op = m._Operation("op")
+    child = Mock(pid=42, returncode=None)
+    child.wait.side_effect = lambda **kwargs: setattr(child, "returncode", -9)
+    def signal(*args):
+        assert not child.stdout.close.called
+        if deny:
+            raise PermissionError(1, "denied")
+    with (patch.object(m, "_find_lms", return_value="/fake"),
+          patch.object(m.subprocess, "Popen", return_value=child),
+          patch.object(m.selectors, "DefaultSelector") as selector,
+          patch.object(m.os, "killpg", signal)):
+        selector.return_value.register.side_effect = lambda *args: op.cancel()
+        try:
+            m._run_cli("unload", "m", operation=op)
+        except Exception as error:
+            print(json.dumps([type(error).__name__, True, child.wait.called, child.stdout.close.called,
+                              op.cleanup_failed, op.process is None]), flush=True)

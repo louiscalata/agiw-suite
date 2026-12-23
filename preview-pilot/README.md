@@ -66,6 +66,8 @@ The pilot and its programs accept any worker id listed in `preview-pilot/fleet-w
 
 When the finish reason isn't `stop`, or the content won't parse, the receipt's `authorEvidence` includes `outputSample`: up to 300 sanitized characters of the raw model output. A known preamble is stripped only if it is followed by exactly one valid JSON object, which is used unchanged; `preambleStripped` records which kind. The known preambles are a harmony `analysis`→`final` channel pair, a `final` channel alone, or one leading `<think>` block. Anything else is refused.
 
+Keep `preview-pilot/worker-receipts` or the directory you select with `--receipt-dir` private to the worker account (`0700` on POSIX). Use a path without symlinks and ensure untrusted users cannot change any parent directory. Neither worker checks existing directories or repairs their permissions.
+
 launchd gives agents a minimal PATH, so node in `~/.local/bin` or Homebrew isn't found when a job runs. Generate the worker LaunchAgent from the resolved binaries:
 
 ```sh

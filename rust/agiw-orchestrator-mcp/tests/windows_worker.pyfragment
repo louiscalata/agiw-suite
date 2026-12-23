@@ -1,0 +1,174 @@
+import contextlib
+import io
+import json
+import os
+import socket
+import stat
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from agiw import windows_worker as w
+
+os.environ["COLUMNS"] = "80"
+sys.argv[0] = "worker"
+w.time = SimpleNamespace(time=lambda: float(seconds), time_ns=lambda: seconds * 10**9)
+w.fleet_jev_task.make_analyzers = lambda *a, **k: (None, lambda text: {"status": "ok", "verdict": "OK"})
+
+def raised(f):
+    try:
+        return f()
+    except Exception as exc:
+        return {"code": type(exc).__name__.upper(), "message": str(exc)}
+
+def basic(c):
+    raw = b" " + b"z" * c["size"] + b"\n"
+    mode = (stat.S_IFREG if c["regular"] else stat.S_IFLNK) | c["mode"]
+    with patch.object(os, "lstat", return_value=SimpleNamespace(st_mode=mode)), patch.object(Path, "read_bytes", return_value=raw):
+        loaded = raised(lambda: len(w.load_token("fixture")))
+    with patch.object(w.subprocess, "run", return_value=SimpleNamespace(stdout=c["git"])) as git:
+        commit = w._git_commit()
+        assert git.call_args.args[0] == ["git", "-C", str(w.pilot.ROOT), "rev-parse", "HEAD"]
+        assert git.call_args.kwargs["timeout"] == 5 and git.call_args.kwargs["env"]["GIT_OPTIONAL_LOCKS"] == "0"
+    headers = (None, False, "Bearer z", "bearer z", "Bearer é", "Bearer z ")
+    return [raised(lambda: w.validate_bind(c["bind"], c["lan"])), loaded, w.authorized(headers[c["header"]], b"z"),
+            w._safe_name(c["name"]), commit, w._resolve_commit(lambda: commit)]
+
+def http(worker, c):
+    if "raw" in c:
+        handler = w.Handler.__new__(w.Handler)
+        handler.worker = worker
+        handler.token = b"z"
+        handler.rfile = io.BytesIO(c["raw"].encode())
+        handler.wfile = io.BytesIO()
+        handler.date_time_string = lambda: "<date>"
+        handler.handle()
+        return handler.wfile.getvalue().decode()
+    if "requests" in c:
+        handler_type = type("BoundWorkerHandler", (w.Handler,), {"worker": worker, "token": b"z"})
+        with w.ThreadingHTTPServer(("127.0.0.1", 0), handler_type, bind_and_activate=False) as server:
+            return [connection(server, request) for request in c["requests"]]
+    handler = w.Handler.__new__(w.Handler)
+    assert handler.log_message("fixture") is None
+    handler.worker = worker
+    handler.token = b"z"
+    handler.headers = {"Authorization": "Bearer z" if c["authorized"] else None, "Content-Length": c["length"]}
+    handler.path = c["path"]
+    handler.close_connection = False
+    timeouts = []
+    handler.connection = SimpleNamespace(settimeout=timeouts.append)
+    class SlowBody(io.BytesIO):
+        def read(self, length):
+            time.sleep(3)
+            return super().read(length)
+    body = SlowBody if c.get("slow") else io.BytesIO
+    handler.rfile = body(c["body"].encode())
+    handler.wfile = io.BytesIO()
+    result = []
+    handler.send_response = result.append
+    handler.send_header = lambda name, value: result.append([name, value])
+    handler.end_headers = lambda: None
+    if c["method"] == "POST":
+        handler.do_POST()
+    else:
+        handler.do_GET()
+    assert timeouts == ([2] if handler.close_connection else [])
+    if c.get("wire"):
+        return [result, handler.wfile.getvalue().decode()]
+    return [result, handler.wfile.getvalue().decode(), handler.rfile.tell()]
+
+def connection(server, request):
+    errors = []
+    def handle_error(stream, address):
+        exc = sys.exception()
+        errors.append(f"{type(exc).__name__.upper()}: {exc}")
+    server.handle_error = handle_error
+    client, stream = socket.socketpair()
+    with client, stream:
+        client.sendall(request.encode())
+        client.shutdown(socket.SHUT_WR)
+        server.process_request_thread(stream, ("127.0.0.1", 0))
+        with client.makefile("rb") as f:
+            raw = f.read()
+        response = None
+        if raw:
+            headers, body = raw.decode().split("\r\n\r\n", 1)
+            status, *fields = headers.split("\r\n")
+            response = [[int(status.split()[1])] + [f.split(": ", 1) for f in fields
+                        if not f.startswith(("Server:", "Date:"))], body]
+        return [errors, stream.gettimeout(), response]
+
+def job(c):
+    def probe():
+        if c["models"] is None:
+            raise OSError("unavailable")
+        return c["models"], "fixture"
+    def execute(*args, **kwargs):
+        if c["reply"] == "raise":
+            raise RuntimeError("no files: /private/data.txt")
+        return c["reply"]
+    def lookup():
+        if c.get("lookup_error"):
+            raise OSError("fixture")
+        return c["commit"]
+    worker = w.Worker(c["id"], "m", c["endpoint"], c["dir"], execute=execute, repo_patch=execute,
+                      probe=probe, commit=lookup, **c["options"])
+    if c["op"] == "http":
+        return http(worker, c)
+    request = c["job"]
+    if c.get("publication_error"):
+        return [raised(lambda: worker.run_job(request)), worker.ready(), raised(lambda: worker.run_job(request))]
+    answer = [worker.ready(),
+              raised(lambda: w._validated_route(request.get("route"), c["id"], request.get("program"))),
+              raised(lambda: worker._validate_repo_patch_job(request)),
+              raised(lambda: worker.validate_job(request)),
+              raised(lambda: worker._validate_job(request)),
+              raised(lambda: worker.run_job(request))]
+    if "receiptPath" in answer[-1]:
+        path = Path(answer[-1]["receiptPath"])
+        answer.append([path.read_text(), stat.S_IMODE(path.stat().st_mode)])
+        path.unlink()
+    return answer
+
+def cli(c):
+    out, err = io.StringIO(), io.StringIO()
+    failure = {
+        "exit": w.subprocess.CalledProcessError(44, ["fixture"]),
+        "timeout": w.subprocess.TimeoutExpired(["fixture"], 15),
+    }.get(c.get("load_error"))
+    fixture = SimpleNamespace(server_address=("", 0), serve_forever=lambda: None, server_close=lambda: None)
+    family = w.ThreadingHTTPServer.address_family
+    def listen(address, handler):
+        if address == ("127.x", 0):
+            socket.getaddrinfo(*address, socket.AF_INET, socket.SOCK_STREAM, 0, socket.AI_NUMERICHOST)
+        elif c.get("resolve"):
+            socket.getaddrinfo(*address, family, socket.SOCK_STREAM)
+        return fixture
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+         patch.object(w, "_git_commit", return_value=None), \
+         patch.object(w, "load_token", return_value=b"z", side_effect=failure), \
+         patch.object(w, "ThreadingHTTPServer", side_effect=listen):
+        try:
+            code = w.main(c["args"])
+        except SystemExit as e:
+            code = e.code
+    return [code, out.getvalue(), err.getvalue()]
+
+def receipt_default(c):
+    parse = w.argparse.ArgumentParser.parse_args
+    receipt = None
+    def capture(parser, argv):
+        nonlocal receipt
+        receipt = parse(parser, argv).receipt_dir
+        raise SystemExit(0)
+    with patch.object(w.pilot, "PILOT", Path(c["root"]) / "preview-pilot"), \
+         patch.object(w.argparse.ArgumentParser, "parse_args", capture):
+        result = cli(c)
+    return [receipt, *result]
+
+for line in sys.stdin:
+    case = json.loads(line)
+    fn = {"basic": basic, "job": job, "http": job, "cli": cli, "receipt_default": receipt_default}[case["op"]]
+    seconds = -86400 if case.get("before_epoch") else 1000
+    print(json.dumps(raised(lambda: fn(case))))

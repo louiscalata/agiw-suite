@@ -1,0 +1,17 @@
+import getpass
+import os
+import signal
+from unittest.mock import patch
+
+ignore = os.environ["AGIW_GETPASS_SIGINT_CHILD"] == "ignore"
+handler = signal.SIG_IGN if ignore else signal.default_int_handler
+signal.signal(signal.SIGINT, handler)
+with patch.object(getpass.os, "open", side_effect=OSError):
+    try:
+        line = getpass.unix_getpass("PIN: ")
+    except KeyboardInterrupt:
+        assert not ignore
+        assert signal.getsignal(signal.SIGINT) == handler
+        raise SystemExit(130)
+    assert ignore and line == "sample"
+    assert signal.getsignal(signal.SIGINT) == handler

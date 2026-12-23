@@ -1,0 +1,102 @@
+def serve(monitor):
+    monitor.timeout = 0.02
+    while not monitor.stopping.is_set():
+        monitor.handle_request()
+
+def exchange(step):
+    print(json.dumps(step), flush=True)
+    assert select.select([sys.stdin], [], [], 10)[0]
+    assert json.loads(sys.stdin.readline()) is None
+
+def request(port, path, body=None):
+    with ExitStack() as stack:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        stack.callback(conn.close)
+        headers = {"Origin": f"http://127.0.0.1:{port}", "X-AGIW-Control": "fixture", "Content-Type": "application/json"}
+        conn.request("POST" if body else "GET", path, json.dumps(body) if body else None, headers)
+        try:
+            response = stack.enter_context(conn.getresponse())
+        except http.client.RemoteDisconnected:
+            return None
+        return response.status, json.loads(response.read())
+
+def compare(path, body=None):
+    errors.clear()
+    expected, actual = (request(port, path, body) for port in ports)
+    assert expected == actual, (path, body, errors, expected and expected[0], actual and actual[0])
+    if expected is None:
+        assert len(errors) == 1 and errors[0][0] == "RecursionError", (path, errors)
+        for port in ports:
+            assert request(port, control)[0] == 200
+    else:
+        assert not errors, (path, errors)
+    return expected
+
+def subscribe(stack):
+    pair = []
+    for port in ports:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        stack.callback(conn.close)
+        conn.request("GET", "/api/stream")
+        response = stack.enter_context(conn.getresponse())
+        assert response.status == 200 and response.getheader("Content-Type") == "text/event-stream; charset=utf-8"
+        pair.append(response)
+    return pair
+
+def event(response):
+    identity = response.readline()
+    if not identity:
+        return None
+    assert identity.startswith(b"id: ") and response.readline() == b"event: snapshot\n"
+    data = response.readline()
+    assert data.startswith(b"data: ") and response.readline() == b"\n"
+    return identity, json.loads(data[6:])
+
+def compare_event(pair):
+    expected, actual = map(event, pair)
+    assert expected == actual, (errors, expected and expected[0], actual and actual[0])
+    return expected
+
+for line in sys.stdin:
+    rust_port, prior, candidate = json.loads(line)
+    store = server.SnapshotStore()
+    errors = []
+    with server.MonitorServer(("127.0.0.1", 0), store, control_capability="fixture") as monitor, ExitStack() as stack:
+        ports = (monitor.server_port, rust_port)
+        monitor.handle_error = handle_error
+        thread = threading.Thread(target=serve, args=(monitor,), daemon=True)
+        thread.start()
+        try:
+            store.publish(prior)
+            assert compare(repair, reviewed)[0] == 423
+            exchange("prime")
+            store.publish(candidate)
+            for path, body in routes():
+                compare(path, body)
+            errors.clear()
+            first = compare_event(subscribe(stack))
+            if first is None:
+                assert len(errors) == 1 and errors[0][0] == "RecursionError", errors
+            exchange("first")
+            store.publish(prior)
+            assert compare("/api/snapshot")[0] == 200
+            streams = [subscribe(stack) for _ in range(monitor.max_streams if first is None else 1)]
+            for pair in streams:
+                assert compare_event(pair) is not None
+            exchange("subscribe")
+            store.publish(candidate)
+            later = [compare_event(pair) for pair in streams]
+            if later[0] is None:
+                assert all(row is None for row in later)
+                assert len(errors) == len(streams) and all(e[0] == "RecursionError" for e in errors), errors
+            exchange("later")
+            store.publish(prior)
+            assert compare("/api/snapshot")[0] == 200
+            if later[0] is None:
+                for _ in range(monitor.max_streams):
+                    assert compare_event(subscribe(stack)) is not None
+        finally:
+            monitor.stopping.set()
+            thread.join(timeout=3)
+            assert not thread.is_alive()
+    print(json.dumps("done"), flush=True)

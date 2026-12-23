@@ -1236,12 +1236,26 @@ class Watchdog:
             parts.append(tips[0] + ".")
         return " ".join(parts)
 
+    def _probe_failed(self, now: Optional[float] = None) -> list[dict]:
+        events: list[dict] = []
+        if self.registry is not None:
+            try:
+                self._calm_since = None
+                self._relief("unknown", self.clock() if now is None else now, events)
+            except Exception as exc:  # noqa: BLE001 - keep the watchdog alive to retry relief on the next tick
+                _debug_once("watchdog-tick", exc)
+        return events
+
     def tick(self, state: Optional[dict] = None) -> list[dict]:
         events: list[dict] = []
         try:
             now = self.clock()
             if state is None:
-                state = self.probes.read() if self.probes is not None else {}
+                try:
+                    state = self.probes.read() if self.probes is not None else {}
+                except Exception as exc:  # noqa: BLE001 - any injected probe failure must still enforce the pause limit
+                    _debug_once("watchdog-tick", exc)
+                    return self._probe_failed(now)
             level, reasons = classify(state, self.cfg)
             previous = self.level
             if level != previous:
@@ -1431,6 +1445,10 @@ class Guard:
             return block, self._source("live", f"Memory {block['level']}")
         except Exception as exc:  # noqa: BLE001 - probes failed; report unknown/unavailable
             _debug_once("snapshot", exc)
+            if self.watchdog is not None:
+                with self._tick_lock:
+                    if not self._closed:
+                        self.watchdog._probe_failed()
             return unknown_block(), self._source("unavailable", "Memory probes failed")
 
     def close(self, timeout: float = 1.0) -> list[dict]:

@@ -1,0 +1,103 @@
+import copy
+import datetime
+import json
+import signal
+import sys
+import time
+import types
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import activity
+import live_feed
+import telemetry
+
+telemetry._windows_worker_reader_blocked = lambda: checks.append("blocked") or case["blocked"]
+telemetry._pid_alive = lambda pid: pid == 42
+telemetry._bounded_command = lambda *args, **kwargs: checks.append("command") or ""
+feed = live_feed.LiveFeed()
+
+for line in sys.stdin:
+    signal.alarm(30)
+    case = json.loads(line)
+    checks = []
+    now = case["now"]
+    telemetry.time = activity.time = types.SimpleNamespace(
+        time=lambda: case["wall"], monotonic=lambda: case["clock"], sleep=time.sleep
+    )
+    case.setdefault("wall", now)
+    case.setdefault("clock", 0)
+    if "raw" in case:
+        from pathlib import Path
+        from unittest.mock import patch
+        path = Path.home() / "bad-\udcff" if case["raw"] else Path.home()
+        with (patch.object(telemetry, "_ACTIVE_PATH", path / ".local/state/codemode-router/active.json"),
+              patch.object(telemetry, "_ROUTER_SCRIPT", path / ".codex/skills/local-llm-orchestrator/scripts/pipeline_router.py")):
+            result = telemetry.observe_router(now)
+    elif "routerOverlay" in case:
+        from unittest.mock import patch
+
+        with (
+            patch.object(telemetry, "_pipeline", return_value=(case["pipeline"], case["source"])),
+            patch.object(telemetry, "_online_code_mode", return_value={}),
+        ):
+            result = feed.overlay(case["routerOverlay"], ["router"], now)
+    elif "inventoryData" in case:
+        from unittest.mock import Mock
+
+        from server import router_run_inventory
+
+        telemetry.observe_router(now)
+        clock = telemetry.time.time = Mock(return_value=case["wall"])
+        inventory = router_run_inventory(case["inventoryData"])
+        overlay = activity.collect_activity(now, current_evidence=inventory)
+        overlay_reads = clock.call_count
+        full = activity.collect_activity(current_evidence=inventory)
+        result = [inventory, overlay, overlay_reads, full, clock.call_count]
+    elif "delay" in case:
+        case.update(wall=now,clock=0)
+        telemetry.observe_router(now)
+        case["wall"] += 2
+        read = activity._read_actives
+        def delayed():
+            records = read()
+            case["wall"] += 4
+            return records
+        activity._read_actives = delayed
+        result = activity.collect_activity()
+    elif "refresh" in case:
+        result = telemetry._pair_snapshot(now, refresh=case["refresh"])
+    elif "observe" in case:
+        result = telemetry.observe_router(now)
+    elif "invalid" in case:
+        result = []
+        for call in (lambda: telemetry.pair_status.source_row(case["invalid"]),
+                     lambda: telemetry._mark_live_route({}, {}, case["invalid"])):
+            try:
+                result.append(call())
+            except Exception as error:
+                result.append([type(error).__name__.upper(), str(error)])
+    else:
+        telemetry._PAIR_CACHE.update(nextCheck=float("-inf"), value=None)
+        telemetry._ROUTER_RECORD_CACHE.clear()
+        telemetry._LAST_ROUTER_OBSERVATION.update(sampledAt=None, value=None)
+        snapshot = case["snapshot"]
+        cold = feed.overlay(snapshot, [], now)
+        fresh = telemetry._pair_snapshot(now - 1.0, refresh=True)
+        pair = telemetry._pair_snapshot(now, refresh=False)
+        router = telemetry.observe_router(now)
+        observed = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        pipeline, source = telemetry._pipeline(now, router)
+        mode = telemetry._online_code_mode(now, observed, router)
+        marked = copy.deepcopy([pipeline, source, mode])
+        telemetry._mark_live_route(*marked)
+        result = dict(
+            cold=cold, fresh=fresh, pair=pair, row=telemetry.pair_status.source_row(pair),
+            jobs=telemetry._windows_jobs(now), headless=telemetry._windows_headless(now),
+            router=router, last=telemetry.last_router_observation(),
+            observed=observed, pipeline=pipeline, source=source, mode=mode, marked=marked,
+            activity=activity.collect_activity(current_evidence=case["evidence"]),
+            overlay=feed.overlay(snapshot, case["groups"], now), checks=checks
+        )
+    sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
+    sys.stdout.flush()

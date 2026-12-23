@@ -1,0 +1,7 @@
+import subprocess, sys
+
+leaves = [subprocess.Popen(["/bin/sleep", "1000"], process_group=int(group),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          for group in sys.argv[1:]]
+print(*(leaf.pid for leaf in leaves), flush=True)
+sys.stdin.buffer.read()

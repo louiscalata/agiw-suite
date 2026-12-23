@@ -1,0 +1,100 @@
+import datetime
+import json
+from pathlib import Path
+import plistlib
+import signal
+import sys
+
+signal.alarm(30)
+sys.path.insert(0, sys.argv[1])
+import peer_feed
+
+root = Path(sys.argv[2]) / "Resources"
+root.mkdir()
+info = root / "Info.plist"
+key = "CFBundleShortVersionString"
+
+def xml(before="", attribute="", after=""):
+    return (f'<?xml version="1.0"?>\n<plist version="1.0"><dict>{before}<key>{key}</key>'
+            f'<string{attribute}>1.0</string>{after}</dict></plist>').encode()
+
+rows = [
+    bytes.fromhex("62706c697374303051415f101a434642756e646c6553686f727456657273696f6e537472696e6753312e30d200010302080a27c82b0000000000000101000000000000000500000000000000040000000000000030"),
+    xml(attribute=' note="a>b"'),
+    bytes.fromhex("62706c697374303010015f101a434642756e646c6553686f727456657273696f6e537472696e6753312e3009d200010302080a272b2c0000000000000101000000000000000500000000000000040000000000000031"),
+    bytes.fromhex("62706c69737430305f101a434642756e646c6553686f727456657273696f6e537472696e67d10001082b2553312e3000000101000000000000000300000000000000020000000000000028"),
+    xml("<key>A</key><string>&#1;</string>"),
+    bytes.fromhex("62706c69737430305f101a434642756e646c6553686f727456657273696f6e537472696e6753312e30df00010001082529000000000000010100000000000000030000000000000002000000000000002e"),
+]
+
+def binary(extra, width=2, reference=1):
+    ref = lambda n: n.to_bytes(reference, "big")
+    root = b"\xd2" + ref(1) + ref(2) + ref(3) + ref(4)
+    objects = [root, b"\x51A", b"\x5f\x00\x1a" + key.encode(), extra, b"\x531.0"]
+    body = bytearray(b"bplist00")
+    table = bytearray()
+    for obj in objects:
+        table.extend(len(body).to_bytes(width, "big"))
+        body.extend(obj)
+    table.extend(bytes(6) + bytes([width, reference]))
+    table.extend(len(objects).to_bytes(8, "big") + bytes(8) + len(body).to_bytes(8, "big"))
+    return body + table
+
+def fixtures():
+    doc = {"A": [True, False, 1.5, -2, b"abc", datetime.datetime(2023, 1, 1), {"nested": "é"}], key: "1.0"}
+    yield plistlib.dumps(doc, fmt=plistlib.FMT_BINARY)
+    yield xml("<key>A</key><array><string>other</string></array>", " note='x>y'")
+    yield plistlib.dumps({key: "2", "id": plistlib.UID(123), "none": None}, fmt=plistlib.FMT_BINARY)
+    yield plistlib.dumps(doc)
+    for width in [1, 2, 3, 4, 8, 9]:
+        yield binary(b"\x09", width, width)
+    for extra in [b"\xa1\x03", b"\xa1\xff", b"\xd1\x01\xff", b"\xd1\x00\x02",
+                  b"\x61\xd8\x00", b"\x51\x80", b"\x33" + b"\xff"*8,
+                  b"\x88" + b"\xff"*9, b"\xaf\x03" + b"\xff"*8]:
+        yield binary(extra)
+    for depth in [8, 1200]:
+        objects = bytearray(b"bplist00")
+        offsets = bytearray()
+        for index in range(depth + 5):
+            offsets.extend(len(objects).to_bytes(2, "big"))
+            if index < 4:
+                objects.extend([b"\xd2\x00\x01\x00\x02\x00\x03\x00\x04",
+                                b"\x5f\x00\x1a" + key.encode(), b"\x51A", b"\x531.0"][index])
+            else:
+                objects.extend(b"\x09" if index == depth + 4 else b"\xa1" + (index+1).to_bytes(2, "big"))
+        yield objects + offsets + bytes(6) + b"\x02\x02" + (depth+5).to_bytes(8, "big") + bytes(8) + len(objects).to_bytes(8, "big")
+    for version in [b"1.1", b"2.0", b"1.9", b"1.", b"1.00", b"10", b"1.a", b"9.0"]:
+        yield xml().replace(b"1.0", version, 1)
+    for element in ["<integer>abc</integer>", "<real>bad</real>", "<data>QQ</data>", "<date>invalid</date>", "<dict><key>x</key></dict>"]:
+        yield xml("<key>extra</key>" + element)
+    for text in [b"&#x0;", b"&#x1fffe;", b"&#xfdd0;", b"&#x10ffff;", b"&#x7f;", b"&#x85;"]:
+        yield xml().replace(b"<dict>", b"<dict>" + text)
+    for size in [4, 200, 1200]:
+        yield xml("<key>extra</key>" + "<array>" * size + "<true/>" + "</array>" * size)
+    yield xml("<key>A</key><string><!-- &#0; --></string>")
+    for text in ["&#0;", "&#xD800;", "&#xFFFF;", "&#xFFFE;", "&#x110000;", "&#9;", "&#13;", "&#x10000;", "&#x+41;", "&bad;"]:
+        yield xml(attribute=f' note="{text}"')
+        yield xml(after=f"<key>B</key><array><true/>{text}</array>")
+        yield xml(f"<key>B</key><string><![CDATA[{text}]]></string>")
+    yield xml(attribute=" a='>' b=\"&gt;>\"")
+    yield xml(attribute=" note='a>b'").decode().encode("utf-16")
+    for marker in [0x04, 0x11, 0x82, 0xff]:
+        size = 1 << (marker & 3)
+        data = rows[5].replace(b"\xdf\x00\x01", bytes([0xdf, marker]) + (1).to_bytes(size, "big"))
+        yield data[:-8] + (45 + size).to_bytes(8, "big")
+    for ref in [0, 1, 2, 3, 4, 5, 255]:
+        yield rows[2].replace(b"\xd2\x00\x01\x03\x02", bytes([0xd2, 0, 1, ref, 2]))
+    yield rows[5].replace(b"\xdf\x00\x01", b"\xdf\x03" + bytes([255])*8)
+
+for line in sys.stdin:
+    case = json.loads(line)
+    if case is None:
+        files = list(fixtures())
+        for index, data in enumerate(files):
+            (root / str(index)).write_bytes(data)
+        answer = len(files)
+    else:
+        if case:
+            info.write_bytes(rows[case-1])
+        answer = peer_feed.app_version(root)
+    print(json.dumps(answer), flush=True)

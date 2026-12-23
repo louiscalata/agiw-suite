@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - `agiw-helper` asks a saved OpenAI agent one question about a public repository, with a $1 session spend limit. [Saved agent command](docs/saved-agent.md)
+- Routine sampling no longer starts LM Studio. The observer runs `lms` only when LM Studio is already open for this user, and only to connect; otherwise it reports loaded models as not sampled. Explicit load, unload and Fix actions can still start it.
 
 ## [1.2.0] - 2026-12-19
 

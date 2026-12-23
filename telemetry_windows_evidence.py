@@ -155,7 +155,8 @@ def _fold_windows_journal(lines: list[bytes], now: float) -> tuple[dict[str, dic
 
     jobs: dict[str, dict[str, Any]] = {}
     latest: float | None = None
-    read_complete = True
+    named_lanes: set[str] = set()  # jobs whose lane a record named; other lanes are inferred
+    read_complete = len(lines) <= 2000
     for line in lines[-2000:]:
         if not line.strip():
             continue
@@ -203,13 +204,17 @@ def _fold_windows_journal(lines: list[bytes], now: float) -> tuple[dict[str, dic
         )
         if (
             event == "result"
-            and record.get("status") in _WINDOWS_JOB_RESULTS
             and job["state"] in _WINDOWS_JOB_RESULTS
             and job["settledUnix"] is not None
             and unix < job["settledUnix"]
         ):
             # An older result line (journal lines are not guaranteed to be in time order) never undoes a
-            # newer one: not its state, speed, model, client or lane.
+            # newer one: not its state, speed, model, client or lane. An invalid one also marks the read.
+            if record.get("status") not in _WINDOWS_JOB_RESULTS:
+                read_complete = False
+            continue
+        if event == "result" and record.get("status") not in _WINDOWS_JOB_RESULTS:
+            read_complete = False  # an invalid result never changes the model, client or lane
             continue
         model = _metadata_label(record.get("model"))
         if model:
@@ -220,7 +225,8 @@ def _fold_windows_journal(lines: list[bytes], now: float) -> tuple[dict[str, dic
         lane = record.get("lane")
         if isinstance(lane, str) and lane in _WINDOWS_LANE_NAMES:
             job["lane"] = _WINDOWS_LANE_NAMES[lane]
-        elif job.get("lane") is None and model in _WINDOWS_MODEL_LANES:
+            named_lanes.add(job_id)
+        elif job_id not in named_lanes and model in _WINDOWS_MODEL_LANES and (job["lane"] is None or event == "result"):
             job["lane"] = _WINDOWS_MODEL_LANES[model]
         if event == "enqueued":
             timeout, pid = record.get("timeout"), record.get("pid")
@@ -231,9 +237,6 @@ def _fold_windows_journal(lines: list[bytes], now: float) -> tuple[dict[str, dic
                 job["state"] = "in-flight"
         elif event == "result":
             status = record.get("status")
-            if status not in _WINDOWS_JOB_RESULTS:
-                read_complete = False
-                continue
             if status == "cancelled":
                 # Settled: the worker stopped or skipped the job. There is no answer, so no speed,
                 # size, speculative evidence or flag is kept, even if an earlier record carried some.

@@ -1,0 +1,74 @@
+import contextlib, io, json, os, sys, urllib.error, urllib.request
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import nisi_release_pin as p
+
+def run(op, a):
+    if op == "error":
+        raise p.NisiPinError(*a)
+    if op == "new":
+        return p.NisiPin(*a)
+    if op == "version":
+        return p._version_key(*a)
+    if op == "repo":
+        return p._require_upstream(*a)
+    if op == "pairs":
+        return p._object_pairs([(name, i) for i, name in enumerate(a)])
+    if op == "manifest":
+        return p._manifest_document(bytes.fromhex(a[0]))
+    if op == "pin":
+        return p.pin_from_manifest_bytes(a[0].encode())
+    if op == "upstream":
+        return p.upstream_from_manifest(a[0].encode())
+    if op == "vendored":
+        return p.vendored_pin(a[0], a[1].encode())
+    if op == "compare":
+        return p.compare_nisi_pin(p.NisiPin(*a[:2]), p.NisiPin(*a[2:4]), a[4])
+    if op == "tag":
+        return p._release_tag(a[1:], a[0])
+    if op == "redirect":
+        handler = p._ReleaseRedirects()
+        original = urllib.request.Request("https://github.com/", method=a[0], data=b"" if a[1] else None)
+        request = handler.redirect_request(original, None, int(a[2]), "", {}, a[3])
+        return [request.full_url, handler.urls]
+    mode, body, url, *options = a
+    class Opener:
+        def __init__(self, handler):
+            self.handler = handler
+        def open(self, request, timeout):
+            assert timeout == 30 and request.get_method() == "GET" and request.data is None
+            assert request.full_url == url
+            assert request.headers == {"Accept":"application/octet-stream, application/json", "Accept-encoding":"identity", "User-agent":"agiw-suite-nisi-pin-check"}
+            if mode == "network":
+                raise urllib.error.URLError("offline")
+            if mode in ("404", "500"):
+                raise urllib.error.HTTPError(url, int(mode), "", {}, io.BytesIO())
+            if mode != "missing":
+                redirect = "https://example.invalid/" if mode == "host" else options[0]
+                request = self.handler.redirect_request(request, None, 302, "", {}, redirect)
+                self.handler.redirect_request(request, None, 307, "", {}, "https://objects.githubusercontent.com/file")
+            response = io.BytesIO(body.encode())
+            response.status = 201 if mode == "status" else 200
+            return response
+    with patch.object(p.urllib.request, "build_opener", Opener):
+        if op == "fetch":
+            return p._fetch_latest_release_pin("example/nisi")
+        assert op == "main"
+        sys.argv = ["nisi_release_pin.py"]
+        os.environ["COLUMNS"] = "80"
+        try:
+            return p.main(options[1:])
+        except SystemExit as exc:
+            return exc.code
+
+for op, args in json.load(sys.stdin):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = run(op, args)
+            if isinstance(result, p.NisiPin):
+                result = [result.version, result.manifest_sha256]
+            row = [result, None, None, None]
+        except Exception as exc:
+            row = [None, type(exc).__name__.upper(), str(exc), getattr(exc, "relation", None)]
+    print(json.dumps([*row, out.getvalue(), err.getvalue()]))

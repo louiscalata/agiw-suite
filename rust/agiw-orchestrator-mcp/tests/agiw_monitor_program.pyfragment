@@ -1,0 +1,152 @@
+import contextlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import sys
+import threading
+import traceback
+from types import SimpleNamespace
+from unittest.mock import patch
+
+signal.alarm(30)
+root = Path(sys.argv[1]).resolve()
+home = Path(sys.argv[2])
+sys.path.insert(0, str(root))
+import eci_job_host
+import peer_feed
+import server
+
+assert Path(server.__file__).resolve() == root / "server.py"
+assert Path.home() == home
+
+def early():
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            server.main()
+        except SystemExit as exc:
+            return [exc.code, out.getvalue(), err.getvalue()]
+    raise AssertionError("expected early exit")
+
+def failed_start(number):
+    out, err = io.StringIO(), io.StringIO()
+    failure = OSError(number, os.strerror(number))
+    with patch.object(server, "SnapshotStore", side_effect=failure), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            server.main()
+        except OSError as exc:
+            return [1, out.getvalue(), err.getvalue() + "".join(traceback.format_exception_only(exc))]
+    raise AssertionError("expected startup failure")
+
+def serve(kind):
+    gone = kind == "gone"
+    trace = []
+    handlers = {}
+    sampled = threading.Event()
+    response = []
+    endpoint = server.ENDPOINT_PATH
+    assert endpoint.is_relative_to(home)
+    endpoint.unlink(missing_ok=True)
+
+    def open_jobs(path):
+        trace.append("jobs.open")
+        host = None if gone else eci_job_host.open_host(path, registry=lambda: {})
+        def routes(path, query):
+            data = json.loads(endpoint.read_text())
+            assert data["pid"] == os.getpid() and data["port"] == port
+            trace.append("get")
+            return (200, {"gate": "closed"}) if gone else host.routes(path, query)
+        return SimpleNamespace(engine=object() if gone else host.engine, routes=routes,
+                               close=lambda: trace.append("jobs.close"))
+
+    def peers(publish, lan, config, bound):
+        nonlocal port
+        port = bound
+        opts = peer_feed.link_options(publish, lan, config)
+        assert not opts["lanLink"]
+        trace.append(["peers", opts])
+        return opts, SimpleNamespace(close=lambda: trace.append("publisher.close"))
+
+    def guard(**kwargs):
+        trace.append("guard")
+        return SimpleNamespace(close=lambda: trace.append("guard.close"))
+
+    def sample(store, stop, **kwargs):
+        assert kwargs["guard"] is not None and kwargs["auto_unloader"] is None
+        assert kwargs["publisher"] is not None and kwargs["model_controller"] is not None
+        trace.append("sample")
+        sampled.set()
+
+    def register(number, handler):
+        handlers[number] = handler
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unexpected live service")
+
+    class Output(io.StringIO):
+        def flush(self):
+            assert sampled.wait(3)
+            assert list(handlers) == [signal.SIGTERM, signal.SIGINT]
+            assert not endpoint.exists()
+            trace.append("port")
+
+    class Status(io.StringIO):
+        def flush(self):
+            trace.append("status")
+
+    class Monitor(server.MonitorServer):
+        def __init__(self, address, store, **options):
+            trace.append(["server", options.get("l2_open", False)])
+            super().__init__(address, store, **options)
+        def serve_forever(self, poll_interval):
+            assert poll_interval == .25 and self.server_address == ("127.0.0.1", port)
+            def client():
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                try:
+                    conn.request("GET", "/api/eci-jobs")
+                    answer = conn.getresponse()
+                    response.extend([answer.status, answer.read().decode()])
+                finally:
+                    conn.close()
+                    if not gone:
+                        handlers[signal.SIGINT if kind == "int" else signal.SIGTERM]()
+            thread = threading.Thread(target=client, daemon=True)
+            thread.start()
+            super().serve_forever(poll_interval)
+            thread.join(timeout=4)
+            assert not thread.is_alive() and response
+
+    port = None
+    out, err = Output(), Status()
+    repair = SimpleNamespace(cancel=lambda: trace.append("repair.cancel"),
+                             join=lambda timeout: trace.append(["repair.join", int(timeout * 1000)]))
+    with patch.multiple(server, MonitorServer=Monitor, open_check_jobs=open_jobs,
+                        peer_options=peers, memory_guard=guard, sample=sample,
+                        start_peer_link=forbidden, AutoUnloader=forbidden,
+                        JevConnection=object, BundledComponents=object,
+                        OnlineCodeRepair=lambda **kwargs: repair,
+                        signal=SimpleNamespace(signal=register, SIGTERM=signal.SIGTERM, SIGINT=signal.SIGINT),
+                        cancel_windows_worker_probe=lambda: trace.append("probe.cancel"),
+                        stop_windows_worker_probe=lambda timeout: trace.append(["probe.stop", int(timeout * 1000)])), \
+            patch.object(socket, "getfqdn", lambda name: name), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        server.main()
+    assert out.getvalue() == json.dumps({"port": port, "pid": os.getpid()}) + "\n"
+    return [0, err.getvalue(), trace, response]
+
+for line in sys.stdin:
+    signal.alarm(12)
+    kind, columns, args = json.loads(line)
+    os.environ["COLUMNS"] = str(columns)
+    sys.argv = ["server.py"] if kind == "error" else ["server.py", *args]
+    if kind == "error":
+        answer = failed_start(*args)
+    else:
+        answer = early() if kind == "early" else serve(kind)
+    print(json.dumps(answer), flush=True)
+    signal.alarm(30)

@@ -25,6 +25,10 @@ function startObserver() {
   let buffer = '';
   const port = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('observer did not print a port')), 20000);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
     child.stdout.on('data', (chunk) => {
       buffer += chunk.toString();
       const line = buffer.split('\n').find((item) => item.includes('"port"'));

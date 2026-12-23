@@ -1,0 +1,18 @@
+{
+  "nisi": {
+    "version": "0.3.3",
+    "integrity": "verified",
+    "entry": "/x/nisi.mjs"
+  },
+  "node": {
+    "found": true,
+    "path": "/usr/local/bin/node",
+    "requirement": "Node.js 22 or newer (Apple silicon)"
+  },
+  "check": {
+    "state": "passed",
+    "message": "Nisi 0.3.3 passed its fixed workflow self-check. No model was called.",
+    "nodeVersion": "24.18.0",
+    "modelCalls": 0
+  }
+}

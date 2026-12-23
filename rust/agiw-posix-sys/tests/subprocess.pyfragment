@@ -1,0 +1,12 @@
+import errno
+import os
+import sys
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+assert os.getcwd() == os.environ["HOME"] == os.environ["TMPDIR"]
+assert os.getpgrp() == os.getpid() != os.getsid(0)
+try:
+    print(os.path.samestat(os.fstat(int(sys.argv[1])), os.stat("bad")))
+except OSError as exc:
+    assert exc.errno == errno.EBADF
+    print(False)

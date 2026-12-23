@@ -1,0 +1,28 @@
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import telemetry
+
+def answer(case):
+    op = case["op"]
+    if op == "signature":
+        try:
+            return telemetry._archive_signature(Path(case["archive"]))
+        except OSError:
+            return ["OSERROR"]
+    if op == "scan":
+        when, model = telemetry._scan_jev_judgment(Path(case["archive"]))
+        return [when, model]
+    telemetry._ROUTER_ROOT = Path(case["root"])
+    if case.get("fresh"):
+        telemetry._JEV_CACHE = {"key": None, "when": None, "model": None}
+    age, model = telemetry._last_jev_judgment(case["now"])
+    return [age, model]
+
+for line in sys.stdin:
+    try:
+        result = answer(json.loads(line))
+        text = json.dumps(result)
+    except Exception as e:
+        text = json.dumps([type(e).__name__.upper(), str(e)])
+    print(text, flush=True)

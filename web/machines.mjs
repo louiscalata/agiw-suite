@@ -86,7 +86,8 @@ export function machineTiles(machines, self, {fresh = true, now} = {}) {
   }
   if (!Array.isArray(machines)) return [];
   const rows = Array.isArray(machines) ? machines.filter(row => row && typeof row === 'object' && !Array.isArray(row)) : [];
-  const hub = rows.findIndex(row => row.host === self || row.platform === self);
+  const hub = typeof self === 'string' && self.trim()
+    ? rows.findIndex(row => ['mac', 'macos', 'windows'].includes(row.platform) && (row.host === self || row.platform === self)) : -1;
   const ordered = hub > 0 ? [rows[hub], ...rows.filter((_, i) => i !== hub)] : rows;
   return ordered.map((row, i) => {
     const registry = row.observationSource === 'registry' ? registryMachineView(row, {fresh, now}) : null;
@@ -247,7 +248,7 @@ function pcLocalGroups(snapshot, fresh, now, sampledAt) {
   if (!fresh) return fail('the sample is not live');
   const clock = readingAge(sampledAt, now, 10);
   if (clock.why) return fail(clock.why);
-  const gpus = Array.isArray(snapshot.pcGpus) ? snapshot.pcGpus.slice(0, 8).filter(g => g && typeof g.name === 'string' && GPU_NAME.test(g.name)) : [];
+  const gpus = Array.isArray(snapshot.pcGpus) ? snapshot.pcGpus.filter(g => g && typeof g.name === 'string' && GPU_NAME.test(g.name) && g.name.trim() === g.name).slice(0, 8) : [];
   if (!gpus.length) return fail('no adapter reading');
   return gpus.map(g => ({title: `This PC · GPU · ${g.name}`, rows: [...gpuRows(g), source, ['Age', ageText(clock.age)]]}));
 }

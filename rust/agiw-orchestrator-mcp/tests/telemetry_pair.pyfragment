@@ -1,0 +1,46 @@
+import json, sys, types
+sys.path.insert(0, sys.argv[1])
+import telemetry
+import pair_status
+
+def run(case):
+    telemetry._PAIR_CACHE = {"nextCheck": float("-inf"), "value": None}
+    counter = {"n": 0}
+    cursor = {"i": 0}
+    steps = case["steps"]
+
+    def read_pair_files():
+        counter["n"] += 1
+        step = steps[cursor["i"]]
+        if step["files"] == "raise":
+            raise RuntimeError("files")
+        return ("ok", {"serial": counter["n"]})
+
+    def read_pair_status(now=None, readings=None):
+        step = steps[cursor["i"]]
+        if step["status"] == "raise":
+            raise RuntimeError("status")
+        serial = None
+        if isinstance(readings, tuple) and len(readings) > 1 and isinstance(readings[1], dict):
+            serial = readings[1].get("serial")
+        return {"now": now, "state": readings[0], "serial": serial}
+
+    telemetry.pair_status = types.SimpleNamespace(
+        SCHEMA=pair_status.SCHEMA,
+        read_pair_files=read_pair_files,
+        read_pair_status=read_pair_status,
+    )
+    answers = []
+    for index, step in enumerate(steps):
+        cursor["i"] = index
+        telemetry.time.monotonic = lambda clock=step["clock"]: clock
+        answers.append([telemetry._pair_snapshot(now=step["now"], refresh=step["refresh"]), counter["n"]])
+    return answers
+
+for line in sys.stdin:
+    case = json.loads(line)
+    try:
+        answer = run(case)
+    except Exception as exc:
+        answer = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(answer), flush=True)

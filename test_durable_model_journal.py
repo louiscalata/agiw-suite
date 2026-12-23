@@ -328,7 +328,23 @@ class DurableJournalTests(unittest.TestCase):
         ):
             with self.subTest(changed=changed), self.assertRaises(JournalError):
                 self.journal.finish(**{**params, **changed}, finished_at=time.time(), cleanup_confirmed=True)
+            with self.subTest(changed=changed), self.assertRaises(JournalError):
+                self.journal.refuse_unload(**{**params, **changed}, finished_at=time.time())
         self.assertEqual(self.journal.read(), begun)
+
+    def test_refusal_cannot_clear_an_already_updated_pending_operation(self):
+        self.pending(cleanup=True)
+        before = self.journal.read()
+        with self.assertRaisesRegex(JournalError, "already updated"):
+            self.journal.refuse_unload(
+                operation_id="a" * 32,
+                action="unload",
+                model_id=MODEL,
+                model_key=MODEL,
+                generation=before["generation"],
+                finished_at=time.time(),
+            )
+        self.assertEqual(self.journal.read(), before)
 
     def test_two_monitors_cannot_both_admit_from_ready_state(self):
         self.provision()

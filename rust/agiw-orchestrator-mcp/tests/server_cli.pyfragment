@@ -1,0 +1,52 @@
+import argparse, contextlib, io, json, os, pathlib, sys
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+import server
+assert pathlib.Path(server.__file__).resolve() == root / "server.py"
+
+class Parsed(Exception):
+    pass
+
+original = argparse.ArgumentParser.parse_args
+
+def capture(*args, **kwargs):
+    global options
+    options = original(*args, **kwargs)
+    return options
+
+def stop():
+    raise Parsed
+
+argparse.ArgumentParser.parse_args = capture
+server.SnapshotStore = stop
+
+def run(kind, *args):
+    if kind == "port":
+        try:
+            return ["ok", server.parse_port(*args)]
+        except (ValueError, argparse.ArgumentTypeError) as exc:
+            return [type(exc).__name__.upper(), str(exc)]
+    if kind == "pipe":
+        parent, fill, size, suffix = args
+        text = fill * size
+        stream = io.StringIO(text + suffix)
+        pid = os.getppid() if parent == 1 else parent
+        result = server.read_native_capability(pid, stream)
+        return [result is not None, result == text, stream.tell()]
+    assert kind == "args"
+    columns, argv = args
+    os.environ["COLUMNS"] = columns
+    sys.argv = ["server.py", *argv]
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            server.main()
+        except Parsed:
+            return [0, out.getvalue(), err.getvalue(), vars(options)]
+        except SystemExit as exc:
+            return [exc.code, out.getvalue(), err.getvalue(), None]
+    raise AssertionError("server.main passed parsing barrier")
+
+for line in sys.stdin:
+    print(json.dumps(run(*json.loads(line)), default=str, sort_keys=True, separators=(",", ":")))

@@ -120,6 +120,29 @@ test('the face opens on Overview unless simple was saved', async () => {
   assert.doesNotMatch(saved.bodyNode.textContent, /Unload /);
 });
 
+test('destroy removes the view listener and ignores queued swaps and late events', () => {
+  const document = documentFor(), window = windowFor(), listeners = new Map();
+  window.addEventListener = (type, fn) => listeners.set(type, fn);
+  window.removeEventListener = (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type); };
+  let swap;
+  document.documentElement.classList = {add() {}, remove() {}};
+  document.startViewTransition = fn => { swap = fn; return {}; };
+  const view = mountStoredSimpleView({window, document, store: {subscribe: () => () => {}, start() {}},
+    setInterval: () => 1, clearInterval() {}});
+  document.bodyNode.remove = () => {};
+  const onView = listeners.get('agiw:view');
+  onView({detail: 'advanced'});
+  view.destroy();
+  swap();
+  assert.equal(document.documentElement.dataset.view, 'simple');
+  assert.equal(listeners.has('agiw:view'), false);
+  document.documentElement.dataset.view = 'advanced';
+  swap = null;
+  onView({detail: 'simple'});
+  assert.equal(swap, null);
+  assert.equal(document.documentElement.dataset.view, 'advanced');
+});
+
 test('compact unload confirms in the face and does not submit control', () => {
   assert.doesNotMatch(source, /submitModelControl/);
   assert.doesNotMatch(source, /method:\s*['"]POST['"]/);

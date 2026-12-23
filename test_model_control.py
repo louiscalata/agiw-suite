@@ -2,15 +2,20 @@ import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
 import json
+import os
 import tempfile
 import threading
 import time
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import mem_guard
+import online_code_repair
+import telemetry
+from durable_model_journal import DurableModelJournal, JournalError
 from model_control import ControlError, ModelControl, _find_lms, _observed, _run_cli, _target
 from server import MonitorServer, SnapshotStore
 
@@ -280,6 +285,175 @@ def unloaded(size=16 * GiB, mem=None):
 SIMULATORS = [
     {"group": "ios-simulator", "label": "iOS Simulators (iPhone 18 Pro)", "residentBytes": 20 * GiB, "processCount": 40}
 ]
+
+
+class AutoUnloadCliTest(unittest.TestCase):
+    """Only an automatic unload must leave a closed LM Studio alone."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        executable = home / ".lmstudio/bin/lms"
+        executable.parent.mkdir(parents=True)
+        executable.write_text(
+            "#!/bin/sh\n"
+            'printf "%s|%s\\n" "$*" "${LMS_API_SERVER_INFO_PATH-unset}" >> "$HOME/calls"\n'
+            'if [ -f "$HOME/quit" ]; then exit 7; fi\n'
+        )
+        for path in (executable.parent.parent, executable.parent, executable):
+            path.chmod(0o700)
+        (home / ".lmstudio-home-pointer").write_text("/fixture/LM Studio\n")
+        self.calls = home / "calls"
+        self.calls.touch()
+        self.table = Mock(return_value="0 /sbin/launchd\n")
+        for patcher in (
+            patch.dict(os.environ, HOME=str(home)),
+            patch.object(telemetry, "_HOME", home),
+            patch.object(telemetry, "_bounded_command", self.table),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("LMS_API_SERVER_INFO_PATH", None)
+
+    def dispatch(self, action="unload", *, automatic=True, durable=False):
+        before, after = inventory(), unloaded(mem=memory())
+        if action == "load":
+            before, after = after, before
+        store = Mock()
+        store.attach_mock(self.table, "process_table")
+
+        def snapshot():
+            state = before if store.read.call_count <= 2 else after
+            return {**state, "sampledAt": time.time()}
+
+        store.read.side_effect = snapshot
+        journal_path = self.calls.with_name("journal") if durable else None
+        if durable:
+            DurableModelJournal(journal_path).provision_new()
+        control = ModelControl(store, memory_config=mem_guard.default_config, journal_path=journal_path)
+        self.control = control
+        if automatic:
+            control.request(action, "publisher/model", action_guard=nullcontext, automatic=True)
+        else:
+            control.request(action, "publisher/model")
+        self.assertTrue(control.join(3))
+        if automatic:
+            # Check at dispatch, after both admission and the worker's fresh inventory read.
+            self.assertEqual([call[0] for call in store.mock_calls[:3]], ["read", "read", "process_table"])
+        return control.read()
+
+    def test_running_uses_connect_only_environment(self):
+        self.table.return_value = f"{os.getuid()} /Applications/LM Studio.app/Contents/MacOS/LM Studio\n"
+        result = self.dispatch()
+        self.assertEqual(result["status"], "succeeded", result)
+        self.assertEqual(
+            self.calls.read_text(), "unload publisher/model|/fixture/LM Studio/.internal/http-server.json\n"
+        )
+        self.table.assert_called_once_with(["/bin/ps", "-axo", "uid=,comm=", "-ww"], limit=1_048_576, timeout=1.0)
+
+    def test_empty_path_uses_computed_path_only_for_automatic_unload(self):
+        name = "LMS_API_SERVER_INFO_PATH"
+        os.environ[name] = ""
+        self.table.return_value = f"{os.getuid()} llmster\n"
+        self.assertEqual(self.dispatch()["status"], "succeeded")
+        self.assertEqual(
+            self.calls.read_text(), "unload publisher/model|/fixture/LM Studio/.internal/http-server.json\n"
+        )
+        self.assertEqual(telemetry._lms_environment()[name], "")
+        self.assertEqual(os.environ[name], "")
+
+    def test_nonempty_path_is_preserved_for_automatic_unload(self):
+        os.environ["LMS_API_SERVER_INFO_PATH"] = "/owner/custom path.json"
+        self.table.return_value = f"{os.getuid()} llmster\n"
+        self.assertEqual(self.dispatch()["status"], "succeeded")
+        self.assertEqual(self.calls.read_text(), "unload publisher/model|/owner/custom path.json\n")
+
+    def test_closed_skips_automatic_unload(self):
+        result = self.dispatch()
+        self.assertEqual(self.calls.read_text(), "")
+        self.assertEqual((result["status"], result["settlement"]), ("failed", "not-started"))
+        self.assertEqual(result["message"], "LM Studio is not running; automatic unload was not attempted.")
+
+    def test_unreadable_process_table_skips_automatic_unload(self):
+        self.table.side_effect = TimeoutError("process table")
+        result = self.dispatch()
+        self.assertEqual(self.calls.read_text(), "")
+        self.assertEqual((result["status"], result["settlement"]), ("failed", "not-started"))
+        self.assertEqual(
+            result["message"], "Could not tell whether LM Studio is running; automatic unload was not attempted."
+        )
+
+    def check_durable_refusal(self, message):
+        result = self.dispatch(durable=True)
+        self.assertEqual(self.calls.read_text(), "")
+        self.assertEqual((result["status"], result["settlement"]), ("failed", "not-started"))
+        self.assertEqual(result["message"], message)
+        self.assertFalse(result["durableJournal"]["blocked"])
+        record = self.control.journal.read()
+        self.assertEqual((record["generation"], record["phase"]), (1, "not-started"))
+        self.assertEqual(record["operation"]["operationId"], result["operationId"])
+        self.assertIsNone(record["operation"]["observedAt"])
+        restarted = ModelControl(self.control.store, journal_path=self.control.journal.path)
+        self.assertEqual(restarted.read()["status"], "idle")
+        self.assertFalse(restarted.read()["durableJournal"]["blocked"])
+
+    def test_durable_closed_does_not_leave_pending_operation(self):
+        self.check_durable_refusal("LM Studio is not running; automatic unload was not attempted.")
+
+    def test_durable_unreadable_does_not_leave_pending_operation(self):
+        self.table.side_effect = TimeoutError("process table")
+        self.check_durable_refusal("Could not tell whether LM Studio is running; automatic unload was not attempted.")
+
+    def test_durable_refusal_admits_following_operation(self):
+        self.dispatch(durable=True)
+        self.control.store.read.reset_mock()
+        self.control.request("unload", "publisher/model")
+        self.assertTrue(self.control.join(3))
+        self.assertEqual(self.control.read()["settlement"], "confirmed")
+        self.assertEqual(self.control.journal.read()["generation"], 2)
+        self.assertEqual(self.calls.read_text(), "unload publisher/model|unset\n")
+        self.table.assert_called_once()
+
+    def test_durable_refusal_write_failure_stays_blocked(self):
+        def fail_close(*args, **kwargs):
+            self.control.journal._write_locked = Mock(side_effect=JournalError("disk fault"))
+            return "0 /sbin/launchd\n"
+
+        self.table.side_effect = fail_close
+        result = self.dispatch(durable=True)
+        self.assertEqual(self.calls.read_text(), "")
+        self.assertEqual(result["settlement"], "unconfirmed")
+        self.assertTrue(result["durableJournal"]["blocked"])
+        self.assertEqual(self.control.journal.read()["phase"], "pending")
+
+    def test_quit_after_check_reports_failure_without_retry(self):
+        self.table.return_value = f"{os.getuid()} llmster\n"
+        self.calls.with_name("quit").touch()
+        result = self.dispatch()
+        self.assertEqual(
+            self.calls.read_text(), "unload publisher/model|/fixture/LM Studio/.internal/http-server.json\n"
+        )
+        self.assertEqual((result["status"], result["settlement"]), ("failed", "unconfirmed"))
+        self.assertIn("LM Studio unload failed (exit 7).", result["message"])
+
+    def test_explicit_load_and_unload_still_run_while_closed(self):
+        for action in ("load", "unload"):
+            result = self.dispatch(action, automatic=False)
+            self.assertEqual(result["status"], "succeeded", result)
+        self.assertEqual(self.calls.read_text(), "load publisher/model --yes|unset\nunload publisher/model|unset\n")
+        self.table.assert_not_called()
+
+    def test_explicit_fix_can_still_start_the_server_while_closed(self):
+        with patch.object(telemetry, "_require_lmstudio_running", wraps=telemetry._require_lmstudio_running) as probe:
+            self.assertTrue(online_code_repair._start_local_api())
+            probe.assert_not_called()
+        self.assertEqual(self.calls.read_text(), "server start --port 1234 --bind 127.0.0.1|unset\n")
+        self.table.assert_not_called()
+        # Positive control on the same process-table spy used during Fix.
+        with self.assertRaises(telemetry._LMStudioNotRunningError):
+            telemetry._require_lmstudio_running()
+        self.table.assert_called_once()
 
 
 class MemoryGateTest(unittest.TestCase):

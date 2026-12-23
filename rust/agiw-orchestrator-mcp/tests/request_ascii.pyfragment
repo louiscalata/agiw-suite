@@ -1,0 +1,13 @@
+import http.client
+import json
+import sys
+
+for line in sys.stdin:
+    path = "".join(map(chr, json.loads(line)))
+    try:
+        http.client.HTTPConnection._encode_request(None, "GET " + path)
+    except UnicodeEncodeError as error:
+        result = [type(error).__name__.upper(), str(error)]
+    else:
+        result = None
+    print(json.dumps(result, separators=(",", ":")))

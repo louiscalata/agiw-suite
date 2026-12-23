@@ -1,0 +1,47 @@
+import sys,io,os,contextlib,subprocess,json,functools,shutil
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+from agiw import worker_service as w
+home=Path(sys.argv[2]) / 'worker'
+sys.argv=['worker_service.py']
+def trial(op,args,node,git,uid,rc,load,width,process_home):
+    calls=[]
+    def runner(argv,check):
+        assert check
+        calls.append(argv)
+        if rc: raise subprocess.CalledProcessError(rc,argv)
+        return subprocess.CompletedProcess(argv,0)
+    out,err=io.StringIO(),io.StringIO()
+    env={'AGIW_NODE':node,'AGIW_GIT':git,'HOME':str(home)}
+    fallback=['~/.local/bin'] if op.startswith('fallback') else []
+    kw=dict(home=home,python='python',env=env,which=lambda name:None,repo_root=home/'root')
+    with contextlib.redirect_stdout(out),contextlib.redirect_stderr(err),patch.dict(os.environ,HOME=process_home,COLUMNS=str(width)),patch.object(w.pilot,'NODE_FALLBACK_DIRS',fallback),patch.object(w,'install',functools.partial(w.install,home=home,runner=runner,uid=uid)),patch.object(w,'render_plist',functools.partial(w.render_plist,**kw)),patch.object(w.os,'getuid',None):
+        try:
+            if op=='worker_id': result=w.worker_id_of(args)
+            elif op in ('render','fallback_render'):
+                worker,data=w.render_plist(args)
+                result=[worker,data.hex()]
+            elif op=='plist_path': result=str(w.plist_path(args[0],home))
+            elif op=='mac_path': result=w.mac_path(node)
+            elif op=='minimal_path': result=w.minimal_path(*args)
+            elif op in ('resolve','fallback','fallback_resolve'): result=w.resolve_tools(env,which=lambda name:None)
+            elif op=='install':
+                target,cmd=w.install(args,load=load)
+                result=[str(target),cmd]
+            elif op.startswith("config_"):
+                raw = b"{" if op == "config_json" else b"\xff"
+                with patch.object(w.Path, "read_text", side_effect=lambda:raw.decode()):
+                    result=w.main(args)
+            elif op=='main': result=w.main(args)
+            else: raise AssertionError(op)
+        except (Exception,SystemExit) as e:
+            result=[type(e).__name__.upper(),str(e)]
+    files=list((home/'Library'/'LaunchAgents').glob('*.plist'))
+    assert len(files)<=1
+    written=[files[0].read_bytes().hex(),files[0].stat().st_mode & 0o777] if files else None
+    logs=(home/'Library'/'Logs'/'agiw').is_dir()
+    if home.exists():shutil.rmtree(home)
+    return [result,calls,written,logs,out.getvalue(),err.getvalue()]
+for line in sys.stdin:
+    print(json.dumps(trial(*json.loads(line))))

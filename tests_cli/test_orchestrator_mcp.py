@@ -348,6 +348,19 @@ class OrchestratorMcpTestCase(unittest.TestCase):
         self.assertEqual(status["github"]["example/pending"][0]["ci"], "pending")
         self.assertEqual(status["github"]["example/none"][0]["ci"], "none")
 
+    def test_ci_status_reports_a_failure_behind_a_pending_row(self) -> None:
+        running = {"status": "IN_PROGRESS", "conclusion": None}
+        failed = {"status": "COMPLETED", "conclusion": "FAILURE"}
+        for rollup in (
+            [running, failed],
+            ["not a row", failed],
+            [{"state": "FAILURE"}],
+            [{"state": "PENDING"}, {"state": "ERROR"}],
+        ):
+            with self.subTest(rollup=rollup):
+                self.assertEqual(om.Orchestrator._ci_status(rollup), "failure")
+        self.assertEqual(om.Orchestrator._ci_status([running]), "pending")
+
     def test_status_reports_strict_pool_budget_without_extra_fields(self) -> None:
         expected = {
             "utc_day": "2026-01-01",

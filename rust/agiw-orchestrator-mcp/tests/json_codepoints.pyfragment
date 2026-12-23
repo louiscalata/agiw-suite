@@ -1,0 +1,18 @@
+import json
+import os
+import sys
+
+for line in sys.stdin:
+    doc, raw = json.loads(line)
+    value, end = json.decoder.py_scanstring(doc, 1)
+    assert end == len(doc) and value == json.loads(doc)
+    unicode_doc = json.dumps(value, ensure_ascii=False)
+    try:
+        encoded = unicode_doc.encode("utf-8").hex()
+    except UnicodeEncodeError as error:
+        encoded = [type(error).__name__.upper(), str(error)]
+    name = os.fsdecode(bytes.fromhex(raw))
+    result = [list(map(ord, value)), list(map(ord, value[1:])), value[:3],
+              len(value), json.dumps(value), unicode_doc, encoded,
+              list(map(ord, name)), os.fsencode(name).hex()]
+    print(json.dumps(result, separators=(",", ":")))

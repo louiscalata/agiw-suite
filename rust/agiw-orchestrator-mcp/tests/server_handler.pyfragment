@@ -1,0 +1,160 @@
+import contextlib, io, json, sys, threading
+from email.message import Message
+from pathlib import Path
+from types import SimpleNamespace as Box
+
+sys.path.insert(0, sys.argv[1])
+import server as m
+from suite_monitor import suite_request_deadline_seconds
+m.time.time = lambda: 1000.0
+
+root = Path(sys.argv[2]).resolve()
+assert root == Path.home().resolve() == Path.cwd() and root.name.startswith("agiw-server-")
+sys.modules["eci_job_host"] = Box(open_host=lambda path: str(path.name))
+
+for path, (name, mime) in {**m.ASSETS, **m.JARYO_FILES, "/usage-format.mjs": ("usage-format.mjs", "")}.items():
+    directory = "jaryo" if path in m.JARYO_FILES else "" if path == "/usage-format.mjs" else "web"
+    output = root / "assets" / directory / name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(path.encode())
+
+def collector(name):
+    if mode == "missing":
+        raise ValueError
+    if mode == "nan":
+        return {"value": float("nan")}
+    return {"collector": name}
+
+def jobs(path, query):
+    if query == "error":
+        raise OSError
+    if query == "bad":
+        return 199, {}
+    if query == "not-object":
+        return 200, []
+    if query == "nan":
+        return 200, {"value": float("nan")}
+    return 207, {"path": path, "query": query}
+
+def settings(enabled):
+    if mode == "missing":
+        raise OSError
+    if not enabled:
+        raise ValueError("locked")
+    return {"enabled": enabled}
+
+def component(name):
+    return Box(status=lambda: {"name": name, "check": False},
+               request_check=lambda: {"name": name, "check": True})
+
+def make_handler(pairs):
+    h = m.Handler.__new__(m.Handler)
+    h.headers = Message()
+    for key, value in pairs:
+        h.headers[key] = value
+    h.server = m.MonitorServer.__new__(m.MonitorServer)
+    h.server.server_address = ("127.0.0.1", 0)
+    return h
+
+def dispatch(method, path, pairs, body, frame, trace=None):
+    h = make_handler(pairs)
+    h.path = path
+    h.rfile = io.BytesIO(bytes(body))
+    h.wfile = io.BytesIO()
+    h.request = Box(settimeout=lambda seconds: None)
+    reply = [None, []]
+    h.send_response = lambda code: reply.__setitem__(0, code)
+    h.send_header = lambda key, value: reply[1].append([key, value])
+    h.end_headers = lambda: None
+    srv = h.server
+    srv._active_lock = threading.Lock()
+    srv._deadlines = {}
+    # Direct dispatch has no request thread to clean up a real timer.
+    def extend(request, seconds):
+        assert request is h.request
+        if trace is not None:
+            trace.append(seconds)
+    def cached_suite():
+        if trace is not None:
+            trace.append("collect")
+        return collector("suite")
+    srv.extend_deadline = extend
+    sys.modules["suite_monitor"] = Box(cached_suite=cached_suite,
+                                      suite_request_deadline_seconds=suite_request_deadline_seconds)
+    srv._streams = threading.BoundedSemaphore(3)
+    if mode == "busy":
+        for _ in range(3):
+            assert srv.claim_stream()
+    srv.stopping = threading.Event()
+    def wait(last, timeout):
+        srv.stopping.set()
+        return frame, 42
+    srv.store = Box(read=lambda: None, diagnostics=lambda: [], wait_for_change=wait)
+    if mode == "observed":
+        srv.store = m.SnapshotStore()
+        srv.store.publish({"sampledAt": 999.5, "inference": {"nodes": []}})
+    srv.control_capability = None if mode == "none" else "fixture"
+    srv.online_code_repair = None if mode == "off" else Box(
+        read=lambda: {"status": "idle"}, request_fix=lambda scope: {"fix": scope},
+        request_headless=lambda action: {"headless": action})
+    srv.l2_open = mode != "closed"
+    srv.action_diagnosis = None
+    srv.model_control = m.ModelControl(srv.store, runner=lambda *a: sys.exit(88))
+    srv.auto_unloader = None if mode == "off" else Box(state=lambda: {"enabled": False}, set_enabled=settings)
+    srv.check_jobs = None if mode == "off" else jobs
+    srv.bundled_components = component("nisi")
+    srv.jev_connection = component("jev")
+    m.mac_online_code_controls_enabled = lambda: mode != "off"
+    m.eci_tuning.status = lambda: collector("tuning")
+    m.ROOT = root / ("empty" if mode == "missing" else "assets") / "web"
+    m.__file__ = str(m.ROOT.parent / "server.py")
+    try:
+        getattr(h, "do_" + method)()
+    except ValueError:
+        assert reply == [None, []] and h.wfile.getvalue() == b""
+        raise
+    if mode == "closed" and srv.action_diagnosis is not None:
+        prior = reply + [h.wfile.getvalue().decode()]
+        reply = [None, []]
+        h.wfile = io.BytesIO()
+        h.path = "/api/online-code-mode/entry"
+        h.do_GET()
+        assert prior[2] == h.wfile.getvalue().decode()
+        return prior
+    return reply + [h.wfile.getvalue().decode()]
+
+def run(op, *args):
+    global mode
+    if op == "init":
+        host, durable, opened, callable_jobs = args
+        return m.MonitorServer((host, 0), None, durable_model_control=durable, l2_open=opened,
+                               check_jobs=None if callable_jobs else 3)
+    if op == "open":
+        return m.open_check_jobs(root / "config" if args[0] else None)
+    if op == "busy":
+        repair, model = args
+        return m.monitor_busy(Box(online_code_repair=Box(read=lambda: repair) if repair is not None else None,
+                                  model_control=Box(read=lambda: model)))
+    if op == "origin":
+        return make_handler(args[0]).same_origin(require_origin=args[1])
+    if op == "jobs":
+        return m.check_jobs_path(args[0])
+    if op == "root":
+        m.__file__ = str(root / "assets" / "server.py")
+        return str(m.jaryo_root())
+    mode, *rest = args
+    if op == "deadline":
+        trace = []
+        reply = dispatch("GET", *rest, trace=trace)
+        return [trace, reply]
+    return dispatch(op, *rest)
+
+for line in sys.stdin:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            answer = run(*json.loads(line))
+        except Exception as exc:
+            answer = [type(exc).__name__.upper(), str(exc)]
+    assert out.getvalue() == err.getvalue() == ""
+    print(json.dumps(answer))

@@ -1,0 +1,44 @@
+import io, json, signal, socket, sys
+from types import SimpleNamespace as Box
+
+signal.alarm(90)
+sys.path.insert(0, sys.argv[1])
+import server
+
+server.BundledComponents = server.JevConnection = Box
+server.mac_online_code_controls_enabled = lambda: False
+socket.getfqdn = lambda addr: addr
+local = Box(server_address=('127.0.0.1', 0), model_control=server.ModelControl(server.SnapshotStore()))
+
+def response(raw, live):
+    if live:
+        with socket.create_connection(monitor.server_address, timeout=3) as stream:
+            monitor.handle_request()
+            stream.sendall(raw)
+            data = stream.makefile('rb')
+            with data:
+                return data.read(), True
+    handler = server.Handler.__new__(server.Handler)
+    handler.server = local
+    handler.rfile = io.BytesIO(raw)
+    handler.wfile = io.BytesIO()
+    handler.close_connection = True
+    handler.handle_one_request()
+    return handler.wfile.getvalue(), handler.close_connection
+
+monitor = None
+try:
+    for line in sys.stdin:
+        live, request = json.loads(line)
+        if live and monitor is None:
+            monitor = server.MonitorServer(('127.0.0.1', 0), server.SnapshotStore())
+            monitor.timeout = 3
+        if live:
+            request = request.replace('Host: 127.0.0.1:0\r\n', f'Host: 127.0.0.1:{monitor.server_port}\r\n')
+        raw, closed = response(request.encode('latin1'), live)
+        head, sep, body = raw.partition(b'\r\n\r\n')
+        fields = [h for h in head.decode('latin1').split('\r\n') if not h.startswith(('Server:', 'Date:'))] if sep else []
+        print(json.dumps([fields, (body if sep else raw).decode('latin1'), closed]), flush=True)
+finally:
+    if monitor:
+        monitor.server_close()

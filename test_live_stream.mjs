@@ -321,6 +321,30 @@ test('errors and malformed inference retain original data and diagnostics; recov
   h.store.destroy();
 });
 
+test('undated or invalid inference cannot replace dated evidence or renew its receipt', async () => {
+  const h = harness();
+  const send = async data => {
+    const pending = h.store.refresh('inference');
+    h.requests.at(-1).resolve(reply(data));
+    await pending;
+  };
+  const saved = map(100, {collectorDiagnostics: [{stage: 'inference', code: 'timeout', failedAt: 99}]});
+  await send(saved);
+  await h.advance(1000);
+  for (const observedAt of [undefined, 'invalid', null, NaN]) {
+    await send({nodes: [], observedAt});
+    const state = h.store.getState();
+    assert.deepEqual(state.inference, saved);
+    assert.equal(state.inferenceStatus.receivedAt, 100);
+    assert.equal(state.inferenceStatus.error.code, 'malformed');
+    assert.deepEqual(state.diagnostics, [...saved.collectorDiagnostics, state.inferenceStatus.error]);
+  }
+  await send({nodes: [], observedAt: 101});
+  assert.equal(h.store.getState().inference.observedAt, 101);
+  assert.equal(h.store.getState().inferenceStatus.error, null);
+  h.store.destroy();
+});
+
 test('missing clocks are unknown; a frozen sample delivered repeatedly still goes stale', async () => {
   const h = harness(); h.store.start({snapshot: true});
   for (let i = 0; i < 5; i++) { h.sources[0].emit('snapshot', snap(100)); await h.advance(1000); }

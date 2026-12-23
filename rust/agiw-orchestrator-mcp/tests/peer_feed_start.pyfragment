@@ -1,0 +1,22 @@
+import json
+import signal
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+signal.alarm(60)
+sys.path.insert(0, sys.argv[1])
+import peer_feed
+
+for line in sys.stdin:
+    publisher = peer_feed.PresencePublisher("demo", share_root=Path(sys.argv[2]), clock=lambda: now)
+    trace = []
+    with patch.object(peer_feed.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")) as start:
+        for now in json.loads(line):
+            try:
+                result = publisher.offer(lambda: {"sampledAt": 1.0})
+            except RuntimeError as error:
+                result = [type(error).__name__, str(error)]
+            trace.append([result, start.call_count, publisher.sources()])
+    publisher.close()
+    print(json.dumps(trace), flush=True)

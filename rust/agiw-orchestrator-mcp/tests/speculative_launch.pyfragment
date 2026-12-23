@@ -1,0 +1,34 @@
+import json, pathlib, sys
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+import speculative_launch as launch
+assert pathlib.Path(launch.__file__).resolve() == root / "speculative_launch.py"
+
+def result(fn, *args, **kwargs):
+    try:
+        return ["ok", fn(*args, **kwargs)]
+    except (RuntimeError, AttributeError) as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+def plain(action, model):
+    calls.append(["plain", action, model])
+    if fail_plain:
+        raise RuntimeError("plain failed")
+
+def draft(action, model, fields):
+    calls.append(["draft", action, model, fields])
+    if runner == "fail":
+        raise ValueError("draft failed")
+
+for line in sys.stdin:
+    action, model, config, runner, fail_plain = json.loads(line)
+    calls = []
+    answer = [
+        result(launch.llama_cpp_draft_args, config),
+        result(launch.lmstudio_dflash_load_fields, config),
+        result(launch.load_with_optional_draft, action, model, config, run_plain=plain, run_dflash=draft if runner else None),
+        calls,
+        config,
+    ]
+    print(json.dumps(answer, separators=(",", ":")))

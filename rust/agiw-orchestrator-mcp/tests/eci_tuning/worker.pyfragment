@@ -1,0 +1,14 @@
+import json, os, sys
+from unittest.mock import patch
+
+assert sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import eci_tuning as e
+
+os.environ["AGIW_ECI_TUNING_DATASET_DIR"] = os.getcwd()
+with patch("threading.Thread.start", side_effect=RuntimeError("can't start new thread")):
+    try:
+        e.status()
+    except RuntimeError as error:
+        print(type(error).__name__, error)
+    print(json.dumps(e.status(), separators=(",", ":")))

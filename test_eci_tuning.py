@@ -9,6 +9,8 @@ import copy
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -685,6 +687,26 @@ class TuningTests(unittest.TestCase):
         ranked = e.rank(ingested)["fast_check"]["hardware_views"][0]
         self.assertTrue(all(row["verdict"] == "INCONCLUSIVE" for row in ranked["rows"]))
 
+    def test_component_order_does_not_depend_on_hash_seed(self):
+        script = (
+            "import copy, json, sys\n"
+            "import eci_tuning as e\n"
+            "run = copy.deepcopy(e.ingest([e.CATALOG])['runs'][0])\n"
+            "template = next(iter(run['components'].values()))\n"
+            "for name in ('zeta', 'alpha', 'eta', 'beta', 'gamma', 'delta', 'epsilon'):\n"
+            "    run['components'][name] = dict(template)\n"
+            "print(json.dumps(list(e.normalize_run(run)['components'])))\n"
+        )
+        orders = set()
+        for seed in ("0", "1", "12345"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            output = subprocess.run(
+                [sys.executable, "-c", script], cwd=e.ROOT, env=env, check=True, capture_output=True, text=True
+            ).stdout
+            orders.add(tuple(json.loads(output)))
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(list(next(iter(orders))), sorted(next(iter(orders))))
+
     def test_protocol_alias_preserved_and_conflicts_rejected(self):
         base = copy.deepcopy(self.data["runs"][0])
         base.pop("protocol_id", None)
@@ -754,6 +776,67 @@ class TuningTests(unittest.TestCase):
                     )
                 ]
             )
+
+    def test_status_without_inputs_reports_the_selected_source(self):
+        self.file("dataset.json", dict(schema_version=1, runs=[], items=[]))
+
+        def cli(*args):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                code = e.main(["status", *args])
+            return code, json.loads(output.getvalue())["dataset"]["status"] if code == 0 else None
+
+        configured = dict(AGIW_ECI_TUNING_DATASET_DIR=str(self.path), AGIW_ECI_TUNING_CONFIG=str(self.path / "none"))
+        lenient = str(self.file("lenient.json", [dict(run_id="a", model="m", scorer_id="lenient_v1")]))
+        with patch.dict(os.environ, configured):
+            self.assertEqual(cli(), (0, "configured"))
+            for label in e.CLASSES:
+                with self.subTest(label=label):
+                    self.assertEqual(cli("--comparability", label), (0, "supplied"))
+                    expected = (2, None) if label == "baseline_protocol" else (0, "supplied")
+                    self.assertEqual(cli(lenient, "--comparability", label), expected)
+            with patch.object(e, "ingest", side_effect=e.ValidationError("lenient")):
+                self.assertEqual(cli("--comparability", "baseline_protocol"), (2, None))
+            os.environ.pop("AGIW_ECI_TUNING_DATASET_DIR")
+            self.assertEqual(cli(), (0, "bundled"))
+
+    def test_explicit_benchmark_component_survives_the_aggregate(self):
+        row = dict(run_id="a", model="m", status="OK", benchmark="arc", aggregate_score=0.5, admitted_score=0.5, n=8)
+        own = dict(score=0.9, n=100, scorer_id="strict_choice", admitted=True)
+        cases = [
+            ({"normalized_scores": {"arc": 0.9}}, (0.5, 0.9, 8.0, True)),
+            ({"components": {"arc": own}}, (0.5, None, 8.0, True)),
+            ({"components": {"arc": dict(score=0.5, admitted=False)}}, (0.5, None, 8.0, False)),
+            ({"components": {"arc": dict(score=0.9, admitted=False)}}, (0.9, None, None, False)),
+            ({"component_raw_scores": {"arc": 0.7}}, (0.5, None, 8.0, True)),
+            ({"components": {"arc": own}, "status": "FAILED", "source_status": "OK"}, (0.5, None, 8.0, True)),
+            (
+                {"components": {"arc": own}, "source_status": "FAILED", "admitted_score": None},
+                (0.9, None, 100.0, False),
+            ),
+            ({"components": {"arc": own}, "partial": True}, (0.9, None, 100.0, False)),
+            ({"components": {"arc": own}, "admitted_score": None}, (0.9, None, 100.0, False)),
+        ]
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                run = e.normalize_run(dict(row, **changes))
+                component = run["components"]["arc"]
+                self.assertEqual(tuple(component[k] for k in ("score", "normalized_score", "n", "admitted")), expected)
+                self.assertEqual(e.normalize_run(run)["components"], run["components"])
+
+    def test_disagreeing_component_never_displaces_an_admitted_aggregate(self):
+        base = dict(run_id="a", model="m", source_status="OK", aggregate_score=0.5, admitted_score=0.5)
+        cases = [
+            ("mmlu", dict(status="COMPUTED", n=1000, stderr=0.1, component_raw_scores={"mmlu": 0.1})),
+            ("arc", dict(status="OK", component_raw_scores={"arc": 0.7}, normalized_scores={"arc": 0.99})),
+        ]
+        for name, changes in cases:
+            with self.subTest(name=name):
+                component = e.normalize_run(dict(base, benchmark=name, **changes))["components"][name]
+                self.assertEqual(
+                    tuple(component[k] for k in ("score", "normalized_score", "n", "stderr", "admitted")),
+                    (0.5, None, changes.get("n"), changes.get("stderr"), True),
+                )
 
     def test_fitter_eci_not_computed_status_maps_to_not_computed(self):
         row = dict(

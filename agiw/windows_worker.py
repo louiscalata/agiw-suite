@@ -149,8 +149,9 @@ def write_receipt(directory, receipt):
             json.dump(receipt, handle, sort_keys=True)
             handle.write("\n")
             handle.flush()
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o600)
         os.replace(tmp, final)
     except BaseException:
         # fsync or replace failed, so this path was never published.
@@ -298,23 +299,18 @@ class Worker:
             raise Refused("DISABLE_THINKING_INVALID")
         return job_id, route
 
-    def _store_and_release(self, receipt):
-        """Store the receipt and open the job slot, even when the disk refuses the receipt."""
-        try:
-            write_receipt(self.receipt_dir, receipt)
-        except OSError:
-            # The client still needs a receipt the router can validate.
-            receipt["outcome"] = "BLOCKED"
-            receipt["reason"] = "RECEIPT_WRITE_FAILED"
-        finally:
-            self.busy = False
-            self._lock.release()
-
     def run_job(self, job):
         job_id, route = self._validate_job(job)
         if not self._lock.acquire(False):
             raise Busy("BUSY")
-        self.busy = True
+        try:
+            self.busy = True
+            return self._run_job_locked(job, job_id, route)
+        finally:
+            self.busy = False
+            self._lock.release()
+
+    def _run_job_locked(self, job, job_id, route):
         started = time.time()
         outcome = "BLOCKED"
         timeout_s = pilot.model_timeout_s(self.worker_id, job.get("model_timeout_s", self.model_timeout_s))
@@ -416,7 +412,12 @@ class Worker:
                         receipt["patch"] = patch
                         if patch.get("maxTokens") is not None:
                             receipt["maxTokens"] = patch["maxTokens"]
-            self._store_and_release(receipt)
+            try:
+                write_receipt(self.receipt_dir, receipt)
+            except OSError:
+                # The client still needs a receipt the router can validate.
+                receipt["outcome"] = "BLOCKED"
+                receipt["reason"] = "RECEIPT_WRITE_FAILED"
         return receipt
 
 

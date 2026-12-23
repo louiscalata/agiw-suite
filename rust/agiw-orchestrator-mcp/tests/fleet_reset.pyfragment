@@ -1,0 +1,18 @@
+import socket
+import struct
+import sys
+
+excluded = set(map(int, sys.argv[1].split(",")))
+with socket.socket() as listener:
+    listener.settimeout(15)
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    assert port not in excluded
+    listener.listen()
+    print(port, flush=True)
+    linger = struct.pack("ii", 1, 0)
+    for _ in range(int(sys.argv[2])):
+        client, _ = listener.accept()
+        with client:
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+    print("done", flush=True)

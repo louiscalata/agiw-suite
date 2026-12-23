@@ -1,5 +1,5 @@
 use crate::json::Value;
-use crate::orchestrator::{tool_schemas, Orchestrator};
+use crate::orchestrator_http::Tools;
 
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -40,8 +40,14 @@ fn initialize(params: &Value) -> Result<Value, &'static str> {
     };
     let chosen = match &version {
         Value::Array(_) | Value::Object(_) => return Err("TypeError"),
-        Value::String(text) if PROTOCOL_VERSIONS.contains(&text.as_str()) => text.clone(),
-        _ => LATEST_PROTOCOL_VERSION.to_string(),
+        Value::String(text)
+            if text
+                .as_str()
+                .is_some_and(|s| PROTOCOL_VERSIONS.contains(&s)) =>
+        {
+            text.clone()
+        }
+        _ => LATEST_PROTOCOL_VERSION.to_string().into(),
     };
     Ok(Value::object(vec![
         ("protocolVersion", Value::String(chosen)),
@@ -61,7 +67,7 @@ fn initialize(params: &Value) -> Result<Value, &'static str> {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def dispatch(orchestrator: Orchestrator, request: Any) -> dict[str, Any] | None
-pub fn dispatch(orchestrator: &Orchestrator, request: &Value) -> Reply {
+pub fn dispatch(orchestrator: &impl Tools, request: &Value) -> Reply {
     if !matches!(request, Value::Object(_)) {
         return Reply::Response(error(Value::Null, -32600, "Invalid Request"));
     }
@@ -79,13 +85,13 @@ pub fn dispatch(orchestrator: &Orchestrator, request: &Value) -> Reply {
         return Reply::Silent;
     }
     let result = match method.as_str() {
-        "initialize" => match initialize(params) {
+        Some("initialize") => match initialize(params) {
             Ok(result) => result,
             Err(exception) => return Reply::Raised(exception),
         },
-        "ping" => Value::Object(Vec::new()),
-        "tools/list" => Value::object(vec![("tools", tool_schemas())]),
-        "tools/call" => match (params, params.get("name")) {
+        Some("ping") => Value::Object(Vec::new()),
+        Some("tools/list") => Value::object(vec![("tools", orchestrator.tool_schemas())]),
+        Some("tools/call") => match (params, params.get("name")) {
             (Value::Object(_), Some(Value::String(name))) => {
                 orchestrator.call_tool(name, params.get("arguments").unwrap_or(&empty))
             }
@@ -107,16 +113,20 @@ pub fn dispatch(orchestrator: &Orchestrator, request: &Value) -> Reply {
 mod tests {
     use super::*;
     use crate::json::{self, Parsed};
-    use crate::orchestrator::Config;
+    use crate::orchestrator::{Config, Orchestrator};
 
+    // agiw-suite, agiw/orchestrator_mcp.py: def __init__(self, config: Config)
     fn orchestrator() -> Orchestrator {
-        Orchestrator::new(Config {
-            root: "/nonexistent/agiw-root".to_string(),
-            free_pool_call: None,
-            fleet_configs: Vec::new(),
-            gh: "gh".to_string(),
-            repos: Vec::new(),
-        })
+        Orchestrator::new(
+            crate::checkout::fixture::root(),
+            Config {
+                root: "/nonexistent/agiw-root".into(),
+                free_pool_call: None,
+                fleet_configs: Vec::new(),
+                gh: "gh".into(),
+                repos: Vec::new(),
+            },
+        )
     }
 
     fn reply(text: &str) -> String {

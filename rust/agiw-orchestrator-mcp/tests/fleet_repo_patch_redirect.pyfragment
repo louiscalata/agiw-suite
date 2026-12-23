@@ -1,0 +1,22 @@
+import json
+import sys
+from email.message import Message
+from urllib.error import HTTPError
+from urllib.request import Request
+sys.path.insert(0, sys.argv[1])
+from agiw.fleet_local_pilot import NoRedirect, Refused
+
+for line in sys.stdin:
+    headers = Message()
+    for name, value in json.loads(line):
+        headers[name] = value
+    request = Request("http://127.0.0.1/fixture", data=b"{}")
+    try:
+        NoRedirect().http_error_302(request, None, 302, "Found", headers)
+    except HTTPError as exc:
+        result = exc.code
+    except Refused:
+        result = "redirect"
+    else:
+        result = 302
+    print(json.dumps(result), flush=True)

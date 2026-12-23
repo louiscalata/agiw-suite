@@ -1,0 +1,13 @@
+import json
+import sys
+from datetime import datetime, timezone
+from email.utils import formatdate
+from unittest.mock import patch
+
+import eci_jobs
+
+for line in sys.stdin:
+    seconds = json.loads(line) / 1_000_000_000
+    with patch.object(eci_jobs, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = datetime.fromtimestamp(seconds, timezone.utc)
+        print(json.dumps([eci_jobs._utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"), formatdate(seconds, usegmt=True)]))

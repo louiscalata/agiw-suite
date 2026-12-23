@@ -1,0 +1,27 @@
+[package]
+name = "agiw-posix-sys"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+name = "agiw_posix_sys"
+path = "src/lib.rs"
+
+[dependencies]
+
+[lints.rust]
+warnings = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+multiple_unsafe_ops_per_block = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

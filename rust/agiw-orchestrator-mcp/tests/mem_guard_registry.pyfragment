@@ -1,0 +1,17 @@
+import argparse, io, json, os, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import mem_guard as g
+
+root, guard, job, child = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+watched = [int(p) for p in sys.argv[6].split(",")]
+
+def deliver(pid, sig):
+    print(f"signal {pid} {int(sig)}", flush=True)
+    assert input() == "ok"
+
+def state():
+    time.sleep(0.2)
+    return [subprocess.check_output(["/bin/ps", "-o", "stat=", "-p", str(pid)], text=True).strip()[0]
+            for pid in watched]
+
+reg = g.Registry(root, runner=subprocess.run, kill=deliver, uid=os.getuid(), pid=guard, clock=lambda: clock[0])

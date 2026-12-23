@@ -1,0 +1,138 @@
+import contextlib, datetime as dt, io, json, os, sys, types
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+sys.argv[0] = "suite_monitor.py"
+from suite_lanes_frontier import _lane
+# Exercise the import fallback, but keep the real timeout row constructor.
+sys.modules["suite_lanes_frontier"] = None
+import suite_monitor as suite
+suite._frontier_lane = _lane
+
+home = Path(sys.argv[2])
+cfg = home / "config"
+os.environ["AGIW_SUITE_CONFIG"] = str(cfg)
+now = 1735689600.125
+class Clock(dt.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromtimestamp(now, tz)
+
+suite.dt = types.SimpleNamespace(datetime=Clock, timezone=dt.timezone)
+
+def capture(fn, *args):
+    try:
+        return ["ok", fn(*args)]
+    except (Exception, SystemExit) as exc:
+        return [type(exc).__name__.upper(), str(exc)]
+
+def collect(config, lanes, first, second, failure):
+    def tool(*args):
+        if failure:
+            raise ValueError(str(home) + "/invalid")
+        return first
+    def frontier(*args):
+        return second
+    with patch.object(suite.suite_lanes_local, "collect_local_lanes", return_value=lanes), \
+         patch.object(suite, "collect_tool_lanes", tool), patch.object(suite, "collect_frontier_lanes", frontier):
+        return suite.collect_suite(Clock.now(dt.timezone.utc), config)
+
+def cached():
+    results = []
+    suite._CACHE.update(at=0.0, value=None)
+    with patch.object(suite, "collect_suite", side_effect=[{"n":1},{"n":2}]), \
+         patch.object(suite, "time", types.SimpleNamespace(monotonic=iter([10, 13, 13, 14.999, 15, 18]).__next__)):
+        for _ in range(4):
+            value = suite.cached_suite()
+            results.append(value.copy())
+            value["n"] = -1
+    return results
+
+def run(case):
+    op, *args = case
+    if op == "no_home":
+        import pwd
+        with patch.dict(os.environ), patch.object(pwd, "getpwuid", side_effect=KeyError):
+            os.environ.pop("HOME", None)
+            return suite.main(args)
+    if op == "watch":
+        with patch.object(suite, "collect_suite", side_effect=ValueError("unavailable")):
+            return suite.main(args)
+    if op == "surrogate_home":
+        with patch.object(Path, "home", return_value=Path(args[0])):
+            return [suite._collector_errors("nisi", ValueError("invalid")), capture(suite.main, args[1])]
+    if op == "iso":
+        return suite._iso(*args)
+    if op == "retry":
+        return suite._format_retry(*args)
+    if op == "helpers":
+        timestamp, sample, seconds, rate = args
+        return [capture(suite._iso, timestamp), suite._redact(sample), suite._human_duration(seconds),
+                capture(suite._format_retry, rate),
+                suite._collector_errors("example", ValueError(str(home) + "/hidden")),
+                suite.load_config()]
+    if op == "missing":
+        return suite._missing(now,{})
+    if op == "cache":
+        return cached()
+    if op == "occupied":
+        with contextlib.ExitStack() as stack:
+            for index in args:
+                stack.enter_context(suite._COLLECTING[index])
+            return collect({}, [], ([], [], []), ([], [], []), False)
+    if op == "repeat_timeout":
+        from threading import Event
+        gate = Event()
+        calls = []
+        def blocked(*args):
+            calls.append(1)
+            gate.wait(5)
+            return [], [], []
+        try:
+            # collect_suite appends placeholders to the local list in place.
+            with patch.object(suite, "_COLLECT_TIMEOUT_SECONDS", 0.1), \
+                 patch.object(suite, "collect_tool_lanes", blocked), \
+                 patch.object(suite, "collect_frontier_lanes", lambda *args: blocked()), \
+                 patch.object(suite.suite_lanes_local, "collect_local_lanes", side_effect=lambda *_: []):
+                results = []
+                for _ in range(3):
+                    report = suite.collect_suite(now, {})
+                    results.append([report["lanes"], report["errors"], len(calls)])
+                return results
+        finally:
+            gate.set()
+    if op == "timeout":
+        from threading import Event
+        gate = Event()
+        def blocked(*args):
+            gate.wait(3)
+            return [], [], []
+        try:
+            with patch.object(suite, "_COLLECT_TIMEOUT_SECONDS", 0.0), patch.object(suite, "collect_tool_lanes", blocked), patch.object(suite, "collect_frontier_lanes", lambda *args: blocked()), patch.object(suite.suite_lanes_local, "collect_local_lanes", return_value=[]):
+                return suite.collect_suite(Clock.now(dt.timezone.utc), {})
+        finally:
+            gate.set()
+    if op == "collect":
+        return collect(*args)
+    if op == "table":
+        return suite._table(*args)
+    if op == "main":
+        argv, data, fail = args
+        trace = []
+        ledgers = [home / "routes", home / "record"]
+        with patch.object(suite, "collect_suite", side_effect=([ValueError("unavailable"),data] if fail else [data])), \
+             patch.object(suite, "time", types.SimpleNamespace(sleep=trace.append)):
+            result = capture(suite.main, argv)
+        rows = [path.read_text() if path.is_file() else None for path in ledgers]
+        for path in ledgers:
+            if path.is_file():
+                path.unlink()
+        return [result, rows, trace]
+    raise AssertionError(op)
+
+for line in sys.stdin:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        answer = capture(run, json.loads(line))
+    print(json.dumps([answer, out.getvalue(), err.getvalue()]), flush=True)

@@ -1212,12 +1212,19 @@ def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
             or not _observed_live(observed)
         ):
             continue
+        if layout == "legacy":
+            status, legacy = _read_retry(_ACTIVE)
+            if (
+                status != "ok"
+                or legacy.get("runId") != run_id
+                or legacy.get("inputSha256") != observed.get("inputSha256")
+                or telemetry._valid_active_route(legacy) is None
+            ):
+                continue
         note = observed.get("note") if isinstance(observed.get("note"), dict) else {}
         if layout == "note":
             stage, recorded = None, note.get("sinceUnix")
-        elif not os.path.lexists(
-            str(_ACTIVE if layout == "legacy" else _ACTIVE.parent / "active" / (run_id + ".json"))
-        ):
+        elif layout == "per-run" and not os.path.lexists(str(_ACTIVE.parent / "active" / (run_id + ".json"))):
             continue  # its record is gone since the observation: it finished
         else:
             stage = (

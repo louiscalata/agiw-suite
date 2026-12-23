@@ -1,0 +1,271 @@
+import threading
+from unittest.mock import patch
+
+def run(request):
+    op, *args = request
+    if op in ("decode", "strict"):
+        raw = args[0].encode() if isinstance(args[0], str) else bytes(args[0])
+        return (m._decode if op == "decode" else m._strict_json)(raw)
+    if op == "redact":
+        return m._pc_llm_message(args[0])
+    if op == "diagnosis":
+        return m.read_only_diagnosis(args[0], args[1], now=100.0)
+    if op == "closed":
+        snapshots = iter(args[1:])
+        repair = m.OnlineCodeRepair(runner=lambda *_: sys.exit(87), l2_open=args[0], snapshot_read=lambda: next(snapshots), clock=lambda: 100.0)
+        return [repair.read(), repair.request(), repair.read(), repair.request_entry(), repair.request_fix("all"), repair.request_headless("on"),repair.join(0)]
+    if op == "invalid":
+        repair = m.OnlineCodeRepair(runner=lambda *_: sys.exit(87))
+        return (repair.request_fix if args[0]=="fix" else repair.request_headless)(args[1])
+    if op == "cancel":
+        entered, release = threading.Event(), threading.Event()
+        def blocking(*_):
+            entered.set()
+            assert release.wait(5)
+            return m.CommandResult(3,b'{}')
+        repair = m.OnlineCodeRepair(runner=blocking, l2_open=True)
+        with patch.object(m, "_runtime_sources", return_value=(False, False)), patch.object(m, "_find_lms", side_effect=OSError):
+            try:
+                first = repair.request_fix(args[0]) if args[0] else repair.request()
+                assert entered.wait(5)
+                second = repair.request_entry()
+                waiting = repair.join(0)
+                repair.cancel()
+                cancelled = repair.read()
+            finally:
+                release.set()
+                assert repair.join(5)
+        return [first, second, waiting, cancelled, repair.read(), repair.request()]
+    if op == "headless":
+        repair = m.OnlineCodeRepair(runner=lambda *_: sys.exit(87), l2_open=True, pc_llm=root/"switch")
+        first = repair.request_headless(args[0])
+        assert repair.join(5)
+        return [first,repair.read()]
+    if op == "local":
+        return local(*args)
+    if op == "deleted-cwd":
+        import telemetry
+
+        table, = args
+        cli = root / ".lmstudio/bin/lms"
+
+        # This oracle runs one deleted-cwd case in its own process. Narrow the
+        # shared audit hook's env and fixture-root exceptions to the CLI alone.
+        def only_fixture_cli(event, details):
+            if event == "subprocess.Popen" and (details[0] != str(cli) or not cli.is_file()):
+                blocked.append((event, details[0]))
+                raise AssertionError(blocked)
+
+        sys.addaudithook(only_fixture_cli)
+
+        # telemetry.py: _require_lmstudio_running. The explicit owner check
+        # uses m._bounded_command and must still execute the fixture CLI.
+        def processes(*arguments, **kwargs):
+            if (arguments != (["/bin/ps", "-axo", "uid=,comm=", "-ww"],)
+                    or kwargs != {"limit": 1_048_576, "timeout": 1.0}):
+                # _lms_server_status catches exceptions in the worker.
+                blocked.append((arguments, kwargs))
+                raise AssertionError(blocked)
+            return table
+
+        repair = m.OnlineCodeRepair(l2_open=True)
+        gone = root / "gone"
+        gone.mkdir()
+        os.chdir(gone)
+        gone.rmdir()
+        try:
+            os.getcwd()
+        except FileNotFoundError:
+            with patch.object(telemetry, "_bounded_command", side_effect=processes) as probes:
+                first = repair.request_fix("local")
+                assert repair.join(5)
+            calls = (root / "calls").read_bytes().decode("utf-8")
+            return [first, repair.read(), calls, probes.call_count]
+        finally:
+            os.chdir(root)
+        raise AssertionError("getcwd succeeded")
+    if op == "native":
+        return native(*args)
+    if op == "listing":
+        return listing(*args)
+    if op == "gate":
+        return gate(*args)
+    if op == "nisi":
+        return nisi(*args)
+    raise AssertionError(op)
+
+def local(scope, sources, owners, ports, result):
+    trace = []
+    clock = 0.0
+
+    def sleep(delay):
+        nonlocal clock
+        trace.append(["sleep", delay])
+        clock += delay
+
+    def sample():
+        trace.append("sources")
+        return sources.pop(0) if len(sources)>1 else sources[0]
+
+    def status(*args, **kwargs):
+        trace.append("status")
+        return json.dumps(owners.pop(0))
+
+    def free():
+        trace.append("free")
+        return ports.pop(0)
+
+    def start():
+        trace.append("start")
+        return result
+
+    def runner(args, data, timeout):
+        trace.append(list(args))
+        return m.CommandResult(3, b'{"code":"ROUTER_OWNER_BUSY"}')
+
+    repair = m.OnlineCodeRepair(runner, l2_open=True, monotonic=lambda: clock, sleep=sleep)
+    with patch.object(m, "_runtime_sources", sample), patch.object(m, "_find_lms", return_value="fixture"), patch.object(m, "_bounded_command", status), patch.object(m, "_loopback_port_free", free), patch.object(m, "_start_local_api", start):
+        first = repair.request_fix(scope)
+        assert repair.join(5)
+        return [first, repair.read(), trace]
+
+def nisi(case, marker, inventory, recovered, idle, busy):
+    folder = root / ("py-" + case)
+    folder.mkdir(mode=0o700)
+    pending = folder / "pending.json"
+    router = folder / "router.lock"
+    owner = folder / "owner.lock"
+    journal = folder / "journal"
+    destination = folder / ("recovered-" + "a"*32 + ".json")
+    if case not in ("clear", "missing", "pair", "pair-runtime", "jev"):
+        pending.write_text(json.dumps(marker, separators=(",",":")), encoding="utf-8")
+        pending.chmod(0o640 if case=="unsafe" else 0o600)
+    if case!="absent":
+        router.touch(mode=0o600)
+    if case!="owner":
+        owner.touch(mode=0o600)
+    trace = []
+    def runner(args, data, timeout):
+        trace.append([list(args), float(timeout)])
+        code = 0
+        if args == m.ROUTE_STATUS:
+            if case == "route-key":
+                raise KeyError("fixture")
+            if case == "route-value":
+                raise ValueError("fixture")
+            if case == "route-permission":
+                raise PermissionError("fixture")
+            if case == "route-unicode":
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            if case == "route-timeout":
+                raise m.subprocess.TimeoutExpired(args, timeout)
+            if case == "route-type":
+                raise TypeError("fixture")
+            data = {"schemaVersion":1, "active":{} if case=="active" else None}
+        elif args == m.NISI_STATUS:
+            data = inventory
+            data["nisi"]["recoveryRequired"] = pending.exists() or case=="missing"
+        elif args == m.JEV_STATUS:
+            data = {"kind":"chami.intake.typesafe.status.v1", "enabled":case!="jev", "network_contacted":False}
+        elif args == m.NISI_RECOVER:
+            data = recovered
+            if case=="busy":
+                code, data = 3, {"code":"NISI_OWNER_BUSY"}
+            elif case=="timeout":
+                raise m.subprocess.TimeoutExpired(args, timeout)
+            elif case=="invalid":
+                return m.CommandResult(0, b"!")
+            elif case=="wrong":
+                data = {}
+            elif case=="mismatch":
+                destination.write_bytes(pending.read_bytes())
+                destination.chmod(0o600)
+                pending.unlink()
+            elif case=="unconfirmed":
+                pending.unlink()
+            elif case!="retained":
+                pending.rename(destination)
+        else:
+            raise AssertionError(args)
+        return m.CommandResult(code, json.dumps(data).encode())
+
+    def listing():
+        trace.append("lms")
+        if case in ("server-runtime", "pair-runtime"):
+            raise RuntimeError("fixture")
+        if case == "server-type":
+            raise TypeError("fixture")
+        if case == "server-control":
+            raise m.ControlError(503, "fixture")
+        if case=="pair":
+            return idle[:1]
+        if case=="llm" and trace.count("lms")==2:
+            return busy
+        return idle
+
+    def sockets():
+        trace.append("sockets")
+        return "bad" if case=="sockets" else "p83\ncfixture\nf1\nn127.0.0.1:54102\nTST=LISTEN\n"
+
+    def sleep(seconds):
+        trace.append(["sleep", seconds])
+        if case=="changed":
+            pending.write_bytes(b"{}")
+
+    repair=m.OnlineCodeRepair(runner, l2_open=True, sleep=sleep, clock=lambda:1000.125, nisi_pending_path=pending, router_lock_path=router, fix_journal_path=journal, lms_ps=listing, loopback_sockets=sockets)
+    endpoint=({"host":"127.0.0.1","port":54102},(83,"lmstudio","fixture"))
+    with patch.object(m,"_verified_direct_endpoint",return_value=endpoint):
+        first=repair.request_fix("nisi")
+        assert repair.join(5)
+        return [first, repair.read(), trace, journal.read_text(), pending.exists(), destination.exists()]
+
+def native(case, payload):
+    listener = (83, "lmstudio", "fixture")
+    status = {"running": case != "stopped", "port": 54102}
+    if case == "missing":
+        status = None
+    if case == "foreign":
+        listener = (83, "other", "fixture")
+    listeners = iter([listener, None if case=="changed" else listener])
+    with patch.object(m, "_lms_server_status", return_value=status), patch.object(m,"_inventory_listener",side_effect=lambda port: next(listeners)), patch.object(m,"_bounded_http",return_value=payload), patch.object(m,"_bounded_lms",return_value=payload):
+        api, activity = m._runtime_sources()
+    with patch.object(m, "_lms_server_status", return_value=status), patch.object(m,"_inventory_listener",return_value=listener):
+        verified = m._verified_direct_endpoint()
+    with patch.object(m.socket, "socket") as socket:
+        probe = socket.return_value.__enter__.return_value
+        if case!="free":
+            probe.bind.side_effect = OSError()
+        available = m._loopback_port_free()
+        probe.bind.assert_called_once_with((m.LOCAL_API_HOST, m.LOCAL_API_PORT))
+    return [verified, api, activity, available]
+
+def listing(case, output):
+    def command(args, **kwargs):
+        if case=="lms":
+            assert args == ["fixture", "ps", "--json"] and kwargs == dict(limit=524288,timeout=5.0)
+        else:
+            assert args == [m.LSOF, *m.LSOF_ARGS, "-iTCP@127.0.0.1:54102"] and kwargs == dict(limit=65536,timeout=5.0,ok_codes=(0,1))
+        return output
+    listener = (83,"lmstudio","fixture")
+    verified = None if case=="absent" else ({"host":"127.0.0.1","port":54102}, listener)
+    with patch.object(m,"_find_lms",return_value="fixture"), patch.object(m,"_verified_direct_endpoint",return_value=verified), patch.object(m,"_inventory_listener",return_value=listener if case!="changed" else None), patch.object(m,"_bounded_command",command):
+        return m.lms_ps_listing() if case=="lms" else m.loopback_api_sockets()
+
+def gate(mode):
+    calls = []
+    def runner(args, data, timeout):
+        calls.append(list(args))
+        return m.CommandResult(3, b'{"schemaVersion":1,"operation":"readiness","status":"unavailable","evidence":"launcher-timeout"}')
+    repair = m.OnlineCodeRepair(runner, l2_open=True)
+    repair._guard_windows_reader = True
+    lock = m._WINDOWS_WORKER_IO_LOCK if mode == "lock" else contextlib.nullcontext()
+    with lock, patch.object(m, "_windows_worker_reader_blocked", return_value=mode!="clear"):
+        first = repair.request_entry()
+        assert repair.join(5)
+        previous = repair.read()
+    with patch.object(m, "_windows_worker_reader_blocked", return_value=False):
+        second = repair.request_entry()
+        assert repair.join(5)
+    repair.cancel()
+    return [first, previous, second, repair.read(), repair.request(), calls]
+

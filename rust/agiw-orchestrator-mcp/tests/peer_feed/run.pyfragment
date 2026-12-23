@@ -1,0 +1,11 @@
+results = []
+for case in json.loads(Path(sys.argv[2]).read_bytes()):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            result = [run(case), None, None]
+        except Exception as exc:
+            result = [None, type(exc).__name__.upper(), str(exc)]
+    assert out.getvalue() == "" and err.getvalue() == ""
+    results.append(result)
+sys.stdout.write(json.dumps(results, separators=(",", ":")))

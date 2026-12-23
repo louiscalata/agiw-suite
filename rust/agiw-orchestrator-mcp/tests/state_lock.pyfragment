@@ -1,0 +1,95 @@
+import errno, fcntl, json, stat, sys
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+sys.path.insert(0, sys.argv[1])
+from agiw import state_lock
+from agiw.state_lock import StateLock
+
+root = Path(sys.argv[2])
+held = None
+
+def run(path, op):
+    global held
+    lock = StateLock(path)
+    if op == 'hold':
+        held = lock.acquire()
+        return True
+    if op == 'free':
+        held.release()
+        held = None
+        return True
+    if op == 'unheld':
+        return lock.remove_if_state_gone()
+    if op == 'twice':
+        lock.release()
+        lock.release()
+        return None
+    if op.startswith('release-'):
+        lock.acquire()
+        fd, close = lock.fd, os.close
+        def finish(fd):
+            close(fd)
+            if op == 'release-eio':
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+        with patch('os.close', side_effect=finish) as closing, patch('fcntl.flock', wraps=fcntl.flock) as unlock:
+            if op == 'release-denied':
+                unlock.side_effect = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            results = []
+            for _ in range(2):
+                try:
+                    results.append(lock.release())
+                except OSError as exc:
+                    results.append([type(exc).__name__.upper(), str(exc)])
+            unlock.assert_called_once_with(fd, fcntl.LOCK_UN)
+            closing.assert_called_once_with(fd)
+            return results
+    with lock as acquired:
+        if op == 'reentrant':
+            return lock.acquire()
+        if op == 'replaced':
+            lock.path.unlink()
+            lock.path.touch()
+        if op == 'missing':
+            lock.path.unlink()
+        mode = stat.S_IMODE(lock.path.stat().st_mode) if op != 'missing' else None
+        if op != 'keep':
+            lock.remove_if_state_gone()
+        return [lock.path.exists(), mode, acquired is lock]
+
+def windows(path, op):
+    calls = []
+    def create(path, access, share, security, disposition, flags, template):
+        assert security is None and template is None
+        calls.append([access, share, disposition, flags])
+        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    def locking(fd, mode, length):
+        calls.append([mode, length, os.lseek(fd, 0, os.SEEK_CUR), os.fstat(fd).st_size])
+        if op == 'win-busy':
+            raise PermissionError(13, 'blocked')
+    def metadata(fd):
+        info = os.fstat(fd)
+        return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_ino=info.st_ino,
+                               st_dev=info.st_dev, st_file_attributes=0x400 if op=='win-reparse' else 0)
+    kernel = Mock(CreateFileW=Mock(side_effect=create))
+    crt = SimpleNamespace(open_osfhandle=lambda fd, flags: fd, locking=locking, LK_NBLCK=1, LK_UNLCK=0)
+    fake = Mock()
+    fake.WinDLL.return_value = kernel
+    facade = SimpleNamespace(**{**vars(os), 'name': 'nt', 'O_BINARY': 0, 'fstat': metadata})
+    with patch.dict(sys.modules, ctypes=fake, msvcrt=crt), patch.object(state_lock,'os',facade):
+        try:
+            with StateLock(path) as lock:
+                lock.remove_if_state_gone()
+                result = lock.path.exists()
+        except Exception as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+    return [result, calls]
+
+for line in sys.stdin:
+    path, op = json.loads(line)
+    try:
+        result = windows(Path(path), op) if op.startswith('win-') else run(Path(path), op)
+    except Exception as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(result))

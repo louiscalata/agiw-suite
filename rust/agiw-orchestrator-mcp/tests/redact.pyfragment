@@ -1,0 +1,28 @@
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from agiw import redact
+
+for line in sys.stdin:
+    case = json.loads(line)
+    if isinstance(case, str):
+        os.environ.pop("HOME", None)
+        text = str(Path.home()) + case
+        print(json.dumps([redact.redact(text), redact.show_path(Path(text))]))
+        continue
+    if isinstance(case, dict):
+        if case["op"] == "explicit":
+            print(json.dumps(redact.show_path(case["input"], case["home"])))
+            continue
+        os.environ["HOME"] = case["home"]
+        try:
+            if case["op"] == "redact":
+                result = redact.redact(case["input"])
+            else:
+                result = redact.show_path(Path(case["input"]))
+        except RuntimeError as exc:
+            result = [type(exc).__name__, str(exc)]
+        print(json.dumps(result))
+        continue
+    text, home, path = case
+    print(json.dumps([redact._home_variants(home.replace("\\", "/")), redact.redact(text, home), redact.show_path(Path(path), home)]))

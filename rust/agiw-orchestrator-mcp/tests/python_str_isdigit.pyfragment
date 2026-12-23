@@ -1,0 +1,7 @@
+import json, sys, unicodedata
+
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+assert unicodedata.unidata_version == "15.1.0"
+assert json.load(sys.stdin) == sys.maxunicode
+digits = [code for code in range(sys.maxunicode + 1) if chr(code).isdigit()]
+print(json.dumps(digits, separators=(",", ":")))

@@ -1,0 +1,30 @@
+import json,sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+import peer_link as p
+
+def test(bind):
+    root=Path(sys.argv[2])/"python"
+    root.mkdir()
+    node="00000000-0000-4000-8000-000000000001"
+    (root/p.IDENTITY_FILE).write_text(json.dumps({"nodeUuid":node}))
+    def provider():
+        with patch.object(p.socket,"gethostname",return_value="one"):
+            return p.minimal_status("mac")()
+    link=p.PeerLink(root,"mac","one",provider,status_port=0,beacon_port=0,allow_loopback=True,
+                    bind=bind,broadcast=(),clock=lambda:0.)
+    with patch.object(p.socket,"getfqdn",return_value="fixture"), patch.object(p.time,"time",return_value=1700000000.125):
+        link.start()
+        try:
+            status,value=p.control_request(root,link.status_port,"GET","/control/status")
+            return [status,value,link.status_port>0,link.beacon_port>0]
+        finally:
+            link.stop()
+
+for line in sys.stdin:
+    try:
+        answer=["ok",test(json.loads(line))]
+    except Exception as exc:
+        answer=[type(exc).__name__.upper(),str(exc)]
+    print(json.dumps(answer,sort_keys=True))

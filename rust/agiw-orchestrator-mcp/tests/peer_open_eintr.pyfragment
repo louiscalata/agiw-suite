@@ -1,0 +1,29 @@
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import threading
+
+signal.alarm(12)
+sys.path.insert(0, sys.argv[1])
+import peer_feed
+
+sys.stdin.readline()
+directory = peer_feed._open_dirs(Path(sys.argv[2]), ())
+os.mkfifo("fifo")
+seen = []
+previous = signal.signal(signal.SIGINT, lambda *args: seen.append(True))
+interrupt = threading.Timer(.05, os.kill, (os.getpid(), signal.SIGINT))
+writer = threading.Timer(.15, lambda: os.close(os.open("fifo", os.O_WRONLY)))
+try:
+    interrupt.start()
+    writer.start()
+    os.close(os.open("fifo", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory))
+    assert seen
+finally:
+    interrupt.join(1)
+    writer.join(1)
+    signal.signal(signal.SIGINT, previous)
+    os.close(directory)
+print(json.dumps("opened"), flush=True)

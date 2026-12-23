@@ -15,7 +15,7 @@ export const feedAge = (data, now) => {
 export const validSnapshot = data => Boolean(data) && data.schemaVersion === 1
   && Array.isArray(data.models) && Array.isArray(data.sources) && finite(data.sampledAt);
 export const streamBackoff = attempt => Math.min(30000, 5000 * 2 ** Math.min(3, Math.max(0, Math.floor(Number(attempt)) || 0)));
-const validInference = data => Boolean(data) && Array.isArray(data.nodes) && !data.error;
+const validInference = data => Boolean(data) && Array.isArray(data.nodes) && !data.error && stamp(data.observedAt) !== null;
 const documentTime = (kind, data) => kind === 'snapshot' ? data?.sampledAt : stamp(data?.observedAt);
 const diagnostics = data => (Array.isArray(data?.collectorDiagnostics) ? data.collectorDiagnostics : [])
   .filter(row => row && typeof row.stage === 'string' && /^[a-z0-9_-]{1,64}$/.test(row.stage)

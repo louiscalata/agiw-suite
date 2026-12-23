@@ -1,0 +1,469 @@
+{
+  "schemaVersion": 1,
+  "sampledAt": 1794484800.0,
+  "machines": [
+    {
+      "id": "mac",
+      "host": "mac",
+      "platform": "mac",
+      "label": "This Mac",
+      "trust": "local",
+      "state": "up",
+      "observedAt": "2026-11-12T11:59:59Z",
+      "freshForSeconds": 3,
+      "modelsComplete": true,
+      "loadedCount": 1,
+      "busyCount": 0
+    },
+    {
+      "id": "peer:spare",
+      "host": "spare",
+      "platform": "mac",
+      "label": "Unmatched peer",
+      "trust": "authenticated",
+      "state": "up",
+      "observedAt": "2026-11-12T11:59:58Z",
+      "freshForSeconds": 30,
+      "modelsComplete": false,
+      "loadedCount": null,
+      "busyCount": null
+    }
+  ],
+  "inference": {
+    "observedAt": "2026-11-12T12:00:00Z",
+    "nodes": [
+      {
+        "id": "mac",
+        "machine": "mac",
+        "role": "machine",
+        "label": "This Mac"
+      },
+      {
+        "id": "registry:pc",
+        "machine": "registry:pc",
+        "role": "machine",
+        "label": "Configured PC",
+        "replaces": "legacy-pc",
+        "observationSource": "registry",
+        "probeIntervalSeconds": 3
+      },
+      {
+        "id": "registry:pro",
+        "machine": "registry:pro",
+        "role": "machine",
+        "label": "Configured Mac Pro",
+        "observationSource": "registry",
+        "probeIntervalSeconds": 3
+      },
+      {
+        "id": "mac:lmstudio",
+        "machine": "mac",
+        "role": "llama",
+        "label": "Local endpoint",
+        "health": "ok",
+        "modelId": "local/model",
+        "observedAt": "2026-11-12T11:59:59Z"
+      },
+      {
+        "id": "registry:pc:fast",
+        "machine": "registry:pc",
+        "role": "llama",
+        "label": "PC fast",
+        "health": "ok",
+        "modelId": "pc/fast",
+        "observedAt": "2026-11-12T11:59:59Z",
+        "observationSource": "registry",
+        "probeIntervalSeconds": 3
+      },
+      {
+        "id": "registry:pc:deep",
+        "machine": "registry:pc",
+        "role": "llama",
+        "label": "PC deep",
+        "health": "ok",
+        "modelId": "pc/deep",
+        "observedAt": "2026-11-12T11:59:59Z",
+        "observationSource": "registry",
+        "probeIntervalSeconds": 3
+      },
+      {
+        "id": "registry:pro:deep",
+        "machine": "registry:pro",
+        "role": "llama",
+        "label": "Mac Pro deep",
+        "health": "not_measured",
+        "modelId": null,
+        "observedAt": null,
+        "reason": "pending",
+        "contextTokens": 32768,
+        "thinking": "on",
+        "observationSource": "registry",
+        "probeIntervalSeconds": 3
+      }
+    ],
+    "schema": "agiw.inference-map.v1",
+    "edges": [
+      {
+        "kind": "hosts",
+        "from": "mac",
+        "to": "mac:lmstudio"
+      },
+      {
+        "kind": "hosts",
+        "from": "registry:pc",
+        "to": "registry:pc:fast"
+      },
+      {
+        "kind": "hosts",
+        "from": "registry:pc",
+        "to": "registry:pc:deep"
+      },
+      {
+        "kind": "hosts",
+        "from": "registry:pro",
+        "to": "registry:pro:deep"
+      }
+    ]
+  },
+  "host": "mac",
+  "sequence": 1,
+  "fullSampledAt": 1794484800,
+  "fleetState": {
+    "schemaVersion": 1,
+    "facts": [
+      {
+        "id": "mac",
+        "scope": "machine",
+        "label": "This Mac",
+        "parentId": null,
+        "source": "local report",
+        "observedAt": "2026-11-12T11:59:59Z",
+        "expiresAt": "2026-11-12T12:00:02Z",
+        "ageSeconds": 1.0,
+        "completeness": "complete",
+        "reason": "reported",
+        "state": "reported",
+        "evidence": {
+          "id": "mac",
+          "host": "mac",
+          "platform": "mac",
+          "label": "This Mac",
+          "trust": "local",
+          "state": "up",
+          "observedAt": "2026-11-12T11:59:59Z",
+          "freshForSeconds": 3,
+          "modelsComplete": true,
+          "loadedCount": 1,
+          "busyCount": 0
+        }
+      },
+      {
+        "id": "registry:pc",
+        "scope": "machine",
+        "label": "Configured PC",
+        "parentId": null,
+        "source": "configured membership",
+        "observedAt": null,
+        "expiresAt": null,
+        "ageSeconds": null,
+        "completeness": "unknown",
+        "reason": "host_not_measured",
+        "state": "unknown",
+        "evidence": {}
+      },
+      {
+        "id": "registry:pro",
+        "scope": "machine",
+        "label": "Configured Mac Pro",
+        "parentId": null,
+        "source": "configured membership",
+        "observedAt": null,
+        "expiresAt": null,
+        "ageSeconds": null,
+        "completeness": "unknown",
+        "reason": "host_not_measured",
+        "state": "unknown",
+        "evidence": {}
+      },
+      {
+        "id": "peer:spare",
+        "scope": "machine",
+        "label": "Unmatched peer",
+        "parentId": null,
+        "source": "peer report",
+        "observedAt": "2026-11-12T11:59:58Z",
+        "expiresAt": "2026-11-12T12:00:28Z",
+        "ageSeconds": 2.0,
+        "completeness": "partial",
+        "reason": "reported",
+        "state": "reported",
+        "evidence": {
+          "id": "peer:spare",
+          "host": "spare",
+          "platform": "mac",
+          "label": "Unmatched peer",
+          "trust": "authenticated",
+          "state": "up",
+          "observedAt": "2026-11-12T11:59:58Z",
+          "freshForSeconds": 30,
+          "modelsComplete": false,
+          "loadedCount": null,
+          "busyCount": null
+        }
+      },
+      {
+        "id": "mac:lmstudio",
+        "scope": "lane",
+        "label": "Local endpoint",
+        "parentId": "mac",
+        "source": "inference endpoint",
+        "observedAt": "2026-11-12T11:59:59Z",
+        "expiresAt": "2026-11-12T12:00:02Z",
+        "ageSeconds": 1.0,
+        "completeness": "complete",
+        "reason": null,
+        "state": "endpoint answering",
+        "evidence": {
+          "id": "mac:lmstudio",
+          "machine": "mac",
+          "role": "llama",
+          "label": "Local endpoint",
+          "health": "ok",
+          "modelId": "local/model",
+          "observedAt": "2026-11-12T11:59:59Z"
+        }
+      },
+      {
+        "id": "registry:pc:fast",
+        "scope": "lane",
+        "label": "PC fast",
+        "parentId": "registry:pc",
+        "source": "registry /v1/models",
+        "observedAt": "2026-11-12T11:59:59Z",
+        "expiresAt": "2026-11-12T12:00:05Z",
+        "ageSeconds": 1.0,
+        "completeness": "complete",
+        "reason": null,
+        "state": "endpoint answering",
+        "evidence": {
+          "id": "registry:pc:fast",
+          "machine": "registry:pc",
+          "role": "llama",
+          "label": "PC fast",
+          "health": "ok",
+          "modelId": "pc/fast",
+          "observedAt": "2026-11-12T11:59:59Z",
+          "observationSource": "registry",
+          "probeIntervalSeconds": 3
+        }
+      },
+      {
+        "id": "registry:pc:deep",
+        "scope": "lane",
+        "label": "PC deep",
+        "parentId": "registry:pc",
+        "source": "registry /v1/models",
+        "observedAt": "2026-11-12T11:59:59Z",
+        "expiresAt": "2026-11-12T12:00:05Z",
+        "ageSeconds": 1.0,
+        "completeness": "complete",
+        "reason": null,
+        "state": "endpoint answering",
+        "evidence": {
+          "id": "registry:pc:deep",
+          "machine": "registry:pc",
+          "role": "llama",
+          "label": "PC deep",
+          "health": "ok",
+          "modelId": "pc/deep",
+          "observedAt": "2026-11-12T11:59:59Z",
+          "observationSource": "registry",
+          "probeIntervalSeconds": 3
+        }
+      },
+      {
+        "id": "registry:pro:deep",
+        "scope": "lane",
+        "label": "Mac Pro deep",
+        "parentId": "registry:pro",
+        "source": "registry /v1/models",
+        "observedAt": null,
+        "expiresAt": null,
+        "ageSeconds": null,
+        "completeness": "unknown",
+        "reason": "pending",
+        "state": "unknown",
+        "evidence": {
+          "id": "registry:pro:deep",
+          "machine": "registry:pro",
+          "role": "llama",
+          "label": "Mac Pro deep",
+          "health": "not_measured",
+          "modelId": null,
+          "observedAt": null,
+          "reason": "pending",
+          "contextTokens": 32768,
+          "thinking": "on",
+          "observationSource": "registry",
+          "probeIntervalSeconds": 3
+        }
+      }
+    ]
+  },
+  "sources": [
+    {
+      "id": "lmstudio-api",
+      "state": "live",
+      "modelsComplete": true,
+      "ageSeconds": 0
+    },
+    {
+      "id": "lms-ps",
+      "state": "live",
+      "modelsComplete": true,
+      "ageSeconds": 0
+    },
+    {
+      "id": "mem-guard",
+      "state": "live",
+      "ageSeconds": 0
+    },
+    {
+      "id": "mac-gpu",
+      "state": "live",
+      "ageSeconds": 0
+    },
+    {
+      "id": "pipeline-router",
+      "state": "live",
+      "observationAgeSeconds": 0
+    },
+    {
+      "id": "router-active",
+      "state": "live",
+      "observationAgeSeconds": 0
+    },
+    {
+      "id": "windows-worker",
+      "state": "recorded",
+      "ageSeconds": 4
+    },
+    {
+      "id": "codex-metadata",
+      "state": "recorded",
+      "ageSeconds": 30
+    }
+  ],
+  "activityKnown": true,
+  "models": [
+    {
+      "id": "local/model",
+      "name": "local/model",
+      "host": "mac",
+      "source": "lms-ps",
+      "state": "idle",
+      "loaded": true,
+      "queued": 0,
+      "modelKey": "local/model",
+      "instanceId": "local/model",
+      "loadedInstanceIds": [
+        "local/model"
+      ],
+      "ageSeconds": 0
+    }
+  ],
+  "memory": {
+    "level": "ok",
+    "reasons": [],
+    "pressure": 1,
+    "availablePercent": 62,
+    "ramBytes": 68719476736,
+    "sampledAt": 1794484799
+  },
+  "macGpu": {
+    "model": "Fixture GPU",
+    "utilizationPercent": 12,
+    "inUseBytes": 19327352832,
+    "ageSeconds": 0,
+    "unifiedMemoryCeilingBytes": 51539607552
+  },
+  "windowsWorker": {
+    "state": "advertised",
+    "ageSeconds": 4
+  },
+  "clients": [
+    {
+      "id": "codex",
+      "label": "Codex",
+      "model": "actual-model",
+      "modelState": "observed",
+      "activity": "unknown",
+      "observedAt": 1794484770,
+      "models": [
+        {
+          "id": "actual-model",
+          "modelState": "observed",
+          "activity": "unknown",
+          "observedAt": 1794484770
+        }
+      ]
+    }
+  ],
+  "pipeline": {
+    "pipelines": [
+      {
+        "runId": "run-0",
+        "client": "codex",
+        "host": "mac",
+        "live": true,
+        "status": "running",
+        "layout": "per-run"
+      }
+    ]
+  },
+  "activity": {
+    "schemaVersion": 1,
+    "sampledAt": 1794484800,
+    "currentKeys": [
+      "router-active:run-0:per-run"
+    ],
+    "historyKeys": [],
+    "currentEvidence": {
+      "complete": true,
+      "count": 1,
+      "running": 1,
+      "queued": 0,
+      "observedAt": 1794484799,
+      "expiresAt": 1794484802
+    },
+    "runs": [
+      {
+        "runId": "run-0",
+        "attemptId": "attempt-0",
+        "traceKey": "router-active:run-0:per-run",
+        "client": "codex",
+        "host": "mac",
+        "layout": "per-run",
+        "status": "running",
+        "activity": "running",
+        "recordedAt": 1794484790,
+        "livenessObservedAt": 1794484799,
+        "calls": [
+          {
+            "parentRunId": "run-0",
+            "attemptId": "attempt-0",
+            "role": "author",
+            "requestedModel": "requested",
+            "servedModel": "served",
+            "usage": {
+              "inputTokens": 2,
+              "outputTokens": 3,
+              "totalTokens": 5
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "collectorDiagnostics": []
+}

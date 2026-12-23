@@ -15,6 +15,14 @@ test('load is enabled only for a fresh, supported, exact local unloaded inventor
   assert.equal(modelControlView({...base,state:'busy',loaded:true},context).action,null);
 });
 
+test('load requires a usable request ID on both hosts and the matching Mac key',()=>{
+  for(const id of [undefined,null,'','  ',12]){
+    assert.equal(modelControlView({...base,id,modelKey:id},context).action,null);
+    assert.equal(modelControlView({...base,host:'windows',id},{...context,host:'windows'}).action,null);
+  }
+  assert.equal(modelControlView({...base,host:'windows',modelKey:undefined},{...context,host:'windows'}).action,'load');
+});
+
 test('unload needs one exact idle instance and no queued work',()=>{
   const model={...base,source:'lms-ps',state:'idle',loaded:true,queued:0,modelKey:base.id,instanceId:base.id,loadedInstanceIds:[base.id]};
   assert.equal(modelControlView(model,{...context,models:[model]}).action,'unload');

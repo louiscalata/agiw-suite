@@ -126,6 +126,26 @@ class FrozenInputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed while freezing"):
                 freeze.freeze_inputs(self.root_fd, self.destination, ["pair_status.py"])
 
+    def test_missing_nisi_manifest_is_refused_before_copying(self):
+        # The Rust port's parity test compares these refusals with this module.
+        vendor = self.source / "vendor/nisi"
+        (vendor / "package").mkdir(parents=True)
+        (vendor / "package/index.mjs").write_bytes(b"listed source")
+        for inputs in (["missing", "vendor/nisi"], ["vendor/nisi", "missing"]):
+            with self.subTest(inputs=inputs):
+                with self.assertRaises(FileNotFoundError):
+                    freeze.freeze_inputs(self.root_fd, self.destination, inputs)
+                self.assertFalse(self.destination.exists())
+        with self.assertRaises(KeyError) as missing:
+            freeze.freeze_inputs(self.root_fd, self.destination, ["vendor/nisi"])
+        self.assertEqual(missing.exception.args, ("vendor/nisi/manifest.json",))
+        self.assertFalse(self.destination.exists())
+        (vendor / "manifest.json").write_text("{}")
+        with self.assertRaises(KeyError) as field:
+            freeze.freeze_inputs(self.root_fd, self.destination, ["vendor/nisi"])
+        self.assertEqual(field.exception.args, ("files",))
+        self.assertFalse(self.destination.exists())
+
     def test_unlisted_nisi_payload_is_refused_before_copying(self):
         vendor = self.source / "vendor/nisi"
         (vendor / "package").mkdir(parents=True)
@@ -154,22 +174,30 @@ class BuildInputTests(unittest.TestCase):
             re.search(r"resources=\((.*?)\)", (cls.repo / "package-release.sh").read_text(), re.DOTALL).group(1)
         )
         cls.nisi_inputs = [str(path.relative_to(cls.repo)) for path in bundle_nisi.resource_inputs()]
-        rust_sources = sorted((cls.repo / "rust/agiw-orchestrator-mcp/src").glob("*.rs"))
-        if not rust_sources:
-            raise OSError("missing rust orchestrator sources")
         cls.rust_inputs = [
-            "rust/agiw-orchestrator-mcp/Cargo.toml",
-            "rust/agiw-orchestrator-mcp/Cargo.lock",
             "rust/agiw-orchestrator-mcp/.cargo/config.toml",
             "preview-pilot/fleet-workers.json",
-        ] + [str(path.relative_to(cls.repo)) for path in rust_sources]
+        ]
+        for crate in ("rust/agiw-orchestrator-mcp", "rust/agiw-posix-sys"):
+            sources = sorted(path for path in (cls.repo / crate / "src").rglob("*") if path.is_file())
+            if not sources:
+                raise OSError(f"missing {crate} sources")
+            cls.rust_inputs.extend([f"{crate}/Cargo.toml", f"{crate}/Cargo.lock"])
+            cls.rust_inputs.extend(str(path.relative_to(cls.repo)) for path in sources)
+        cls.swift_inputs = []
+        for directory in ("Core", "App", "Screens"):
+            sources = sorted((cls.repo / "monitor-app" / directory).rglob("*.swift"))
+            if not sources:
+                raise OSError(f"missing {directory} sources")
+            cls.swift_inputs.extend(str(path.relative_to(cls.repo)) for path in sources)
         cls.names = (
             cls.resources
             + cls.nisi_inputs
             + cls.rust_inputs
+            + cls.swift_inputs
             + [
+                "pyproject.toml",
                 "Info.plist",
-                "Monitor.swift",
                 "JevKeychain.swift",
                 "LICENSE",
                 "NOTICE",
@@ -180,7 +208,7 @@ class BuildInputTests(unittest.TestCase):
         )
         cls.inputs = {name: (cls.repo / name).read_bytes() for name in cls.names}
 
-    def run_script(self, script, linked_input=None, replacement=False):
+    def run_script(self, script, linked_input=None, replacement=False, server="python"):
         with tempfile.TemporaryDirectory(prefix="agiw-input-test-") as temporary:
             root = Path(temporary)
             source = root / "source"
@@ -246,6 +274,7 @@ esac
                     "PATH": str(tools) + ":/usr/bin:/bin:/usr/sbin:/sbin",
                     "HOME": str(root / "home"),
                     "PYTHONDONTWRITEBYTECODE": "1",
+                    "MONITOR_SERVER": server,
                     "MONITOR_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_SIGN_IDENTITY": "0" * 40,
                     "MONITOR_RELEASE_ALLOW_DIRTY": "1",
@@ -285,13 +314,19 @@ esac
                 self.resources
                 + self.nisi_inputs
                 + self.rust_inputs
-                + ["Info.plist", "Monitor.swift", "JevKeychain.swift", "freeze_build_inputs.py"]
+                + self.swift_inputs
+                + ["Info.plist", "JevKeychain.swift", "freeze_build_inputs.py"]
             )
             if script == "package-release.sh":
                 names += ["LICENSE", "NOTICE"]
             for name in names:
                 with self.subTest(script=script, name=name):
                     self.run_script(script, linked_input=name)
+
+    def test_rust_build_refuses_linked_checkout_marker(self):
+        for script in ("build.sh", "package-release.sh"):
+            with self.subTest(script=script):
+                self.run_script(script, linked_input="pyproject.toml", server="rust")
 
     def test_source_replacement_after_preflight_cannot_redirect_copy(self):
         for script in ("build.sh", "package-release.sh"):

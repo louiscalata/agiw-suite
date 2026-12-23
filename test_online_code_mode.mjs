@@ -236,3 +236,23 @@ test('converge: a held run lock beside an unreadable record, and a run ID in bot
     'Multi: routes run at once, up to each lane’s capacity (a caller with CODEMODE_ROUTER_CONCURRENCY=single runs alone)');
   assert.equal(routeAdmissionText({ admission: { policy: 'single', drainState: 'drained', callerOverride: null } }), 'Single');
 });
+
+test('Incomplete route counts cannot establish zero running or queue-only work', () => {
+  for (const patch of [{runCountsComplete: false}, {runsTruncated: true},
+    {runCounts: {queued: 2}}, {runCounts: {running: -1, queued: 2}}]) {
+    const view = onlineCodeModeView({...processing, runCounts: {running: 0, queued: 2}, ...patch}, {feedFresh: true});
+    assert.equal(view.queuedOnly, false);
+    assert.equal(view.runCounts.running, null);
+    assert.equal(view.countsLabel, 'running unknown · at least 2 queued');
+    assert.match(view.label, /running unknown/);
+    assert.equal(view.blinking, false);
+  }
+});
+
+test('The ready label respects expired setup evidence even with a relative age', () => {
+  for (const setupState of ['expired', 'invalid']) {
+    const view = onlineCodeModeView({state: 'ready', active: false, setupState, setupAgeSeconds: 5}, {feedFresh: true});
+    assert.match(view.label, new RegExp(setupState));
+    assert.doesNotMatch(view.label, /checked|ago/);
+  }
+});

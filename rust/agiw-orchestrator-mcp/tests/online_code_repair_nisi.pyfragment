@@ -1,0 +1,52 @@
+from unittest.mock import patch
+
+def run(request):
+    kind, value, *args = request
+    if kind == "directory":
+        fd = m._private_dir_fd(root / value)
+        try:
+            info = os.fstat(fd)
+            return info.st_dev, info.st_ino
+        finally:
+            os.close(fd)
+    if kind == "private":
+        fd = os.open(root / "private", os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            raw, info = m._read_private(fd, value, *args)
+            return raw.decode(), info.st_dev, info.st_ino, info.st_size
+        finally:
+            os.close(fd)
+    if kind == "marker":
+        return m._parse_nisi_marker(value.encode())
+    if kind == "age":
+        return m._format_age(float(value))
+    if kind == "idle":
+        return m._lms_idle_verdict(value)
+    if kind == "pair":
+        return m._resident_pair(value)
+    if kind == "sockets":
+        return m._lsof_sockets(value)
+    if kind == "clients":
+        endpoint = ({"host": "127.0.0.1", "port": 54102}, (83, "lmstudio", "fixture"))
+        with patch.object(m, "_verified_direct_endpoint", return_value=endpoint if args[0] else None):
+            return m._server_client_verdict(value, 96)
+    if kind == "journal":
+        mode, limit = args
+        path = root / "py" / mode / "journal"
+        if mode != "regular":
+            path.parent.mkdir(mode=0o700, parents=True)
+            target = path.with_name("data")
+            target.write_bytes(b"partial" if mode == "partial" else b"prior\n")
+            target.chmod(0o640 if mode == "open-mode" else 0o600)
+            if mode == "link":
+                path.symlink_to(target)
+            elif mode == "hard-link":
+                path.hardlink_to(target)
+            else:
+                target.rename(path)
+            if mode == "open-dir":
+                path.parent.chmod(0o722)
+        written = m._append_journal(path, json.loads(value), limit)
+        return [written, path.read_bytes().decode(), path.stat().st_mode & 0o777]
+    raise AssertionError(kind)
+

@@ -81,19 +81,31 @@ export function fleetMachineCoverage(fact, lanes = []) {
   const noun = counts.lanes === 1 ? 'lane' : 'lanes';
   const answeredUnknown = children.filter(lane => lane.state === 'unknown' && lane.evidence?.endpointAnswered === true).length;
   const observed = children.some(lane => lane.state !== 'unknown' || numeric(lane.ageSeconds));
+  // Every lane lands in exactly one of these; "pending" takes the rest, including reported and state-less lanes.
+  const pending = counts.lanes - counts.answering - counts.unavailable - counts.stale - answeredUnknown;
+  // Name the counts the headline does not lead with. One leftover pending lane is implied by "X of N".
+  const withRest = (lead, shown) => {
+    const rest = [['unavailable', counts.unavailable, 'endpoint unavailable'], ['stale', counts.stale, 'evidence stale'],
+      ['answered', answeredUnknown, 'answered · identity unknown'], ['pending', pending, 'pending']]
+      .filter(([key, count]) => key !== shown && count);
+    if (rest.length === 1 && rest[0][0] === 'pending' && pending === 1) return lead;
+    return [lead, ...rest.map(([, count, label]) => `${plural(count, 'lane')} ${label}`)].join(' · ');
+  };
   let text = 'UNKNOWN', state = 'unknown', glyph = '?', tone = 'muted';
   if (children.length && (counts.answering > 0 || counts.unavailable === children.length)) {
-    text = `${counts.answering} of ${counts.lanes} ${noun} answering`;
+    text = withRest(`${counts.answering} of ${counts.lanes} ${noun} answering`, counts.answering ? 'answering' : 'unavailable');
     state = counts.answering === children.length ? 'ok' : counts.unavailable === children.length ? 'down' : 'partial';
     glyph = counts.answering > 0 ? '■' : '×';
   } else if (counts.stale) {
-    text = `${counts.lanes} ${noun} · evidence stale`; state = 'stale'; glyph = '~';
+    text = counts.stale === counts.lanes ? `${counts.lanes} ${noun} · evidence stale`
+      : withRest(`${counts.stale} of ${counts.lanes} ${noun} evidence stale`, 'stale');
+    state = 'stale'; glyph = '~';
   } else if (answeredUnknown) {
-    text = `${answeredUnknown === counts.lanes ? answeredUnknown : `${answeredUnknown} of ${counts.lanes}`} ${noun} answered · identity unknown`;
+    text = withRest(`${answeredUnknown === counts.lanes ? answeredUnknown : `${answeredUnknown} of ${counts.lanes}`} ${noun} answered · identity unknown`, 'answered');
     state = 'partial'; glyph = '?';
   } else if (counts.unavailable) {
     // An endpoint failure is settled even when a sibling lane has not been observed yet.
-    text = `${counts.unavailable} of ${counts.lanes} ${noun} endpoint unavailable`;
+    text = withRest(`${counts.unavailable} of ${counts.lanes} ${noun} endpoint unavailable`, 'unavailable');
     state = 'partial'; glyph = '?';
   } else if (observed || fact?.state === 'reported') {
     text = children.length ? `${counts.lanes} ${noun} · endpoint evidence pending` : 'peer report observed';
@@ -102,8 +114,9 @@ export function fleetMachineCoverage(fact, lanes = []) {
     text = 'peer report stale'; state = 'stale'; glyph = '~';
   }
   const details = ['Host health not measured.'];
-  for (const [key, label] of [['unavailable', 'endpoint unavailable'], ['stale', 'stale'], ['unknown', 'unobserved']])
-    if (counts[key]) details.push(`${counts[key]} ${counts[key] === 1 ? 'lane' : 'lanes'} ${label}.`);
+  for (const [count, label] of [[counts.unavailable, 'endpoint unavailable'], [counts.stale, 'stale'],
+    [answeredUnknown, 'answered, identity unknown'], [counts.unknown - answeredUnknown, 'unobserved']])
+    if (count) details.push(`${plural(count, 'lane')} ${label}.`);
   return {text, word: text, state, glyph, tone, detail: details.join(' '), counts};
 }
 

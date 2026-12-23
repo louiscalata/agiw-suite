@@ -1,0 +1,106 @@
+import contextlib
+import io
+import json
+import signal
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.error import HTTPError
+
+sys.path.insert(0, sys.argv[1])
+root = Path(sys.argv[2])
+sys.argv = ["fleet_router_client.py"]
+from agiw import fleet_router_client as router
+
+router.pilot.ROUTER_CONFIG = root / "preview-pilot" / "fleet-workers.json"
+router.fleet_jev.TASKS = root / "preview-pilot" / "program-tasks.json"
+router.fleet_jev.JevJudge = lambda _: lambda state, questions: None
+router.os = SimpleNamespace(environ={})
+router.time = SimpleNamespace(time=lambda: 1700000000.0, time_ns=lambda: 741)
+
+# agiw/fleet_router_client.py: def main(argv=None)
+def cli(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = router.main(argv)
+        except SystemExit as exc:
+            code = exc.code
+    return [code, out.getvalue(), err.getvalue()]
+
+# agiw/fleet_router_client.py: def load_workers(path)
+def compare(case):
+    if "errno" in case:
+        import os
+        from unittest.mock import patch
+        number = case["errno"]
+        error = OSError(number, os.strerror(number), "/usr/bin/security")
+        with patch.object(router.worker_module, "find_generic_password", side_effect=error):
+            try:
+                router.worker_module.load_token("keychain:demo")
+            except OSError as exc:
+                return [type(exc).__name__.upper(), str(exc)]
+    if "lookup" in case:
+        import subprocess
+        from unittest.mock import patch
+        from agiw import orchestrator_mcp
+        key = case["lookup"]
+        failures = {"CALLEDPROCESSERROR": subprocess.CalledProcessError(44, ["mock"]),
+                    "TIMEOUTEXPIRED": subprocess.TimeoutExpired(["mock"], 15),
+                    "FILENOTFOUNDERROR": FileNotFoundError()}
+        effect = b"x" * key if isinstance(key, int) else failures[key]
+        config = {"workers": {"m5-macbook-pro": {"token_file": "keychain:demo"}}}
+        with patch.object(router.worker_module, "find_generic_password", side_effect=[effect]), \
+             patch.object(router.Path, "read_bytes", return_value=json.dumps(config).encode()), \
+             patch.object(orchestrator_mcp, "make_http_server", side_effect=AssertionError):
+            try:
+                if case.get("orchestrator"):
+                    return [orchestrator_mcp.main(["--token-file", "keychain:demo"]), ""]
+                code, out, _ = cli(["--config", "fake", "--job-id", "j"])
+                return [code, out, ""]
+            except (subprocess.SubprocessError, OSError) as exc:
+                if case.get("orchestrator"):
+                    return [1, type(exc).__name__.upper()]
+                return [1, "", f"{type(exc).__name__}: {exc.returncode}\n"]
+    if "wire" in case:
+        import http.client
+        response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *_: io.BytesIO(case["wire"].encode())))
+        try:
+            response.begin()
+            return response.read(65537) == b"{}"
+        except http.client.HTTPException:
+            return False
+    if "argv" in case:
+        return cli(case["argv"])
+    try:
+        workers, config = router.load_workers(root / "config.json")
+    except (router.Refused, router.worker_module.Refused, router.pilot.Refused) as exc:
+        return str(exc)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return type(exc).__name__.upper()
+    if "method" not in case:
+        for row in workers.values():
+            del row["token"]
+        return [workers, config]
+    return request(workers, case)
+
+# agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
+def request(workers, case):
+    client = router.FleetRouterClient(workers)
+    try:
+        return client.request(case["name"], case["method"], case["path"], case["body"])
+    except HTTPError as exc:
+        exc.close()
+        return "http"
+    except router.Refused as exc:
+        assert str(exc) == "REDIRECT_REFUSED"
+        return "probe"
+    except router._ReceiptUnreadError as exc:
+        return str(exc)
+    except router.pilot.PROBE_ERRORS:
+        return "probe"
+
+for line in sys.stdin:
+    signal.alarm(15)
+    print(json.dumps(compare(json.loads(line))), flush=True)
+    signal.alarm(0)

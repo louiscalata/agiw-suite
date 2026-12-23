@@ -1,0 +1,60 @@
+import contextlib, errno, io, json, signal, socket, sys
+from pathlib import Path
+from types import SimpleNamespace as Box
+from unittest.mock import patch
+
+signal.alarm(60)
+sys.path.insert(0, sys.argv[1])
+import peer_link, server
+from agiw.state_lock import StateLock
+
+state = Path.home() / "python"
+socket.gethostname = lambda: "fixture"
+socket.getfqdn = lambda addr: addr
+peer_link.default_state_dir = lambda: state
+peer_link.directed_broadcasts = lambda: ()
+server.BundledComponents = server.JevConnection = Box
+server.mac_online_code_controls_enabled = lambda: False
+
+def start():
+    if case == "busy":
+        try:
+            with peer_link.LinkServer(held.getsockname(), None):
+                raise AssertionError("second bind succeeded")
+        except OSError as exc:
+            assert exc.errno == errno.EADDRINUSE
+            raise
+    if case == "fail":
+        raise ValueError(detail)
+    if case == "os":
+        raise OSError(detail)
+    return Box(stop=lambda: None)
+
+def report(error):
+    reports.append([type(error).__name__, str(error) == detail])
+
+for line in sys.stdin:
+    case, detail = json.loads(line)
+    reports, stderr = [], io.StringIO()
+    with contextlib.ExitStack() as stack:
+        store = server.SnapshotStore()
+        if case == "held":
+            stack.callback(StateLock(state).acquire().release)
+        if case == "busy":
+            held = stack.enter_context(socket.socket())
+            held.bind(("127.0.0.1", 0))
+            held.listen()
+            monitor = stack.enter_context(server.MonitorServer(("127.0.0.1", 0), store))
+            monitor.timeout = 3
+        with patch.object(peer_link, "PeerLink", return_value=Box(start=start)), contextlib.redirect_stderr(stderr):
+            link = server.start_peer_link(store, report)
+        if link:
+            server.stop_peer_link(link)
+        if case == "busy":
+            with socket.create_connection(monitor.server_address, timeout=3) as stream:
+                stream.sendall(f"GET /api/models/control HTTP/1.0\r\nHost: 127.0.0.1:{monitor.server_port}\r\n\r\n".encode())
+                monitor.handle_request()
+                with stream.makefile("rb") as data:
+                    assert data.read().startswith(b"HTTP/1.0 200 ")
+    StateLock(state).acquire().release()
+    print(json.dumps([stderr.getvalue(), reports, link is not None]), flush=True)

@@ -1,0 +1,44 @@
+import importlib.util
+import json
+from pathlib import Path
+import signal
+import sys
+
+signal.alarm(60)
+spec = importlib.util.spec_from_file_location("vendor_sync", Path(sys.argv[1]) / "scripts/vendor-sync.py")
+vendor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vendor)
+home = Path.home()
+
+for line in sys.stdin:
+    signal.alarm(60)
+    op, arg = json.loads(line)
+    try:
+        if op == "releases":
+            value = vendor.RELEASES
+        elif op == "parse_manifest":
+            value = vendor.parse_manifest(bytes.fromhex(arg))
+        elif op == "limited":
+            import resource, subprocess
+            def limited():
+                resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+            args = ["check", "--dest", str(home / "deep")]
+            results = []
+            for program in ([sys.executable, "-IB", vendor.__file__], [arg]):
+                run = subprocess.run([*program, *args], capture_output=True, preexec_fn=limited)
+                results.append((run.returncode, run.stdout, run.stderr))
+            value = results[0] == results[1] and results[0][0] == 0
+        elif op == "check":
+            value = vendor.check(home / arg)
+        elif op == "vendor_state":
+            dev, ino, pin, package, mode, pin_mode = vendor.vendor_state(home / arg)
+            if package is not None:
+                package_mode, entries = package
+                package = [package_mode, sorted(entries.items())]
+            value = [dev, ino, None if pin is None else pin.hex(), package, mode, pin_mode]
+        else:
+            raise AssertionError(op)
+        response = ["ok", value]
+    except (ValueError, TypeError, KeyError, OSError, RecursionError) as exc:
+        response = [type(exc).__name__, str(exc)]
+    print(json.dumps(response), flush=True)

@@ -11,6 +11,7 @@ import os
 import time
 import urllib.request
 from pathlib import Path
+from subprocess import CalledProcessError, TimeoutExpired
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -283,10 +284,10 @@ class FleetRouterClient:
             return {"outcome": "BLOCKED", "reason": "RECEIPT_INVALID:ROUTE_MISMATCH", "worker": name, "job_id": job_id}
         write_failed = receipt.get("reason") == "RECEIPT_WRITE_FAILED"
         return {
-            "outcome": receipt["outcome"],
+            "outcome": "BLOCKED" if write_failed else receipt["outcome"],
             "worker": name,
             "job_id": job_id,
-            "receipt_path": receipt.get("receiptPath"),
+            "receipt_path": None if write_failed else receipt.get("receiptPath"),
             "report_path": verdict["report_path"],
             "reportStored": True,
             **({"reason": "RECEIPT_WRITE_FAILED"} if write_failed else {}),
@@ -311,7 +312,7 @@ def main(argv=None):
         result = client.run(job_id, a.program, workload=config.get("workload", a.workload))
     except (Refused, worker_module.Refused) as exc:
         result = {"outcome": "BLOCKED", "reason": str(exc), "job_id": job_id}
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, CalledProcessError, TimeoutExpired):
         result = {"outcome": "BLOCKED", "reason": "ROUTER_INPUT_INVALID", "job_id": job_id}
     pilot.emit(json.dumps(result, sort_keys=True))
     return 0 if result["outcome"] != "BLOCKED" else 2

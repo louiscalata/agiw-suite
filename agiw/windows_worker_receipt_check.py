@@ -295,7 +295,7 @@ def main(argv=None):
         _emit(json.dumps(report, sort_keys=True))
         # Zero means a completed diagnostic, NEVER admission or native acceptance.
         return 0
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         _emit(
             json.dumps(
                 {

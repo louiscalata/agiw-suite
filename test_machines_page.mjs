@@ -316,3 +316,10 @@ test('Machines visibly renders invalid registry coverage, beyond the accessible 
   const text = node => [node.textContent, ...node.children.map(text)].join(' ');
   assert.match(text(els.machinesBody), /Partial coverage; registry invalid/);
 });
+
+test('An unknown local platform preserves order and never identifies this device', () => {
+  for (const self of [undefined, null, '', 'other']) {
+    const tiles = machineTiles([pc, {host: 'peer', platform: self}], self);
+    assert.deepEqual(tiles.map(tile => tile.title), ['PC', 'peer']);
+  }
+});

@@ -1,0 +1,32 @@
+import nisi_v02
+import test_nisi_v02 as fixtures
+
+nisi_v02._bounded_process = retain_session_leader(nisi_v02._bounded_process)
+
+def install_bridge(generation, mode):
+    global bridge_argv
+    create = fixtures.generation_fixture if generation else fixtures.fixture
+    _, receipt, _ = create(root)
+    record = json.loads(receipt.read_bytes())
+    script = root / nisi_v02._HOST_FILES["nisi_bridge.mjs"]
+    try:
+        bridge_argv = [str(nisi_v02._node_binary(None)), str(script), "status"]
+    except nisi_v02._InvalidEvidence:
+        bridge_argv = None
+    row = fixtures.runtime_row()
+    row["endpoint"] = "http://127.0.0.1/api/v1/models"
+    reply = fixtures.bridge_envelope([row])
+    reply["recoveryRequired"] = mode == "recovery"
+    code = f"""
+import fs from 'node:fs'
+if (process.env.HOME !== {json.dumps(str(root))} ||
+    process.argv.length !== 3 || process.argv[2] !== 'status') process.exit(7)
+fs.appendFileSync(process.env.HOME + '/launches', 'x')
+process.stdout.write({json.dumps(json.dumps(reply))})
+"""
+    record["files"]["nisi_bridge.mjs"]["afterSha256"] = fixtures.write(script, code.encode())
+    if mode == "unhashable":
+        record["verification"]["work"]["status"] = []
+    fixtures.write(receipt, json.dumps(record).encode())
+    if mode == "drift":
+        script.write_bytes(code.encode() + b"\n")

@@ -77,14 +77,21 @@ public final class Board {
         String observedText = root.get("observedAt") instanceof String text ? text : "";
         Instant observed = instant(observedText);
         if (observed == null) return none("Observation time was not reported");
-        long age = now.toEpochMilli() - observed.toEpochMilli();
+        long nowMillis;
+        long age;
+        try {
+            nowMillis = now.toEpochMilli();
+            age = Math.subtractExact(nowMillis, observed.toEpochMilli());
+        } catch (ArithmeticException ex) {
+            return none("Observation time is out of range");
+        }
         boolean live = liveRoute(root) || liveJob(root);
         boolean blocked = needsAction(root);
         boolean unsettled = !live && !blocked && !quiet(root);
         Overview.Word word = Overview.word(true, true, false, false, live, blocked, unsettled);
         Hold hold = attachment(root);
         Board sample = new Board(word.name(), lane(root), hold.word, hold.runId, word.name(), "SAMPLE", observedText);
-        return DisplayedSample.present(sample, now.toEpochMilli(),
+        return DisplayedSample.present(sample, nowMillis,
                 "Sample is " + (age / 1000L) + "s from the clock used by this client. Stale is not idle and not unknown.", false);
     }
 

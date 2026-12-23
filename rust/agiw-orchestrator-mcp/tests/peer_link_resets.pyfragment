@@ -1,0 +1,43 @@
+import json
+import os
+import socket
+import struct
+import sys
+from contextlib import closing
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import peer_link as p
+
+address = "127.0.0.1"
+root = Path(sys.argv[2]) / "python"
+p._write_private(root / p.IDENTITY_FILE, '{"nodeUuid":"00000000-0000-4000-8000-000000000001"}')
+p._write_private(root / "control-token", "c" * 64)
+
+def reset_authenticated(port):
+    nc = "a" * 32
+    with closing(HTTPConnection(address, port, timeout=3)) as conn:
+        code, _, data = p._http(address, port, "GET", "/control/hello", {"X-Agiw-Client-Nonce": nc},
+                                None, 1024, connection=conn, keep_alive=True)
+        assert code == 200 and conn.sock is not None
+        ns = json.loads(data)["ns"]
+        proof = p.control_client_proof("c" * 64, ns, nc, "GET", "/control/peers", b"")
+        conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        conn.request("GET", "/control/peers", headers={"X-Agiw-Control-Nonce": ns, "X-Agiw-Control-Proof": proof})
+
+link = p.PeerLink(root, "mac", "one", lambda: {}, status_port=0, beacon_port=0, bind=address,
+                  broadcast=(), allow_loopback=True, clock=lambda: 0.)
+with patch.object(p.socket, "getfqdn", return_value="fixture"), patch.object(p.time, "time", return_value=1700000000.125):
+    link.start()
+    try:
+        print(link.status_port, flush=True)
+        for line in sys.stdin:
+            if line.strip() == "authenticated":
+                reset_authenticated(int(sys.argv[3]))
+                reset_authenticated(link.status_port)
+            status, value = p.control_request(root, link.status_port, "GET", "/control/peers", deadline=3.)
+            print(json.dumps([os.getpid(), status, value], sort_keys=True), flush=True)
+    finally:
+        link.stop()

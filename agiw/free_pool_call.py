@@ -1088,7 +1088,8 @@ def run(argv=None):
     meta.setdefault("project", args.project)
     meta["source"] = meta.get("source") or args.source
     meta["security"] = meta.get("security") or args.security
-    meta["kind"] = args.kind
+    if str(meta.get("kind") or "").lower() not in _SECURITY_KINDS:
+        meta["kind"] = args.kind
     names, text = _read_prompt(args)
     gate(names, text if (text or not (args.dry_run or args.precheck_only)) else None, meta)
     req = _request(cfg, args, text, meta)

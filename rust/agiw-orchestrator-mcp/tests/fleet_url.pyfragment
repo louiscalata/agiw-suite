@@ -1,0 +1,7 @@
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from agiw.fleet_router_client import worker_url
+
+for line in sys.stdin:
+    print(worker_url(line.rstrip("\n"), allow_lan=True))

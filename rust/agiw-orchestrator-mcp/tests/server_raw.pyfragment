@@ -1,0 +1,59 @@
+import io, json, sys, time
+from pathlib import Path
+from types import SimpleNamespace as Box
+
+sys.path.insert(0, sys.argv[1])
+import server as m
+
+assert Path.home().resolve() == Path(sys.argv[2]).resolve() == Path.cwd()
+assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
+m.time.time = lambda: 1000.0
+m.ThreadingHTTPServer.__init__ = lambda self, address, handler: setattr(self, "server_address", address)
+m.BundledComponents = m.JevConnection = Box
+m.OnlineCodeRepair = lambda **kw: Box(read=lambda: {"status": "idle"}, request_fix=lambda scope: {"fix": scope})
+store = m.SnapshotStore()
+store.publish({"sampledAt": 999.5, "inference": {"value": float("nan")}})
+server = None
+
+def handle_error(*args):
+    exc = sys.exception()
+    errors.append([type(exc).__name__.upper(), str(exc)])
+    m.MonitorServer.handle_error(server, *args)
+
+def failed_start(scope):
+    raise RuntimeError("can't start new thread")
+
+for line in sys.stdin:
+    enabled, raw = json.loads(line)
+    if server is None:
+        if enabled is not None:
+            m.mac_online_code_controls_enabled = lambda: enabled
+        server = m.MonitorServer(("127.0.0.1", 0), store, l2_open=True, control_capability="fixture")
+        server.RequestHandlerClass = m.Handler
+        if enabled == "thread":
+            server.online_code_repair.request_fix = failed_start
+    h = m.Handler.__new__(m.Handler)
+    h.server = server
+    h.rfile = io.BytesIO(bytes(raw))
+    h.wfile = io.BytesIO()
+    try:
+        h.handle_one_request()
+    except (RuntimeError if enabled == "thread" else ValueError) as error:
+        result = [type(error).__name__.upper(), str(error), h.wfile.getvalue().decode("latin-1")]
+        errors, writes, closed = [], [], []
+        server.handle_error = handle_error
+        request = Box(makefile=lambda *_: io.BytesIO(bytes(raw)), sendall=writes.append,
+                      settimeout=lambda _: None, shutdown=lambda _: None,
+                      close=lambda: closed.append(time.monotonic()))
+        assert server._slots.acquire(blocking=False)
+        server._active_connections += 1
+        start = time.monotonic()
+        server.process_request_thread(request, ("127.0.0.1", 0))
+        assert errors == [result[:2]]
+        assert not writes and len(closed) == 1 and closed[0] - start < 1
+    else:
+        headers, payload = h.wfile.getvalue().split(b"\r\n\r\n", 1)
+        result = [int(headers.split()[1]), payload.decode()]
+        if result[0] == 501 and h.command == "POST":
+            assert h.rfile.read() == bytes(raw).split(b"\r\n\r\n", 1)[1]
+    print(json.dumps(result))

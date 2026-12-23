@@ -62,9 +62,9 @@ def _timeout_seconds(timeout):
             timeout = DEFAULT_TIMEOUT
     try:
         value = float(timeout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return DEFAULT_TIMEOUT
-    return value if value > 0 else DEFAULT_TIMEOUT
+    return value if 0 < value <= (2**31 - 1) / 1000 else DEFAULT_TIMEOUT
 
 
 def make_analyzers(bin_path, timeout=30):
@@ -191,7 +191,7 @@ def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None):
             )
         except subprocess.TimeoutExpired:
             return _unavailable("JEV_TIMEOUT", phase)
-        except OSError:
+        except (OSError, OverflowError):
             return _unavailable("JEV_UNAVAILABLE", phase)
         return _interpret(phase, proc.returncode, proc.stdout or "", proc.stderr or "", text_path)
     finally:

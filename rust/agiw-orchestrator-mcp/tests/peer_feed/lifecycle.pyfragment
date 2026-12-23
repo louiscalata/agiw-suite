@@ -1,0 +1,55 @@
+import threading
+from unittest.mock import patch
+
+def run(case):
+    enabled, interval = case
+    root = home / "share"
+    (root / "llm-lab/status").mkdir(parents=True, exist_ok=True)
+    clock = [0.0]
+    started, release = threading.Event(), threading.Event()
+    config = {"id": "config"}
+    publisher = feed.PresencePublisher("example", enabled=enabled, share_root=root, version="1.0",
+                                      enabled_by="config.json publishStatus", interval=interval,
+                                      config_source=config, clock=lambda: clock[0])
+    trace = [publisher.sources()]
+    publisher.link_failed(PermissionError(13, "fixture"))
+    trace.append(publisher.sources())
+    snapshot = {"activityKnown":True, "sampledAt":1000.0, "models":[]}
+    def fail():
+        raise RuntimeError("fixture")
+    def project(value, host, **kw):
+        if value.get("wait"):
+            started.set()
+            assert release.wait(10)
+        return original(value, host, now=1000.0, **kw)
+    original = feed.share_presence
+    try:
+        with patch.object(feed, "share_presence", project):
+            trace.extend([publisher.offer(lambda: None), publisher.sources()])
+            if enabled:
+                clock[0] = interval
+                trace.extend([publisher.offer(fail), publisher.sources()])
+                clock[0] = 3.0 * interval
+                trace.extend([publisher.offer(lambda: snapshot), publisher.wait_idle(10)])
+                trace.append(publisher.offer(fail))
+                clock[0] += interval/2
+                trace.append(publisher.sources())
+                trace.append((root / "llm-lab/status/agiw-peers/example.json").read_text())
+                clock[0] = 5.0 * interval
+                trace.extend([publisher.offer(lambda: {"sampledAt":1000.0}), publisher.wait_idle(10), publisher.sources()])
+                clock[0] = 7.0 * interval
+                trace.append(publisher.offer(lambda: dict(snapshot, wait=True)))
+                assert started.wait(10)
+                clock[0] += interval + 6.5
+                trace.extend([publisher.wait_idle(0), publisher.offer(fail), publisher.sources()])
+                release.set()
+                trace.extend([publisher.wait_idle(10), publisher.sources()])
+    finally:
+        release.set()
+        publisher.close()
+        if publisher._thread is not None:
+            publisher._thread.join(10)
+            assert not publisher._thread.is_alive()
+    clock[0] += interval
+    trace.append(publisher.offer(fail))
+    return trace

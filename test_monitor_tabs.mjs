@@ -751,3 +751,106 @@ test('run evidence uses the monitor store clock skew allowance for both timestam
   const sample={sampledAt:1001.001,runs:[],currentEvidence:{complete:true,count:0,observedAt:1001.001,expiresAt:1004.001}};
   assert.equal(activityEvidence(sample,{now:1000,feedFresh:true}).count,null);
 });
+
+function jevDesk() {
+  const desk = createMonitorDesk(), snap = demoSnapshot(), id = 'route:mac:demo-claude';
+  const route = snap.pipeline.pipelines.find(row => row.runId === 'demo-claude');
+  route.attemptId = '1';
+  const note = () => desk.note(snap, {feedFresh: true, fictional: true});
+  const item = () => byId(desk.monitors, id);
+  const receipt = (phase, state = 'passed', verdict = 'PASS') => ({workloadId: id, tool: 'jev', phase, attemptId: '1', state, verdict, provenance: 'fixture'});
+  const attach = (...args) => assert.equal(desk.attachAnalysis(id, receipt(...args)), 'RUNNING');
+  const shows = (word, attached = 'ATTACHED') => {
+    assert.equal(item().evidence.rows.find(row => row.id === 'jev').word, word);
+    assert.equal(item().evidence.badges.attachment, attached);
+    assert.equal(item().evidence.rows.find(row => row.id === 'attach').word, attached);
+    assert.equal(jevGate(item().analyses).open, word === 'GATE OPEN');
+  };
+  note();
+  return {snap, route, note, item, receipt, attach, shows};
+}
+
+test('a later Jev post replaces the earlier one on attach and survives the next sample', () => {
+  const {route, note, attach, shows} = jevDesk();
+  for (const [args, word] of [
+    [['pre'], 'GATE BLOCKED'],
+    [['post', 'pending', null], 'GATE BLOCKED'],
+    [['post'], 'GATE OPEN'],
+    [['post', 'failed', 'FAIL'], 'GATE BLOCKED'],
+  ]) {
+    attach(...args);
+    shows(word);
+    note();
+    shows(word);
+  }
+  route.attemptId = '2';
+  note();
+  shows('NOT AVAILABLE YET', 'NOT AVAILABLE YET');
+});
+
+test('a Jev pass or pending still listed by the sample cannot undo a later attach', () => {
+  const {snap, note, receipt, attach, shows} = jevDesk();
+  snap.analyses = [receipt('pre'), receipt('post')];
+  note();
+  shows('GATE OPEN');
+  attach('post', 'failed', 'FAIL');
+  note();
+  snap.analyses = [];
+  note();
+  snap.analyses = [receipt('pre'), receipt('post')];
+  note();
+  shows('GATE BLOCKED');
+  snap.analyses = [receipt('pre'), receipt('post', 'pending', null)];
+  note();
+  attach('post');
+  note();
+  shows('GATE OPEN');
+  snap.analyses = [receipt('pre'), receipt('post', 'failed', 'FAIL')];
+  note();
+  shows('GATE BLOCKED');
+});
+
+test('conflicting Jev posts in one sample cannot open the gate', () => {
+  const {snap, note, receipt, shows} = jevDesk();
+  const posts = [receipt('post'), receipt('post', 'failed', 'FAIL')];
+  for (const order of [posts, [...posts].reverse()]) {
+    snap.analyses = [receipt('pre'), ...order];
+    note();
+    shows('GATE BLOCKED');
+  }
+  const slots = rows => analysisSlots([receipt('pre'), ...rows], {runId: 'demo-claude', attemptId: '1'});
+  assert.equal(jevGate(slots([receipt('post', 'pending', null), receipt('post')])).open, true);
+  assert.equal(jevGate(slots([receipt('post'), receipt('post', 'pending', null)])).open, false);
+  assert.equal(jevGate(slots([{...receipt('post'), provenance: null}, receipt('post')])).open, true);
+});
+
+test('inferred history drops copies of a current run only on positive identity', () => {
+  const live = {runId: 'route', attemptId: 1, traceKey: 'live', activity: 'running'};
+  const older = {...live, attemptId: 2, traceKey: 'older'}, other = {...live, traceKey: 'other'};
+  assert.deepEqual(activityEvidence({current: [{...live}], runs: [live, older, other]}).history, [older, other]);
+  assert.deepEqual(activityEvidence({current: [{runId: 'route', attempt: '1'}], runs: [live, older]}).history, [older]);
+  assert.deepEqual(activityEvidence({current: [{...live, attemptId: undefined}], runs: [live]}).history, []);
+});
+
+test('inferred history keeps a failed archive record when only the run ID matches', () => {
+  const live = {runId: 'repeat', source: 'router-active', activity: 'running'};
+  const failed = {runId: 'repeat', source: 'router-archive', activity: 'completed', status: 'CHECKS_FAILED'};
+  assert.deepEqual(activityEvidence({runs: [live, failed]}).history, [failed]);
+  assert.deepEqual(activityEvidence({current: [live], runs: [failed]}).history, [failed]);
+  const attempted = {...failed, attempt: 1};
+  assert.deepEqual(activityEvidence({current: [live], runs: [attempted]}).history, [attempted]);
+});
+
+test('inferred history keeps an archived attempt whose trace matches a current attempt', () => {
+  const live = {runId: 'route', attemptId: 1, traceKey: 'router-active:', activity: 'running'};
+  const failed = {...live, attemptId: 2, source: 'router-archive', activity: 'completed', status: 'CHECKS_FAILED'};
+  assert.deepEqual(activityEvidence({current: [live], runs: [failed]}).history, [failed]);
+});
+
+test('inferred history keeps a conflicting attempt when the current run is inferred from runs', () => {
+  const failed = {runId: 'route', attemptId: 2, traceKey: 'router-active:', source: 'router-archive', activity: 'completed', status: 'CHECKS_FAILED'};
+  for (const marker of [{activity: 'running'}, {source: 'router-active'}]) {
+    const live = {runId: 'route', attemptId: 1, traceKey: 'router-active:', ...marker};
+    assert.deepEqual(activityEvidence({runs: [live, failed]}).history, [failed]);
+  }
+});

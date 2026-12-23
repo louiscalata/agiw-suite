@@ -1,0 +1,81 @@
+import contextlib
+import copy
+import io
+import json
+import sys
+
+assert sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 13, 18)
+sys.path.insert(0, sys.argv[1])
+import server as m
+
+now = 1000.125
+m.time.time = lambda: now
+m.telemetry.last_router_observation = lambda: {'observedAt': now - 1}
+
+class Guard:
+    def __init__(self, *, fail):
+        if fail:
+            raise ValueError('fixture')
+    def sample(self, allocated, models, **kwargs):
+        return [allocated, models], kwargs
+
+m.Guard = Guard
+
+def evidence(data, fail):
+    models = data['models']
+    sources = {row['id']: row for row in data['sources']}
+    status = {key: row.get('state') for key, row in sources.items()}
+    live = m.host_liveness(data['machines'])
+    aged = copy.deepcopy(data)
+    m.expire_run_evidence(aged, now)
+    guard = m.memory_guard(fail=fail)
+    return [
+        m.read_only_diagnosis('check', data, now=now),
+        m.cached_readiness(data, now),
+        m.mac_online_code_controls_enabled(),
+        m.inventory_is_known(models, status),
+        m.observation_is_current(models[0].get('ageSeconds')),
+        live, m.row_is_live(models[0], live),
+        m.activity_is_known(models, status, live),
+        m.source_current(data['sources'][0]),
+        m.windows_telemetry_current(sources),
+        m.enforce_snapshot_evidence(data),
+        m.router_run_inventory(data),
+        aged, m.memory_route_context(data),
+        guard is not None, m.memory_sample(guard, data),
+        m._verified_direct_lmstudio_port(data),
+        m._verified_direct_lmstudio_listener(data),
+    ]
+
+def store_case(data, count, errors):
+    store = m.SnapshotStore()
+    before = store.wait_for_change(0, 0)
+    for i in range(count):
+        data['models'][0]['state'] = ('generating', 'idle', 'unloaded')[i % 3]
+        data['sources'][0]['state'] = ('live', 'unavailable', 'live')[i % 3]
+        data['sampledAt'] = now - count + i
+        store.publish(data, partial=i % 4 == 1)
+    for i in range(errors):
+        store.publish_error('stage' + str(i % 9), (TypeError, ValueError, TimeoutError, KeyError, OSError)[i % 5]())
+    return [before, store.diagnostics(), store.read(), store.wait_for_change(0, 0), store.wait_for_change(store.sequence, 0)]
+
+for line in sys.stdin:
+    op, *args = json.loads(line)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        if op == 'publish':
+            store = m.SnapshotStore()
+            for data in args[0]:
+                store.publish(data)
+            result = store.snapshot
+        elif op == 'invalid_machine':
+            try:
+                result = m.host_liveness(args[0])
+            except AttributeError as exc:
+                result = [type(exc).__name__.upper(), str(exc)]
+        elif op == 'liveness':
+            live = m.host_liveness(args[0])
+            result = [live, [m.row_is_live(row, live) for row in args[1]]]
+        else:
+            result = (evidence if op == 'evidence' else store_case)(*args)
+    print(json.dumps([result, out.getvalue(), err.getvalue()], separators=(',', ':')))

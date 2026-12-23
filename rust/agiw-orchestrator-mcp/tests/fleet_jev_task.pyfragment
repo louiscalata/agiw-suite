@@ -1,0 +1,54 @@
+import json, os, stat, subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from agiw import fleet_jev_task as j
+
+def run(argv, **kw):
+    global prior
+    path = Path(argv[6])
+    job = argv[4]
+    phase = argv[2]
+    if phase == "pre":
+        prior = job
+    args = [sys.executable, binary, phase, "--id", job, "--text", str(path), "--driver", "never", "--kind", "draft" if phase=="pre" else "review"]
+    if phase == "post":
+        args += ["--pre-id", prior or job]
+    trace.append([argv == args, len(job), kw["timeout"], path.read_text(), stat.S_IMODE(path.stat().st_mode),
+                  path.parent == Path(kw["cwd"]), kw["env"] == j._child_env(kw["cwd"])])
+    dirs.append(path.parent)
+    if mode == 1:
+        raise subprocess.TimeoutExpired("test", 1)
+    if mode == 2:
+        raise OSError()
+    if sibling:
+        Path(j._sibling_paths(str(path))[mode%2]).write_text(json.dumps({"statedVerdict":sibling}))
+    return SimpleNamespace(returncode=code, stdout=out, stderr=err)
+
+for line in sys.stdin:
+    case = json.loads(line)
+    if case[0] == "wait":
+        with patch.object(j.subprocess, "run", side_effect=OverflowError):
+            result = j._invoke("fixture", "pre", "test", 1, "id")
+        print(json.dumps([[j._timeout_seconds(x) for x in case[1]], result]))
+        continue
+    if case[0] == "analyze":
+        from agiw import fleet_repo_patch as p
+        _, out, path = case
+        print(json.dumps(p._analyze(lambda _: j._interpret("post", 0, out, "", path), "x", "post", "verdict")))
+        continue
+    if case[0] == "sibling":
+        print(json.dumps(j._sibling_verdict(case[1])))
+        continue
+    phase, code, out, err, sibling, mode, timeout, env, binary, path = case
+    prior, trace, dirs = None, [], []
+    paths = j._sibling_paths(path)
+    if sibling:
+        Path(paths[mode%2]).write_text(json.dumps({"statedVerdict":sibling}))
+    with patch.dict(os.environ,env,clear=True), patch.object(j.subprocess,"run",run):
+        pre, post = j.make_analyzers(binary if mode else None,timeout)
+        pair = [pre("projected"),post("review")]
+        values = [j.resolve_jev_task_bin(binary),j._timeout_seconds(timeout),j._child_env("work","nt",env),j._child_env(None,"posix",env),
+                  j._json_object(out), j._ok_value(phase,out),j._last_line(out),j._strip_summary(out),paths,j._sibling_verdict(path),
+                  j._stderr_unavailable(phase,err),j._interpret(phase,code,out,err,path),pair,trace,all(not d.exists() for d in dirs)]
+    print(json.dumps(values))

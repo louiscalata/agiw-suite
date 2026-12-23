@@ -1,4 +1,5 @@
 mod fuzz_support;
+mod oracle_batch;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
@@ -12,8 +13,7 @@ use agiw_orchestrator_mcp::mem_guard_probes as probes;
 use agiw_orchestrator_mcp::mem_guard_registry as registry;
 use agiw_orchestrator_mcp::mem_guard_watchdog::{Resume, Watchdog};
 use fuzz_support::{soup, XorShift64Star};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const ORACLE: &str = r#"
 import sys, json, stat, os, io, contextlib
@@ -42,6 +42,8 @@ def fixture(data, mode=0o600, owner=7, regular=True):
     return written
 
 def run(kind, args):
+    if kind == "status_text":
+        return g._status_text(*args)
     if kind == "text":
         s, limit = args
         argv = []
@@ -234,7 +236,7 @@ def run(kind, args):
                 calls.append(None if pids is None else sorted(pids))
                 return [j for j in paused if pids is None or j["pid"] in pids]
             watch.clock = lambda:now
-            watch.registry = SimpleNamespace(has_entries=lambda:entries,paused_jobs=lambda:paused,
+            watch.registry = SimpleNamespace(has_entries=lambda:calls.append("entries") or entries,paused_jobs=lambda:paused,
                 pause_all=pause,resume=resume,hold=lambda *a:None)
             results.append([watch.tick(state),calls,sorted(watch._exempt)])
         return results
@@ -244,7 +246,7 @@ for line in sys.stdin:
     kind,args = json.loads(line)
     try:
         answer = run(kind,args)
-    except (g.RegistryError,ValueError,AttributeError,RecursionError) as exc:
+    except (g.RegistryError,ValueError,AttributeError,RecursionError,OverflowError) as exc:
         answer = {"raised":type(exc).__name__.upper()}
     print(json.dumps(answer, sort_keys=True, separators=(",",":")))
 "#;
@@ -268,27 +270,18 @@ impl Cases {
 
     // mem_guard_common.py: def _dumps(obj)
     fn compare(self) {
-        let mut child = Command::new("python3")
-            .args([
-                "-I",
-                "-B",
-                "-c",
-                ORACLE,
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
-            ])
-            .env("TZ", "UTC0")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("python3 oracle");
-        let mut stdin = child.stdin.take().expect("oracle stdin");
-        let output = std::thread::scope(|scope| {
-            let input = &self.input;
-            scope.spawn(move || stdin.write_all(input.as_bytes()).expect("feed oracle"));
-            child.wait_with_output().expect("oracle output")
-        });
-        assert!(output.status.success(), "oracle failed");
-        let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+        let stdout = oracle_batch::run(
+            Command::new(oracle_batch::python())
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    ORACLE,
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+                ])
+                .env("TZ", "UTC0"),
+            &self.input,
+        );
         assert_eq!(stdout.lines().count(), self.answers.len());
         for ((input, expected), actual) in self.input.lines().zip(stdout.lines()).zip(self.answers)
         {
@@ -319,8 +312,8 @@ fn integer(value: Option<i128>) -> Value {
 }
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
-fn strings(values: Vec<String>) -> Value {
-    Value::Array(values.into_iter().map(Value::String).collect())
+fn strings(values: Vec<impl Into<json::PyStr>>) -> Value {
+    Value::Array(values.into_iter().map(Value::string).collect())
 }
 
 // mem_guard_policy.py: def classify(state, cfg=None, *, swap_evidence=None)
@@ -341,14 +334,14 @@ fn common_and_events_match_python() {
         Value::Bool(false),
         Value::string(" - -- "),
         Value::string(" \t\n- a \u{e000}\u{378}b\u{200d}"),
-        Value::String("é😀".repeat(250)),
+        Value::string("é😀".repeat(250)),
     ];
-    texts.extend((0..count).map(|_| Value::String(soup(&mut rng, 32))));
+    texts.extend((0..count).map(|_| Value::string(soup(&mut rng, 32))));
     for text in texts {
         let limit = rng.below(60);
         let answer = Value::Array(vec![
-            Value::String(common::clean_text(Some(&text), limit)),
-            Value::String(events::arg(&text, limit)),
+            Value::string(common::clean_text(Some(&text), limit)),
+            Value::string(events::arg(&text, limit)),
             strings(events::osascript_args(&text, &text)),
         ]);
         cases.add(
@@ -367,7 +360,7 @@ fn common_and_events_match_python() {
             "journal",
             vec![event, Value::Float(now), Value::integer(size as i128)],
             Value::Array(vec![
-                Value::String(line),
+                Value::string(line),
                 Value::Bool(events::should_rotate(Some(size), events::JOURNAL_MAX)),
             ]),
         );
@@ -395,12 +388,14 @@ fn common_and_events_match_python() {
         r#"{"y":"hé","a":2}"#,
     ] {
         let v = parse(text);
-        let (kind, need) = policy::kind_and_need(&v, None);
+        let (kind, need) = policy::kind_and_need(&v, None).unwrap();
         let answer = Value::Array(vec![
             integer(common::int_in(Some(&v), -10, 10)),
-            common::number_in(Some(&v), -10.0, 10.0).map_or(Value::Null, Value::Float),
+            common::checked_number_in(Some(&v), -10.0, 10.0)
+                .unwrap()
+                .map_or(Value::Null, Value::Float),
             integer(common::bytes_or_none(Some(&v))),
-            Value::String(common::gb(common::number(Some(&v)))),
+            Value::string(common::gb(common::number(Some(&v)))),
             Value::Array(vec![Value::string(kind), Value::integer(need)]),
         ]);
         cases.add("numbers", vec![v.clone()], answer);
@@ -408,7 +403,7 @@ fn common_and_events_match_python() {
             "dumps",
             vec![v.clone()],
             outcome(common::dumps(&v), |s| {
-                Value::String(String::from_utf8(s).expect("utf8"))
+                Value::string(String::from_utf8(s).expect("utf8"))
             }),
         );
     }
@@ -435,7 +430,7 @@ fn policy_case(
             },
         );
     let full = policy::cfg(Some(cfg));
-    let (level, reasons) = policy::classify(state, Some(cfg), evidence.as_ref());
+    let (level, reasons) = policy::classify(state, Some(cfg), evidence.as_ref()).unwrap();
     let decision = policy::admit(need, kind, state, Some(cfg), evidence.as_ref());
     let args = vec![
         state.clone(),
@@ -454,10 +449,10 @@ fn policy_case(
     let answer = Value::Array(vec![
         Value::Array(vec![Value::string(level), strings(reasons)]),
         decision.to_dict(),
-        Value::Bool(policy::swap_sample_eligible(state, &full)),
-        Value::Bool(policy::swap_only_tight(state, &full)),
-        Value::Bool(policy::quiet_swap_evidence(state, &full, evidence.as_ref())),
-        Value::String(guard::source_note(state)),
+        Value::Bool(policy::swap_sample_eligible(state, &full).unwrap()),
+        Value::Bool(policy::swap_only_tight(state, &full).unwrap()),
+        Value::Bool(policy::quiet_swap_evidence(state, &full, evidence.as_ref()).unwrap()),
+        Value::string(guard::source_note(state).unwrap()),
     ]);
     cases.add("policy", args, answer);
 }
@@ -475,12 +470,26 @@ fn policy_and_admission_match_python() {
         r#"{"notifications":0,"floor_gib":true,"extra":"x","max_pause_seconds":59.5,"watch_available_percent":101}"#,
         r#"{"notifications":false,"floor_gib":0,"max_pause_seconds":86400,"watch_available_percent":100,"floor_fraction":0.9,"notes":[2]}"#,
         r#"{"critical_swap_fraction":NaN,"critical_available_percent":Infinity,"pause_after_seconds":1}"#,
+        &format!(r#"{{"max_pause_seconds":{}}}"#, "9".repeat(400)),
+        &format!(r#"{{"notifications":{0},"unknown":{0}}}"#, "9".repeat(400)),
     ] {
         let raw = parse(raw);
-        cases.add("config", vec![raw.clone()], policy::load_config(Some(&raw)));
+        cases.add(
+            "config",
+            vec![raw.clone()],
+            outcome(policy::load_config(Some(&raw)).map_err(|e| e.code()), |v| v),
+        );
     }
     let custom = parse(
         r#"{"floor_fraction":0.25,"floor_gib":2,"tight_available_percent":30,"notes":["override",true,10]}"#,
+    );
+    policy_case(
+        &mut cases,
+        &parse(r#"{"pressure":2,"levelSource":"memory_pressure"}"#),
+        &parse(r#"{"notes":"x\ud800y\udfff"}"#),
+        &Value::integer(GIB),
+        None,
+        None,
     );
     for pressure in ["true", "null", "1", "2", "3", "4", "1.0"] {
         for available in [
@@ -654,6 +663,8 @@ fn probe_parsers_match_python() {
         "total = 17408.00M used = 15695.25M free = 1712.75M (encrypted)".into(),
         "total = 12.5 used=13.5".into(),"total=1M used=2M".into(),"total=1M used=2097153".into(),
         "total = ٢G used=٣٠٠K".into(),"total=0.. used=0".into(),
+        format!("total = {}T used = 0M", "9".repeat(297)),
+        format!("total = 1G used = {}", "9".repeat(309)),
         "1 2  \t\n3 4 \n５ ２ /LM Studio".into(),
         "System-wide memory free percentage: 100%".into(), "System-wide memory free percentage: 101%".into(),
         "-4096".into()," 8192 \n".into(),"１２３".into(),
@@ -699,7 +710,7 @@ fn probe_parsers_match_python() {
                 Value::Array(vec![
                     Value::integer(pid),
                     Value::integer(rss),
-                    Value::String(comm),
+                    Value::string(comm),
                 ])
             })
             .collect();
@@ -714,12 +725,14 @@ fn probe_parsers_match_python() {
         cases.add(
             "probe",
             vec![bytes(&raw), Value::string(&text)],
-            Value::Array(vec![
-                integer(n),
-                probes::swap(&raw, &text).map_or(Value::Null, swap_pair),
-                integer(probes::memory_pressure_percent(&text)),
-                integer(probes::page_size(n)),
-            ]),
+            outcome(probes::swap(&raw, &text), |swap| {
+                Value::Array(vec![
+                    integer(n),
+                    swap.map_or(Value::Null, swap_pair),
+                    integer(probes::memory_pressure_percent(&text)),
+                    integer(probes::page_size(n)),
+                ])
+            }),
         );
     }
     for (total, used, len) in [
@@ -790,6 +803,7 @@ fn level_validation_and_fallback_match_python() {
                     now,
                     3.0,
                 )
+                .unwrap()
             });
             cases.add(
                 "level",
@@ -843,16 +857,19 @@ fn grouping_routes_and_snapshots_match_python() {
     let ps = "1 200 /LM Studio\n2 250 /CoreSimulator/Chrome\n3 150 /lms\n4 333 Chrome\n5 10 /codex\n6 333 /a/other\n7 11 /a/last\n8 333 /b/another\n9 89 Claude\n10 1 /b/other";
     let rows = probes::parse_ps(ps);
     let pair = parse(r#"{"STRASSE":"author","B":"reviewer","D":"bogus"}"#);
+    let Value::String(lone) = &parse(r#""\ud800""#) else {
+        unreachable!()
+    };
     let sims = vec![
-        "Test Phone".to_string(),
-        "Test Tablet".to_string(),
-        "A".repeat(100),
-        "Other".to_string(),
+        "Test Phone".into(),
+        "Test Tablet".into(),
+        "A".repeat(100).into(),
+        "Other".into(),
     ];
     let gpu = Value::integer(4 * GIB);
     let a = parse(r#"{"id":"Straße","loaded":true,"state":"idle","sizeBytes":700000}"#);
     let b = parse(r#"{"id":"B","loaded":true,"state":"idle","sizeBytes":100000}"#);
-    for models in [
+    for (models, sims) in [
         None,
         Some(vec![]),
         Some(vec![a.clone(), b.clone()]),
@@ -870,7 +887,11 @@ fn grouping_routes_and_snapshots_match_python() {
             Value::Null,
         ]),
         Some(vec![a.clone(); 10]),
-    ] {
+    ]
+    .into_iter()
+    .map(|models| (models, sims.clone()))
+    .chain([(None, vec![lone.repeat(66)])])
+    {
         for top in [-1, 2, 5] {
             let groups =
                 consumers::group_consumers(&rows, models.as_deref(), Some(&sims), Some(&gpu), top);
@@ -921,7 +942,8 @@ fn grouping_routes_and_snapshots_match_python() {
                         models.as_deref(),
                         Some(&pair),
                         live,
-                    );
+                    )
+                    .unwrap();
                     let level = common::py_str(block.get("level"));
                     let decision = guard::check(
                         &Value::integer(4 * GIB),
@@ -943,7 +965,7 @@ fn grouping_routes_and_snapshots_match_python() {
                         ],
                         Value::Array(vec![
                             block.clone(),
-                            Value::String(guard::status_text(&block)),
+                            Value::string(guard::status_text(&block)),
                             Value::integer(guard::status_exit(&level).into()),
                             decision.to_dict(),
                             guard::sample_source(Some(&block)),
@@ -968,15 +990,15 @@ fn grouping_routes_and_snapshots_match_python() {
 fn hook_case(cases: &mut Cases, payload: Value, state: &Value, rows: &[Value]) {
     let answer = outcome(hooks::hook_match(&payload), |matched| {
         let pair = matched.map_or(Value::Null, |(what, category)| {
-            Value::Array(vec![Value::String(what), Value::string(category)])
+            Value::Array(vec![Value::string(what), Value::string(category)])
         });
         let decision = guard::hook_decide(&payload, state, None).expect("already matched");
         let result = decision.map_or(Value::Null, |(decision, what)| {
             let message = guard::hook_message(&decision, &what, rows);
             Value::Array(vec![
                 decision.to_dict(),
-                Value::String(what),
-                Value::String(message),
+                Value::string(what),
+                Value::string(message),
             ])
         });
         Value::Array(vec![pair, result])
@@ -1089,6 +1111,26 @@ fn hook_commands_and_refusals_match_python() {
             rng.choice(&["", "'", " ; docker start app", "\n", " && lms load test"])
         ));
     }
+    commands.extend(
+        [
+            "sudo --user root docker run alpine",
+            "timeout --signal TERM 10 docker run alpine",
+            "timeout --kill-after 5 10 docker run alpine",
+            "gtimeout --signal TERM 10 docker run alpine",
+            "gtimeout --kill-after 5 10 docker run alpine",
+            "nice --adjustment 10 docker run alpine",
+            "sudo --user",
+            "nice --adjustment",
+            "timeout --signal",
+            "gtimeout --kill-after",
+            "sudo --user=x docker run alpine",
+            "sudo --user root -- docker run alpine",
+            "sudo -- --user root docker run alpine",
+            "sudo --user x --user root docker run alpine",
+            "timeout --signal TERM --kill-after 5 10 docker run alpine",
+        ]
+        .map(String::from),
+    );
     let groups = consumers::group_rows(
         &probes::parse_ps("1 200 /CoreSimulator/App\n2 100 /codex"),
         3,
@@ -1096,7 +1138,7 @@ fn hook_commands_and_refusals_match_python() {
     for cmd in commands {
         let shell = outcome(hooks::simple_commands(&cmd), |cmds| {
             Value::Array(vec![
-                Value::String(hooks::shell_text(&cmd)),
+                Value::string(hooks::shell_text(&cmd)),
                 Value::Bool(hooks::may_be_guarded(&cmd)),
                 Value::Array(cmds.into_iter().map(strings).collect()),
             ])
@@ -1106,7 +1148,7 @@ fn hook_commands_and_refusals_match_python() {
             ("tool_name", Value::string("Bash")),
             (
                 "tool_input",
-                Value::object(vec![("command", Value::String(cmd))]),
+                Value::object(vec![("command", Value::string(cmd))]),
             ),
         ]);
         let state = parse(rng.choice(&[
@@ -1120,6 +1162,9 @@ fn hook_commands_and_refusals_match_python() {
     for payload in [
         "null",
         "{}",
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<'\ud800'\n\ufffd\nnpm ci\n\ud800\n"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<'\ufffd'\n\ufffd\nnpm ci\n\ufffd\n"}}"#,
+        r#"{"tool_name":"Bash","tool_input":{"command":"cat <<-'\udfff'\n\t\ud800\n\udb80\udc00\nnpm ci\n\udfff\n"}}"#,
         r#"{"tool_name":"Agent"}"#,
         r#"{"tool_name":"Workflow"}"#,
         r#"{"tool_name":"mcp__Claude_Code_iOS_Simulator__control","tool_input":{"action":"launch"}}"#,
@@ -1154,7 +1199,10 @@ fn process_snapshots_match_python() {
         cases.add(
             "pid",
             vec![v.clone()],
-            outcome(registry::valid_pid(&v), Value::integer),
+            outcome(
+                registry::valid_pid(&v).map_err(|e| e.code()),
+                Value::integer,
+            ),
         );
     }
     for stamp in [
@@ -1246,7 +1294,7 @@ fn registry_validation_and_recovery_match_python() {
             "entry",
             vec![obj.clone()],
             Value::Array(vec![
-                registry::valid_entry(&obj).unwrap_or(Value::Null),
+                registry::valid_entry(&obj).unwrap().unwrap_or(Value::Null),
                 registry::valid_member(&obj).unwrap_or(Value::Null),
             ]),
         );
@@ -1273,7 +1321,7 @@ fn registry_validation_and_recovery_match_python() {
             Value::Array(vec![entry.clone(), job, Value::Null, second]),
         ),
     ]);
-    let jobs = registry::read_paused(&data);
+    let jobs = registry::read_paused(&data).unwrap();
     for now in [5.0, 6.0, 1205.0] {
         for ids in [
             "null",
@@ -1285,7 +1333,7 @@ fn registry_validation_and_recovery_match_python() {
             let identities = match &obj {
                 Value::Object(rows) => Some(
                     rows.iter()
-                        .map(|(k, v)| (k.parse().expect("pid"), v.clone()))
+                        .map(|(k, v)| (k.as_str().unwrap().parse().expect("pid"), v.clone()))
                         .collect(),
                 ),
                 _ => None,
@@ -1342,7 +1390,7 @@ fn registry_validation_and_recovery_match_python() {
     }
     for (count, len) in [(255, 10), (256, 0), (0, 44000), (0, 40000)] {
         let record = vec![entry.clone(); count];
-        let job = Value::object(vec![("label", Value::String("é".repeat(len)))]);
+        let job = Value::object(vec![("label", Value::string("é".repeat(len)))]);
         let fit = registry::recovery_fits(&record, &job).expect("finite");
         cases.add("fits", vec![Value::Array(record), job], Value::Bool(fit));
     }
@@ -1364,7 +1412,7 @@ fn registration_refusals_match_python() {
     ]);
     let snapshot = Value::Object(
         tree.iter()
-            .map(|(k, &(p, u))| (k.to_string(), pids([p, u])))
+            .map(|(k, &(p, u))| (k.to_string().into(), pids([p, u])))
             .collect(),
     );
     for pid in [1, 10, 42, 50, 80, 99, 100] {
@@ -1388,7 +1436,7 @@ fn registration_refusals_match_python() {
             cases.add(
                 "register",
                 vec![v, label.clone(), snapshot.clone(), identity],
-                outcome(entry, |v| v),
+                outcome(entry.map_err(|e| e.code()), |v| v),
             );
         }
     }
@@ -1489,7 +1537,12 @@ fn watchdog_hysteresis_and_notifications_match_python() {
             let paused = &jobs[..len];
             let mut events = watch.tick(now, state);
             let mut calls = Vec::new();
-            if watch.pause_due(now, entries) {
+            if watch.level == Some("critical")
+                && watch.pause_due(now, || {
+                    calls.push(Value::string("entries"));
+                    entries
+                })
+            {
                 calls.push(Value::string("pause"));
                 events.extend(watch.pause_event(&paused[..len.min(1)]));
             }
@@ -1576,7 +1629,8 @@ fn private_record_bounds_match_python() {
                         owner,
                         7,
                         size,
-                    ),
+                    )
+                    .unwrap(),
                 );
             }
             for text in ["[1]", r#"{"a":"😀"}"#, "{}", "{bad", "true"] {
@@ -1601,8 +1655,172 @@ fn private_record_bounds_match_python() {
         cases.add(
             "journal",
             vec![event, Value::Float(10.0), Value::integer(20)],
-            outcome(line, Value::String),
+            outcome(line, Value::string),
         );
+    }
+    cases.compare();
+}
+
+#[test]
+// mem_guard.py: def _status_text(block)
+fn status_text_preserves_codepoints() {
+    let block = parse(
+        r#"{"level":"w\ud800","availablePercent":"x\udcff","reasons":[],"consumers":[],"paused":[],"suggestions":[]}"#,
+    );
+    let mut cases = Cases::default();
+    cases.add(
+        "status_text",
+        vec![block.clone()],
+        Value::String(guard::status_text(&block)),
+    );
+    cases.compare();
+}
+
+#[test]
+// mem_guard.py: def hook_match(payload)
+fn shipped_matcher_keeps_known_bypasses_guarded() {
+    python_version::require_python();
+    let mut cases = Cases::default();
+    let state = parse(r#"{"level":"normal"}"#);
+    let commands = [
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo '>' ; npm ci"}}"#,
+            "echo '>' ; npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo '>' | npm ci"}}"#,
+            "echo '>' | npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo > `npm ci`"}}"#,
+            "echo > `npm ci`",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"cat <<< `npm ci`"}}"#,
+            "cat <<< `npm ci`",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo > >(npm ci)"}}"#,
+            "echo > >(npm ci)",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"<<<text npm ci"}}"#,
+            "<<<text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 <<<text command npm ci"}}"#,
+            "A=1 <<<text command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 <<<text npm ci"}}"#,
+            "nice -n 1 <<<text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"<<< text npm ci"}}"#,
+            "<<< text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 <<< text command npm ci"}}"#,
+            "A=1 <<< text command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 <<< text npm ci"}}"#,
+            "nice -n 1 <<< text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"<<<\ttext npm ci"}}"#,
+            "<<<\ttext npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 <<<\ttext command npm ci"}}"#,
+            "A=1 <<<\ttext command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 <<<\ttext npm ci"}}"#,
+            "nice -n 1 <<<\ttext npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"0<<<'two words' npm ci"}}"#,
+            "0<<<'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 0<<<'two words' command npm ci"}}"#,
+            "A=1 0<<<'two words' command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 0<<<'two words' npm ci"}}"#,
+            "nice -n 1 0<<<'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"0<<< 'two words' npm ci"}}"#,
+            "0<<< 'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 0<<< 'two words' command npm ci"}}"#,
+            "A=1 0<<< 'two words' command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 0<<< 'two words' npm ci"}}"#,
+            "nice -n 1 0<<< 'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"0<<<\t'two words' npm ci"}}"#,
+            "0<<<\t'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 0<<<\t'two words' command npm ci"}}"#,
+            "A=1 0<<<\t'two words' command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 0<<<\t'two words' npm ci"}}"#,
+            "nice -n 1 0<<<\t'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo <<< \"$(printf hi)\" `npm ci`"}}"#,
+            "echo <<< \"$(printf hi)\" `npm ci`",
+        ),
+    ];
+    for (payload_json, command) in commands {
+        let payload = parse(payload_json);
+        assert_eq!(
+            hooks::hook_match(&payload),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}",
+        );
+        hook_case(&mut cases, payload, &state, &[]);
+    }
+    cases.compare();
+}
+
+#[test]
+#[ignore = "needs AGIW_HOOK_CORPUS: run with --ignored"]
+// mem_guard.py: def hook_match(payload)
+fn hook_corpus_matches_python() {
+    let path = match std::env::var("AGIW_HOOK_CORPUS") {
+        Ok(path) => path,
+        Err(std::env::VarError::NotPresent) => panic!("AGIW_HOOK_CORPUS is unset"),
+        Err(error) => panic!("AGIW_HOOK_CORPUS: {error}"),
+    };
+    python_version::require_python();
+    let text = std::fs::read_to_string(path).expect("AGIW_HOOK_CORPUS");
+    let parsed = parse(text.as_str());
+    let Value::Array(commands) = &parsed else {
+        panic!("AGIW_HOOK_CORPUS must be a JSON array");
+    };
+    let mut cases = Cases::default();
+    let state = parse(r#"{"level":"normal"}"#);
+    for command in commands.iter() {
+        let Value::String(command) = command else {
+            panic!("AGIW_HOOK_CORPUS entry must be a string");
+        };
+        let payload = Value::object(vec![
+            ("tool_name", Value::string("Bash")),
+            (
+                "tool_input",
+                Value::object(vec![("command", Value::String(command.clone()))]),
+            ),
+        ]);
+        hook_case(&mut cases, payload, &state, &[]);
     }
     cases.compare();
 }

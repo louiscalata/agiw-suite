@@ -1,0 +1,89 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+from agiw import orchestrator_mcp as m
+
+brief = dict(title="fixture", goal="verify", steps=[], acceptance=[], risks=[], lane_hint="human")
+reply = json.dumps(dict(budget={"utc_day": "fixture"}, model="fixture", response_id="r",
+                        usage=dict(input_tokens=1, output_tokens=2, total_tokens=3),
+                        payer="openai", output_text=json.dumps(brief)))
+
+for line in sys.stdin:
+    kind, outcome, args = json.loads(line)
+    home = Path(tempfile.mkdtemp(dir=sys.argv[2])).resolve()
+    tools = home / "on path"
+    tools.mkdir()
+    exe = home / "bin dir" / "agiw-orchestrator"
+    exe.parent.mkdir()
+    exe.touch()
+    neighbour = exe.with_name("free-pool-call")
+    program = """#!/bin/sh
+printf '%s\\000' "$PWD" "$PATH" "$HOME" "$TMPDIR" "$CODEX_API_FREE_POOL_ENV" "$OPENAI_FREE_POOL_API_KEY" "$0" "$@" >> "$HOME/seen"
+[ -z "${OPENAI_API_KEY+x}${UNRELATED+x}${AGIW_FREE_POOL_CALL+x}" ] || exit 1
+""" + {"ok": f"printf '%s' '{reply}'", "fail": "exit 10", "slow": "exec /bin/sleep 5"}[outcome]
+    interpreter = tools / "python3"
+    interpreter.write_text(program)
+    interpreter.chmod(0o700)
+    if kind == "directory":
+        neighbour.mkdir()
+    elif kind == "symlink":
+        neighbour.symlink_to(interpreter)
+    elif kind not in ("missing", "absent", "extensionless"):
+        neighbour.write_text(program)
+        neighbour.chmod(0o600 if kind == "nonexec" else 0o700)
+    if kind not in ("absent", "native-only"):
+        script = tools / ("free_pool_call" if kind == "extensionless" else "free_pool_call.py")
+        script.touch(mode=0o700)
+    env = dict(PATH=str(tools), HOME=str(home), TMPDIR=str(home),
+               CODEX_API_FREE_POOL_ENV=str(home / "fixture"), OPENAI_FREE_POOL_API_KEY="fixture",
+               OPENAI_API_KEY="excluded", UNRELATED="excluded")
+    cli = None
+    if kind in ("cli", "env", "bad-env", "bad-cli", "blank"):
+        override = home / "from env"
+        if kind != "bad-env":
+            override.touch()
+        env["AGIW_FREE_POOL_CALL"] = str(override)
+    if kind == "cli":
+        (home / "explicit.py").touch()
+        cli = "  ~/explicit.py  "
+    elif kind == "bad-cli":
+        cli = "~/missing.py"
+    elif kind == "blank":
+        cli = " \t"
+    native = kind in ("native", "native-only", "blank")
+    fixture = dict(args=args, cli=cli, executable=None if kind == "unknown" else str(exe),
+                   slow=outcome == "slow", calls={})
+
+    # agiw/orchestrator_mcp.py: def _pool_today(self)
+    def capture(command, *, cwd, env, timeout, **kwargs):
+        assert command[0] == sys.executable and command[2] == str(Path(cwd) / "prompt.txt")
+        assert env["TMPDIR"] == cwd
+        name = "status" if "--budget-only" in command else "plan"
+        prefix = [str(neighbour)] if native else [str(interpreter), command[1]]
+        fixture["calls"][name] = dict(argv=prefix + command[3:], env=dict(env, TMPDIR="$work"),
+                                      prompt=Path(command[2]).read_bytes().decode("utf-8"),
+                                      timeout=timeout)
+        if outcome == "slow":
+            raise subprocess.TimeoutExpired(command, timeout)
+        return subprocess.CompletedProcess(command, 10 if outcome == "fail" else 0, reply)
+
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch.object(tempfile, "tempdir", str(home)),
+        patch.object(subprocess, "run", capture),
+    ):
+        config = m.Config(home / "python", free_pool_call=str(neighbour) if native else cli)
+        server = m.Orchestrator(config)
+        fixture["status"] = server.status({"include_github": False})
+        try:
+            fixture["plan"] = server.plan(args)
+        except m.PoolRefused as exc:
+            fixture["plan"] = exc.code
+    (home / "fixture.json").write_text(json.dumps(fixture))
+    print(json.dumps(env), flush=True)

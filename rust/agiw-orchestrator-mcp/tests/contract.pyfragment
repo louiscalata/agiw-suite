@@ -1,0 +1,16 @@
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from agiw import contract
+
+for line in sys.stdin:
+    snapshot, now, full, local, protocol, error, doc = json.loads(line)
+    accepted = contract._accepted(doc)
+    fields = [contract._text(doc.get('host'), 'other'), contract._host(doc.get('host'), 'other'),
+              contract.producer_table(doc.get('producer')), contract._platform(doc), accepted,
+              contract._report(doc), contract._row('other', doc.get('host'), contract._platform(doc),
+              accepted, now=1_700_000_000.0, trust='authenticated', reason='timeout')]
+    try:
+        fields.append(contract.status_document(snapshot, now=now, full=full, local=local, protocol=protocol, link_error=error))
+    except (TypeError, AttributeError, ValueError, OverflowError, OSError) as exc:
+        fields.append([type(exc).__name__.upper(), str(exc)])
+    print(json.dumps(fields))

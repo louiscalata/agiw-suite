@@ -1,0 +1,29 @@
+import json, os, sys, threading
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import pc_tunnel
+
+def supervise(config, stopped):
+    stop = threading.Event()
+    if stopped:
+        stop.set()
+    log = []
+    def spawn(argv):
+        log.append([os.fsencode(arg).hex() for arg in argv])
+        stop.set()
+        return SimpleNamespace(poll=lambda: log.append("poll") or 0)
+    try:
+        result = pc_tunnel.supervise(config, stop, spawn=spawn)
+    except UnicodeEncodeError as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    return [result, log]
+
+for line in sys.stdin:
+    kind, args = json.loads(line)
+    if kind == "command":
+        config, = args
+        status, targets = pc_tunnel.targets(config, lambda port: True)
+        result = [pc_tunnel.ssh_command(config), status, targets]
+    else:
+        result = supervise(*args)
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))

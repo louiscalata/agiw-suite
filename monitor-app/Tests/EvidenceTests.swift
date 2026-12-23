@@ -1,0 +1,175 @@
+import Foundation
+
+@main
+struct EvidenceTests {
+    typealias Object = [String: Any]
+    static let now = 1794484800.0
+
+    static func sample(_ original: Object, after seconds: Double = 0) throws -> Evidence {
+        let data = try JSONSerialization.data(withJSONObject: original)
+        return Evidence(snapshot: try Snapshot.decode(data), now: now + seconds)
+    }
+
+    static func main() throws {
+        let data = try fixture("snapshot.json")
+        let snapshot = try Snapshot.decode(data)
+        let evidence = Evidence(snapshot: snapshot, now: now)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? Object,
+              let fleet = object["fleetState"] as? Object,
+              let facts = fleet["facts"] as? [Object], let first = facts.first,
+              let sources = object["sources"] as? [Object] else { throw CocoaError(.fileReadCorruptFile) }
+
+        expect(evidence.badge.text == "3/4", "positive counts survive partial evidence")
+        expect(evidence.headline == "3 of 4 lanes answering" && !evidence.complete, "partial headline")
+        expect(evidence.lanes.last?.state == "unknown", "pending is unknown")
+        expect(evidence.loaded == nil && evidence.busy == nil, "partial peer coverage forbids totals")
+        expect(evidence.machines.count == 4 && snapshot.machines?.count == 2, "use fleet membership")
+        expect(snapshot.inference?.nodes.count == 7 && snapshot.inference?.edges?.count == 4, "inference schematic")
+        expect(snapshot.clients?.first?.activity == "unknown", "recorded metadata cannot establish activity")
+        expect(snapshot.clients?.first?.recordedAge(at: now) == 30, "dated client identity")
+        expect(evidence.inFlightJobCount == nil, "missing jobs do not prove zero")
+        expect(evidence.inventoryKnown && evidence.activityKnown && evidence.macGPUFresh, "live observations")
+        expect(evidence.workerFresh && snapshot.memory?.pressure == 1, "recorded heartbeat and numeric pressure")
+        expect(evidence.memoryLevel == "ok" && evidence.memoryFresh, "fresh memory")
+        expect(Badge.starting.text == "starting" && Badge.failed.text == "failed", "observer badge words")
+        expect(Badge.unknown.text == "unknown", "unknown observer badge")
+
+        let aged = Evidence(snapshot: snapshot, now: now + 2.5)
+        expect(aged.fullFresh && aged.badge.text == "2/4", "local expiry independent of registry lanes")
+        expect(aged.lanes.first?.state == "stale" && aged.lanes.first?.ageSeconds == 3.5, "original fact age")
+        expect(aged.lanes.dropFirst().first?.state == "endpoint answering", "six-second lane still fresh")
+        expect(Evidence(snapshot: snapshot, now: now + 3).fullFresh, "inclusive full sample boundary")
+        let expired = Evidence(snapshot: snapshot, now: now + 3.01)
+        expect(expired.badge.text == "stale" && !expired.inventoryKnown, "stale full sample")
+        expect(expired.memoryFresh && expired.busy == nil, "memory clock independent of full sample")
+        expect(Evidence(snapshot: snapshot, now: now + 9).memoryLevel == "ok", "memory at ten seconds")
+        expect(Evidence(snapshot: snapshot, now: now + 9.01).memoryLevel == nil, "memory older than ten seconds")
+        expect(Evidence(snapshot: snapshot, now: now + 40).answering == nil, "stale is never zero")
+        expect(Evidence(snapshot: snapshot, now: now - 0.01).badge.text == "unknown", "clock ahead")
+        expect(Evidence(snapshot: snapshot, now: .nan).freshness == .unknown, "invalid local clock")
+
+        var changed = object
+        changed["fullSampledAt"] = now - 4
+        expect(try sample(changed).badge.text == "stale", "overlay cannot renew full sample")
+        changed.removeValue(forKey: "fullSampledAt")
+        expect(try sample(changed).freshness == .unknown, "missing full sample clock")
+        changed = object
+        changed["memory"] = ["level": "tight", "sampledAt": now - 10]
+        expect(try sample(changed).badge.text == "3/4 tight", "ten-second memory boundary")
+        expect(try sample(changed, after: 0.01).memoryLevel == nil, "memory expires independently")
+        changed["memory"] = ["level": "critical", "sampledAt": now]
+        expect(try sample(changed).badge.text == "3/4 critical", "critical memory badge")
+        changed["memory"] = ["level": "watch", "sampledAt": now]
+        expect(try sample(changed).memoryLevel == "watch", "watch is a reported level")
+        changed["memory"] = ["level": "critical", "sampledAt": now + 0.1]
+        expect(try sample(changed).memoryLevel == nil, "future memory is unknown")
+        changed["memory"] = ["level": "tight"]
+        expect(try sample(changed).memoryLevel == nil, "do not borrow sampledAt")
+        changed.removeValue(forKey: "memory")
+        let missing = try sample(changed)
+        expect(missing.memoryLevel == nil && missing.badge.detail.contains("Memory unknown"), "missing memory")
+        changed = object
+        changed["sources"] = sources.filter { $0["id"] as? String != "mem-guard" }
+        expect(try sample(changed).memoryLevel == nil, "memory source missing")
+        changed["sources"] = sources.filter { $0["id"] as? String != "lmstudio-api" }
+        expect(try !sample(changed).inventoryKnown, "inventory source missing")
+
+        var duplicate = fleet
+        duplicate["facts"] = facts + [first]
+        changed = object
+        changed["fleetState"] = duplicate
+        do {
+            _ = try sample(changed)
+            expect(false, "duplicate fact identities must fail validation")
+        } catch SnapshotError.invalidIdentity {}
+        do {
+            _ = try Snapshot.decode(Data(#"{"schemaVersion":2}"#.utf8))
+            expect(false, "unsupported envelope must signal incompatibility")
+        } catch SnapshotError.unsupportedSchema {}
+        do {
+            _ = try Snapshot.decode(Data(#"{"schemaVersion":1,"fleetState":{"schemaVersion":2}}"#.utf8))
+            expect(false, "unsupported nested schema")
+        } catch SnapshotError.unsupportedSchema {}
+        for malformed in [
+            #"{"schemaVersion":1,"sampledAt":true,"models":[],"sources":[]}"#,
+            #"{"schemaVersion":1,"sampledAt":1e999,"models":[],"sources":[]}"#,
+            #"{"schemaVersion":1,"sampledAt":1,"models":[]}"#,
+            #"{"schemaVersion":1,"sampledAt":1,"sources":[]}"#
+        ] {
+            expect((try? Snapshot.decode(Data(malformed.utf8))) == nil, "malformed snapshot")
+        }
+        try coverage(object)
+        try workloads(object, evidence)
+    }
+
+    static func coverage(_ object: Object) throws {
+        var changed = object
+        var lane: Object = ["id": "mac:lmstudio", "scope": "lane", "state": "endpoint unavailable",
+                            "completeness": "complete", "observedAt": "2026-11-12T11:59:59.123456Z",
+                            "expiresAt": "2026-11-12T12:00:02+00:00"]
+        var contract: Object = ["schemaVersion": 1, "facts": [lane]]
+        changed["fleetState"] = contract
+        let complete = try sample(changed)
+        expect(complete.complete && complete.answering == 0 && complete.badge.text == "0/1", "complete zero")
+        contract["registry"] = ["reason": "registry_invalid", "completeness": "unknown"]
+        changed["fleetState"] = contract
+        let partial = try sample(changed)
+        expect(!partial.registryComplete && partial.answering == nil, "incomplete registry forbids zero")
+        expect(partial.badge.text == "unknown" && partial.badge.detail.contains("Registry invalid"), "registry reason")
+        contract["registry"] = ["reason": "registry_configured", "completeness": "complete",
+                                "observedAt": "2026-11-12T11:59:59Z", "expiresAt": "2026-11-12T12:00:01Z"]
+        changed["fleetState"] = contract
+        expect(try sample(changed).answering == 0, "complete registry")
+        expect(try sample(changed, after: 1.5).answering == nil, "registry expires before lane")
+        contract.removeValue(forKey: "registry")
+        for stamp in ["bad", "2026-11-12T12:00:01Z", "2026-11-12T11:59:58"] {
+            lane["observedAt"] = stamp
+            contract["facts"] = [lane]
+            changed["fleetState"] = contract
+            expect(try sample(changed).answering == nil, "future or invalid observation")
+        }
+        lane["observedAt"] = "2026-11-12T11:59:59Z"
+        lane["expiresAt"] = "2026-11-12T11:59:58Z"
+        contract["facts"] = [lane]
+        changed["fleetState"] = contract
+        expect(try sample(changed).answering == nil, "reversed clocks")
+        contract["facts"] = []
+        changed["fleetState"] = contract
+        expect(try sample(changed).badge.text == "unknown", "no lane observations")
+    }
+
+    static func workloads(_ object: Object, _ evidence: Evidence) throws {
+        guard let run = evidence.snapshot.activity?.runs.first,
+              let item = evidence.workloads.first else { throw CocoaError(.fileReadCorruptFile) }
+        expect(evidence.currentRunCount == 1 && evidence.isCurrent(run), "lock observed separately from checkpoint")
+        expect(item.id == "route:mac:run-0" && item.attemptId == "attempt-0", "stable session and attempt")
+        expect(item.calls.first?.totalTokens == 5, "bound call usage")
+        let aged = Evidence(snapshot: evidence.snapshot, now: now + 2.5)
+        expect(!aged.isCurrent(run) && aged.currentRunCount == nil, "expired liveness")
+        var changed = object
+        guard var activity = object["activity"] as? Object else { throw CocoaError(.fileReadCorruptFile) }
+        activity["currentEvidence"] = ["complete": true, "count": 1, "queued": 0, "running": 1,
+                                       "observedAt": now, "expiresAt": now + 3]
+        changed["activity"] = activity
+        expect(try sample(changed, after: 2.5).currentRunCount == nil, "fresh count cannot revive an expired lock")
+        activity["currentEvidence"] = ["complete": true, "count": 0, "queued": 0, "running": 0,
+                                       "observedAt": now, "expiresAt": now + 3]
+        changed["activity"] = activity
+        expect(try sample(changed).currentRunCount == nil, "active row contradicts zero")
+        activity["currentKeys"] = []
+        activity["runs"] = []
+        changed["activity"] = activity
+        expect(try sample(changed).currentRunCount == 0, "current inventory proves zero")
+        changed = object
+        changed["pipeline"] = ["pipelines": [["runId": "run-0", "host": "mac", "layout": "per-run",
+                                              "live": true, "status": "running", "attemptId": "retry"]]]
+        let retry = try sample(changed).workloads.first
+        expect(retry?.id == item.id && retry?.calls.isEmpty == true, "attempt change detaches old calls")
+        changed["activity"] = ["runs": [["runId": "run-0", "attemptId": "retry", "calls": [
+            ["parentRunId": "run-0", "attemptId": "attempt-0", "servedModel": "served"]
+        ]]]]
+        let overlay = try sample(changed)
+        expect(overlay.snapshot.activity?.runs.first?.boundCalls.isEmpty == true, "foreign call discarded")
+        expect(overlay.currentRunCount == nil, "partial router overlay supplies no complete run count")
+    }
+}

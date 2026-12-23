@@ -1,0 +1,49 @@
+import hashlib
+import json
+import os
+
+def distinct(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+def error(exc):
+    return [type(exc).__name__.upper(), str(exc)]
+
+def answer(data):
+    try:
+        value = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return error(exc)
+    try:
+        json.loads(data, object_pairs_hook=distinct)
+        unique = True
+    except ValueError as exc:
+        unique = error(exc)
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    result = [unique, hashlib.sha256(canonical.encode("utf-8")).hexdigest()]
+    if isinstance(value, str):
+        result.append(repr(value))
+        try:
+            filename = os.fsencode(value)
+            result.append([filename.hex(), os.fsdecode(filename)])
+        except UnicodeEncodeError as exc:
+            result.append(error(exc))
+    for options in ({"separators": (",", ":")}, {}, {"indent": 1}, {"indent": 2}):
+        for sort in (False, True):
+            for ascii_only in (True, False):
+                text = json.dumps(value, sort_keys=sort, ensure_ascii=ascii_only, **options)
+                again = json.loads(text)
+                try:
+                    encoded = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                except UnicodeEncodeError as exc:
+                    encoded = error(exc)
+                result.append([text, json.dumps(again, separators=(",", ":")), len(text), encoded])
+    return result
+
+with open("cases", encoding="ascii") as source:
+    for line in source:
+        raw = bytes.fromhex(line[1:])
+        data = raw.decode("utf-8") if line[0] == "s" else raw
+        print(json.dumps(answer(data), separators=(",", ":")))

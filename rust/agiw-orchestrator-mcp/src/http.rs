@@ -1,13 +1,13 @@
-use crate::civil_time;
 use crate::http_client;
 use crate::json::{self, Parsed};
 use crate::json_rpc::{dispatch, error, Reply};
 use crate::orchestrator::Orchestrator;
-use crate::python_str::int_from_str;
-use std::io::{ErrorKind, Read, Write};
+use crate::orchestrator_http::{response_head, RequestError, Tools};
+use crate::python_str::{int_from_str, repr};
+use std::borrow::Borrow;
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 pub const MAX_BODY: usize = 64 * 1024;
@@ -18,16 +18,16 @@ pub const MAX_LINE: usize = 65536;
 pub const MAX_HEADERS: usize = 100;
 pub const THREAD_STACK: usize = 64 * 1024 * 1024;
 
-pub struct Settings {
-    pub orchestrator: Orchestrator,
+pub struct Settings<T = Orchestrator> {
+    pub orchestrator: T,
     pub token: String,
-    pub allow_origins: Vec<String>,
+    pub allow_origins: Vec<json::PyStr>,
 }
 
-struct Request {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
 }
 
 impl Request {
@@ -40,45 +40,124 @@ impl Request {
     }
 }
 
-struct Connection {
-    stream: TcpStream,
-    buffer: Vec<u8>,
-    deadline: Option<Instant>,
-    http09: bool,
+// CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+pub(crate) fn socket_code(error: &io::Error) -> &'static str {
+    crate::fleet::io_error_code(error.kind()).unwrap_or("OSERROR")
 }
 
-impl Connection {
-    // CPython 3.13, Lib/socketserver.py: def _rfile.read(n) with socket.settimeout(1.0) and the 2 s watchdog
-    fn fill(&mut self) -> Fill {
-        let wait = match self.deadline {
-            Some(deadline) => {
-                SOCKET_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()))
-            }
-            None => SOCKET_TIMEOUT,
-        };
-        if wait.is_zero() {
-            return Fill::Failed;
+// CPython 3.13, Objects/exceptions.c: OSError_new(type, args, kwds)
+pub(crate) fn socket_class(error: &io::Error) -> &'static str {
+    crate::service::os_error_class(socket_code(error)).unwrap_or("OSError")
+}
+
+// CPython 3.13, Lib/socket.py: def readinto(self, b)
+pub(crate) fn timeout_error(stream: &TcpStream, error: io::Error) -> io::Error {
+    if error.kind() == ErrorKind::InvalidInput {
+        if let Ok(Some(pending)) = stream.take_error() {
+            return pending;
         }
-        self.stream
-            .set_read_timeout(Some(wait))
-            .expect("set_read_timeout");
+        if stream
+            .peer_addr()
+            .is_err_and(|e| e.kind() == ErrorKind::NotConnected)
+        {
+            return ErrorKind::ConnectionReset.into();
+        }
+    }
+    error
+}
+
+// CPython 3.13, Lib/socketserver.py: def _handle_request_noblock(self)
+pub(crate) fn accept_backoff(error: &io::Error) {
+    let delay = match error.kind() {
+        ErrorKind::WouldBlock => 10,
+        ErrorKind::Interrupted | ErrorKind::ConnectionAborted => 1,
+        _ => 100,
+    };
+    std::thread::sleep(Duration::from_millis(delay));
+}
+
+// CPython 3.13, Lib/socketserver.py: def handle_error(self, request, client_address)
+pub(crate) fn handle_error(addr: SocketAddr, class: &str, message: &str) {
+    let rule = "-".repeat(40);
+    let _ = writeln!(io::stderr().lock(),
+        "{rule}\nException occurred during processing of request from ('{}', {})\n{class}: {message}\n{rule}",
+        addr.ip(), addr.port());
+}
+
+// CPython 3.13, Lib/socketserver.py: def handle_error(self, request, client_address)
+pub(crate) fn report_socket_error(addr: SocketAddr, error: &io::Error) {
+    let message = match error.raw_os_error() {
+        Some(_) => crate::mem_guard_common::os_error(error, None, None).text(),
+        None => error.to_string(),
+    };
+    handle_error(addr, socket_class(error), &message);
+}
+
+// agiw/orchestrator_mcp.py: def handle_error(self, request, client_address)
+pub(crate) fn socket_error(addr: SocketAddr, error: &io::Error) {
+    if !matches!(
+        error.kind(),
+        ErrorKind::BrokenPipe
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::TimedOut
+            | ErrorKind::WouldBlock
+    ) {
+        report_socket_error(addr, error);
+    }
+}
+
+pub(crate) struct Connection<S: Borrow<TcpStream> = TcpStream> {
+    pub(crate) stream: S,
+    pub(crate) buffer: Vec<u8>,
+    pub(crate) deadline: Option<Instant>,
+    pub(crate) http09: bool,
+    pub(crate) error: Option<io::Error>,
+    pub(crate) log_context: Option<String>,
+}
+
+impl<S: Borrow<TcpStream>> Drop for Connection<S> {
+    // CPython 3.13, Lib/socketserver.py: def shutdown_request(self, request)
+    fn drop(&mut self) {
+        drop(self.stream.borrow().shutdown(Shutdown::Write));
+    }
+}
+
+impl<S: Borrow<TcpStream>> Connection<S> {
+    // agiw/orchestrator_mcp.py: def handle(self)
+    pub(crate) fn timeout(&self) -> io::Result<Duration> {
+        let wait = self.deadline.map_or(SOCKET_TIMEOUT, |deadline| {
+            SOCKET_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()))
+        });
+        if wait.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(wait)
+    }
+
+    // CPython 3.13, Lib/socket.py: def readinto(self, b)
+    fn recv(&mut self, chunk: &mut [u8]) -> io::Result<usize> {
+        let mut stream = self.stream.borrow();
+        stream
+            .set_read_timeout(Some(self.timeout()?))
+            .map_err(|error| timeout_error(stream, error))?;
+        stream.read(chunk)
+    }
+
+    // CPython 3.13, Lib/socket.py: def readinto(self, b)
+    fn fill(&mut self) -> Fill {
         let mut chunk = [0u8; 8192];
-        match self.stream.read(&mut chunk) {
+        match self.recv(&mut chunk) {
             Ok(0) => Fill::Eof,
             Ok(count) => {
                 self.buffer.extend_from_slice(&chunk[..count]);
                 Fill::Data
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset
-                ) =>
-            {
+            Err(error) if error.kind() == ErrorKind::Interrupted => Fill::Data,
+            Err(error) => {
+                self.error = Some(error);
                 Fill::Failed
             }
-            Err(e) if e.kind() == ErrorKind::Interrupted => Fill::Data,
-            Err(e) => panic!("recv: {e}"),
         }
     }
 
@@ -105,7 +184,7 @@ impl Connection {
     }
 
     // CPython 3.13, Lib/socket.py: SocketIO.readinto(b) until n bytes or EOF
-    fn exact(&mut self, length: usize) -> Option<Vec<u8>> {
+    pub(crate) fn exact(&mut self, length: usize) -> Option<Vec<u8>> {
         while self.buffer.len() < length {
             if self.fill() != Fill::Data {
                 return None;
@@ -115,17 +194,25 @@ impl Connection {
         Some(std::mem::replace(&mut self.buffer, rest))
     }
 
-    // CPython 3.13, Lib/http/server.py: def send_response(self, code, message=None) and def end_headers(self)
-    fn send(&mut self, status: u16, body: &[u8], headers: &[(&str, &str)]) {
+    // agiw/orchestrator_mcp.py: def log_message(self, format_string, *args)
+    pub(crate) fn log_message(&self, status: &str) {
+        if let Some(context) = &self.log_context {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "{context} {}",
+                crate::python_str::repr(&status.chars().take(40).collect::<String>())
+            );
+        }
+    }
+
+    // agiw/orchestrator_mcp.py: def _send(self, status, body=b"", headers=None)
+    pub(crate) fn send(&mut self, status: u16, body: &[u8], headers: &[(&str, &str)]) {
+        self.log_message(&status.to_string());
         if self.http09 {
-            drop(self.stream.write_all(body));
+            self.error = self.write(body).err();
             return;
         }
-        let mut head = format!(
-            "HTTP/1.0 {status} {}\r\nServer: agiw-orchestrator\r\nDate: {}\r\n",
-            reason(status),
-            civil_time::now().imf_fixdate()
-        );
+        let mut head = response_head(status, reason(status));
         for (key, value) in headers {
             head.push_str(&format!("{key}: {value}\r\n"));
         }
@@ -134,13 +221,14 @@ impl Connection {
             head.push_str("Content-Type: application/json\r\n");
         }
         head.push_str("\r\n");
-        let mut bytes = head.into_bytes();
-        bytes.extend_from_slice(body);
-        drop(self.stream.write_all(&bytes));
+        self.error = self
+            .write(head.as_bytes())
+            .and_then(|()| self.write(body))
+            .err();
     }
 }
 
-enum Line {
+pub(crate) enum Line {
     Text(Vec<u8>),
     TooLong,
     Closed,
@@ -155,7 +243,7 @@ enum Fill {
 }
 
 // CPython 3.13, Objects/unicodeobject.c: PyObject *PyUnicode_DecodeLatin1(const char *s, Py_ssize_t size, const char *errors)
-fn latin1(bytes: &[u8]) -> String {
+pub(crate) fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|b| char::from(*b)).collect()
 }
 
@@ -174,7 +262,7 @@ pub fn reason(status: u16) -> &'static str {
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
         505 => "HTTP Version Not Supported",
-        other => panic!("no reason phrase for {other}"),
+        _ => "???",
     }
 }
 
@@ -197,10 +285,40 @@ pub fn is_loopback(host: &str) -> bool {
 }
 
 // CPython 3.13, Lib/http/server.py: def parse_request(self)
-fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
-    let request_line = match connection.line(MAX_LINE) {
+pub(crate) fn parse_request(
+    connection: &mut Connection<impl Borrow<TcpStream>>,
+) -> Result<Request, Option<RequestError>> {
+    let mut log_context = connection.log_context.take();
+    let mut version = RequestVersion::default();
+    let result = parse_request_with(|| connection.line(MAX_LINE), &mut log_context, &mut version);
+    connection.log_context = log_context;
+    connection.http09 = version.http09;
+    result
+}
+
+#[derive(Default)]
+pub(crate) struct RequestVersion {
+    pub http09: bool,
+    pub persistent: bool,
+    pub expect_continue: bool,
+}
+
+// CPython 3.13, Lib/http/server.py: def parse_request(self)
+pub(crate) fn parse_request_with(
+    mut line: impl FnMut() -> Line,
+    log_context: &mut Option<String>,
+    protocol: &mut RequestVersion,
+) -> Result<Request, Option<RequestError>> {
+    let request_line = match line() {
         Line::Text(raw) => latin1(&raw).trim_end_matches(['\r', '\n']).to_string(),
-        Line::TooLong => return Err(Some(414)),
+        Line::TooLong => {
+            return Err(Some(RequestError {
+                status: 414,
+                message: reason(414).into(),
+                explain: "URI is too long",
+                head: false,
+            }))
+        }
         Line::Closed | Line::Failed => return Err(None),
     };
     let words: Vec<&str> = request_line
@@ -210,34 +328,60 @@ fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
     if words.is_empty() {
         return Err(None);
     }
-    if words.len() >= 3 {
-        let Some(version) = words[words.len() - 1].strip_prefix("HTTP/") else {
-            return Err(Some(400));
+    if let [_, _, .., version] = words.as_slice() {
+        let bad_version = || {
+            Some(RequestError::bad(format!(
+                "Bad request version ({})",
+                repr(*version)
+            )))
         };
-        let numbers: Vec<&str> = version.split('.').collect();
-        let valid = numbers.len() == 2
-            && numbers
-                .iter()
-                .all(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()));
-        if !valid {
-            return Err(Some(400));
+        let number = version.strip_prefix("HTTP/").ok_or_else(bad_version)?;
+        let (major, minor) = number.split_once('.').ok_or_else(bad_version)?;
+        if [major, minor]
+            .iter()
+            .any(|n| n.is_empty() || n.len() > 10 || !n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(bad_version());
         }
-        if numbers[0].parse::<u64>().expect("digits") >= 2 {
-            return Err(Some(505));
+        let major = major.parse::<u64>().map_err(|_| bad_version())?;
+        protocol.persistent = major == 1 && minor.bytes().any(|b| b != b'0');
+        protocol.expect_continue = *version >= "HTTP/1.1";
+        if major >= 2 {
+            return Err(Some(RequestError {
+                status: 505,
+                message: format!("Invalid HTTP version ({number})"),
+                explain: "Cannot fulfill request",
+                head: false,
+            }));
         }
     }
     if !(2..=3).contains(&words.len()) {
-        return Err(Some(400));
+        return Err(Some(RequestError::bad(format!(
+            "Bad request syntax ({})",
+            repr(&request_line)
+        ))));
     }
     if words.len() == 2 && words[0] != "GET" {
-        return Err(Some(400));
+        return Err(Some(RequestError::bad(format!(
+            "Bad HTTP/0.9 request type ({})",
+            repr(words[0])
+        ))));
     }
     let mut path = words[1].to_string();
     if path.starts_with("//") {
         path = format!("/{}", path.trim_start_matches('/'));
     }
+    if let Some(context) = log_context {
+        let method = words[0].chars().take(16).collect::<String>();
+        let logged_path = path.chars().take(160).collect::<String>();
+        *context = format!(
+            "{} {}",
+            crate::python_str::repr(&method),
+            crate::python_str::repr(&logged_path)
+        );
+    }
+    protocol.http09 = words.len() == 2 || words.get(2) == Some(&"HTTP/0.9");
     if words.len() == 2 {
-        connection.http09 = true;
         return Ok(Request {
             method: words[0].to_string(),
             path,
@@ -247,9 +391,16 @@ fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
     let mut raw_headers = Vec::new();
     let mut count = 0usize;
     loop {
-        let line = match connection.line(MAX_LINE) {
+        let line = match line() {
             Line::Text(raw) => raw,
-            Line::TooLong => return Err(Some(431)),
+            Line::TooLong => {
+                return Err(Some(RequestError {
+                    status: 431,
+                    message: "Line too long".into(),
+                    explain: "got more than 65536 bytes when reading header line",
+                    head: words[0] == "HEAD",
+                }))
+            }
             Line::Closed => Vec::new(),
             Line::Failed => return Err(None),
         };
@@ -257,7 +408,12 @@ fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
         raw_headers.extend_from_slice(&line);
         count += 1;
         if count > MAX_HEADERS {
-            return Err(Some(431));
+            return Err(Some(RequestError {
+                status: 431,
+                message: "Too many headers".into(),
+                explain: "got more than 100 headers",
+                head: words[0] == "HEAD",
+            }));
         }
         if end {
             break;
@@ -272,7 +428,7 @@ fn parse_request(connection: &mut Connection) -> Result<Request, Option<u16>> {
 }
 
 // agiw-suite, agiw/orchestrator_mcp.py: def _discard_known_body(self) -> None
-fn discard_known_body(connection: &mut Connection, request: &Request) {
+fn discard_known_body(connection: &mut Connection<Arc<TcpStream>>, request: &Request) {
     let Some(raw) = request.header("Content-Length") else {
         return;
     };
@@ -285,8 +441,13 @@ fn discard_known_body(connection: &mut Connection, request: &Request) {
     drop(connection.exact(length as usize));
 }
 
-// agiw-suite, agiw/orchestrator_mcp.py: def do_POST(self) -> None
-fn do_post(connection: &mut Connection, request: &Request, settings: &Settings) {
+// agiw/orchestrator_mcp.py: def do_POST(self)
+fn do_post(
+    connection: &mut Connection<Arc<TcpStream>>,
+    request: &Request,
+    settings: &Settings<impl Tools>,
+    cancel: &mpsc::Sender<()>,
+) {
     if request.path != "/mcp" {
         discard_known_body(connection, request);
         connection.send(404, b"", &[]);
@@ -309,11 +470,7 @@ fn do_post(connection: &mut Connection, request: &Request, settings: &Settings) 
         .is_some_and(|presented| compare_digest(presented.as_bytes(), settings.token.as_bytes()));
     if !authorized {
         discard_known_body(connection, request);
-        connection.send(
-            401,
-            b"{\"error\":\"unauthorized\"}",
-            &[("WWW-Authenticate", "Bearer")],
-        );
+        connection.unauthorized();
         return;
     }
     let Some(length) = int_from_str(request.header("Content-Length").unwrap_or("0")) else {
@@ -327,6 +484,7 @@ fn do_post(connection: &mut Connection, request: &Request, settings: &Settings) 
     let Some(raw) = connection.exact(length as usize) else {
         return;
     };
+    let _ = cancel.send(());
     connection.deadline = None;
     let parsed = match String::from_utf8(raw) {
         Ok(text) => json::loads(&text, json::LOADS),
@@ -348,19 +506,17 @@ fn do_post(connection: &mut Connection, request: &Request, settings: &Settings) 
     }
 }
 
-// CPython 3.13, Lib/http/server.py: def handle_one_request(self)
-fn handle(stream: TcpStream, settings: &Settings) {
-    let mut connection = Connection {
-        stream,
-        buffer: Vec::new(),
-        deadline: Some(Instant::now() + REQUEST_DEADLINE),
-        http09: false,
-    };
-    let request = match parse_request(&mut connection) {
+// agiw/orchestrator_mcp.py: def handle(self), def do_GET(self), def do_DELETE(self)
+pub(crate) fn handle(
+    connection: &mut Connection<Arc<TcpStream>>,
+    settings: &Settings<impl Tools>,
+    cancel: &mpsc::Sender<()>,
+) {
+    let request = match parse_request(connection) {
         Ok(request) => request,
         Err(None) => return,
-        Err(Some(status)) => {
-            connection.send(status, b"", &[("Connection", "close")]);
+        Err(Some(error)) => {
+            connection.send_error(error);
             return;
         }
     };
@@ -368,45 +524,18 @@ fn handle(stream: TcpStream, settings: &Settings) {
         ("GET", "/healthz") => connection.send(200, b"{\"ok\":true}", &[]),
         ("GET" | "DELETE", "/mcp") => connection.send(405, b"", &[]),
         ("GET" | "DELETE", _) => connection.send(404, b"", &[]),
-        ("POST", _) => do_post(&mut connection, &request, settings),
-        _ => connection.send(501, b"", &[("Connection", "close")]),
+        ("POST", _) => do_post(connection, &request, settings, cancel),
+        (method, _) => connection.send_error(RequestError::unsupported(method)),
     }
-    drop(connection.stream.shutdown(Shutdown::Both));
 }
 
-// CPython 3.13, Lib/socketserver.py: def server_bind(self) with address_family = socket.AF_INET
-pub fn bind(host: &str, port: u16) -> TcpListener {
-    let address: SocketAddr = (host, port)
-        .to_socket_addrs()
-        .expect("getaddrinfo")
+// CPython 3.13, Lib/socketserver.py: def server_bind(self)
+pub(crate) fn bind(host: &str, port: u16) -> io::Result<TcpListener> {
+    let address = (host, port)
+        .to_socket_addrs()?
         .find(SocketAddr::is_ipv4)
-        .expect("host has an AF_INET address");
-    TcpListener::bind(address).expect("bind")
-}
-
-// agiw-suite, agiw/orchestrator_mcp.py: class _HttpServer(ThreadingHTTPServer) def process_request(self, request, client_address)
-pub fn serve_forever(listener: TcpListener, settings: Settings) {
-    let settings = Arc::new(settings);
-    let slots = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
-            continue;
-        };
-        if slots.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            slots.fetch_sub(1, Ordering::SeqCst);
-            drop(stream.shutdown(Shutdown::Both));
-            continue;
-        }
-        let settings = Arc::clone(&settings);
-        let slots = Arc::clone(&slots);
-        std::thread::Builder::new()
-            .stack_size(THREAD_STACK)
-            .spawn(move || {
-                handle(stream, &settings);
-                slots.fetch_sub(1, Ordering::SeqCst);
-            })
-            .expect("spawn request thread");
-    }
+        .ok_or(ErrorKind::AddrNotAvailable)?;
+    TcpListener::bind(address)
 }
 
 #[cfg(test)]
@@ -414,24 +543,30 @@ mod tests {
     use super::*;
     use crate::orchestrator::Config;
 
+    // agiw-suite, agiw/orchestrator_mcp.py: def make_http_server(config: Config, orchestrator: Orchestrator | None = None) -> ThreadingHTTPServer
     fn start() -> SocketAddr {
-        let listener = bind("127.0.0.1", 0);
-        let address = listener.local_addr().expect("addr");
         let settings = Settings {
-            orchestrator: Orchestrator::new(Config {
-                root: "/nonexistent/agiw-root".to_string(),
-                free_pool_call: None,
-                fleet_configs: Vec::new(),
-                gh: "gh".to_string(),
-                repos: Vec::new(),
-            }),
+            orchestrator: Orchestrator::new(
+                crate::checkout::fixture::root(),
+                Config {
+                    root: "/nonexistent/agiw-root".into(),
+                    free_pool_call: None,
+                    fleet_configs: Vec::new(),
+                    gh: "gh".into(),
+                    repos: Vec::new(),
+                },
+            ),
             token: "secret-token".to_string(),
-            allow_origins: vec!["https://chatgpt.com".to_string()],
+            allow_origins: vec!["https://chatgpt.com".into()],
         };
-        std::thread::spawn(move || serve_forever(listener, settings));
+        let server =
+            crate::orchestrator_http::make_http_server("127.0.0.1", 0, settings).expect("server");
+        let address = server.listener.local_addr().expect("addr");
+        std::thread::spawn(move || server.serve_forever());
         address
     }
 
+    // agiw/orchestrator_mcp.py: def handle(self)
     fn exchange(address: SocketAddr, raw: &str) -> String {
         let mut stream = TcpStream::connect(address).expect("connect");
         stream.write_all(raw.as_bytes()).expect("send");
@@ -440,6 +575,7 @@ mod tests {
         answer
     }
 
+    // agiw/orchestrator_mcp.py: def do_POST(self)
     fn post(body: &str, extra: &str) -> String {
         format!(
             "POST /mcp HTTP/1.1\r\nContent-Length: {}\r\n{extra}\r\n{body}",
@@ -448,6 +584,7 @@ mod tests {
     }
 
     #[test]
+    // agiw/orchestrator_mcp.py: def _handler_class(orchestrator, token, allow_origins)
     fn routes() {
         let address = start();
         assert!(
@@ -501,6 +638,7 @@ mod tests {
     }
 
     #[test]
+    // agiw/orchestrator_mcp.py: def _shutdown_connection(self)
     fn slow_request_is_dropped() {
         let address = start();
         let mut stream = TcpStream::connect(address).expect("connect");
@@ -513,6 +651,7 @@ mod tests {
     }
 
     #[test]
+    // agiw/orchestrator_mcp.py: def _is_loopback(host)
     fn digest_and_loopback() {
         assert!(compare_digest(b"abc", b"abc"));
         assert!(!compare_digest(b"abc", b"abd"));
@@ -529,6 +668,7 @@ mod verification {
 
     #[kani::proof]
     #[kani::unwind(5)]
+    // agiw/orchestrator_mcp.py: def do_POST(self)
     fn compare_digest_is_equality() {
         let a: [u8; 3] = kani::any();
         let b: [u8; 3] = kani::any();
