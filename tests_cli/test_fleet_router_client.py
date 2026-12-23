@@ -1,8 +1,10 @@
 """Router client tests: all HTTP stays on loopback and every job execute is injected."""
 
+import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -460,6 +462,30 @@ class RouterClientTests(unittest.TestCase):
         result = client.run("job-write")
         self.assertEqual(result["outcome"], "BLOCKED")
         self.assertEqual(result["reason"], "RECEIPT_WRITE_FAILED")
+
+    def test_keychain_startup_failure_is_blocked_json(self):
+        path = self.config(9, token_file="keychain:agiw.m5-worker")
+        failures = (
+            subprocess.CalledProcessError(44, ["/usr/bin/security"]),
+            subprocess.TimeoutExpired(["/usr/bin/security"], 15),
+        )
+        for exc in failures:
+            with self.subTest(exc=type(exc).__name__):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(ww.sys, "platform", "darwin"),
+                    patch.object(ww.subprocess, "run", side_effect=exc),
+                    contextlib.redirect_stdout(out),
+                    contextlib.redirect_stderr(err),
+                ):
+                    code = rc.main(["--config", path, "--job-id", "job-keychain"])
+                self.assertEqual(code, 2)
+                self.assertEqual(
+                    json.loads(out.getvalue()),
+                    {"job_id": "job-keychain", "outcome": "BLOCKED", "reason": "KEYCHAIN_READ_FAILED"},
+                )
+                self.assertNotIn("Traceback", err.getvalue())
+                self.assertNotIn("Traceback", out.getvalue())
 
     def test_no_hosted_route_ever(self):
         self.assertEqual(

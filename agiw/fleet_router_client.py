@@ -8,6 +8,7 @@ import argparse
 import http.client
 import json
 import os
+import subprocess
 import time
 import urllib.request
 from pathlib import Path
@@ -37,10 +38,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 TIMEOUT = 3
 # A dispatched job may run up to the pilot's 25s child wall timeout plus store/receipt time.
 JOB_TIMEOUT = 45
-# Ready probes stay at the historical metadata read. A job receipt embeds the
-# staged diff (max 262144 bytes) and json.dump escapes non-ASCII.
+# Ready probes stay at the historical metadata read: one bounded read.
 METADATA_BODY_LIMIT = 65537
-RECEIPT_BODY_LIMIT = 262144 * 12 + 256 * 1024
+# Saved job receipts and live job bodies share the checker's cap.
+RECEIPT_BODY_LIMIT = receipts.RECEIPT_BODY_LIMIT
 
 
 class _ReceiptUnreadError(Exception):
@@ -313,6 +314,9 @@ def main(argv=None):
         result = {"outcome": "BLOCKED", "reason": str(exc), "job_id": job_id}
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         result = {"outcome": "BLOCKED", "reason": "ROUTER_INPUT_INVALID", "job_id": job_id}
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # security(1) failures are not OSError; still fail closed like the worker startup.
+        result = {"outcome": "BLOCKED", "reason": "KEYCHAIN_READ_FAILED", "job_id": job_id}
     pilot.emit(json.dumps(result, sort_keys=True))
     return 0 if result["outcome"] != "BLOCKED" else 2
 
