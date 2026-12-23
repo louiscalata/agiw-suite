@@ -5,6 +5,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `agiw-helper` asks a saved OpenAI agent one question about a public repository, with a $1 session spend limit. [Saved agent command](docs/saved-agent.md)
+
 ## [1.2.0] - 2026-12-19
 
 Mac app **1.2.0 (build 16)** was published only on GitHub. It is Developer ID signed and notarized by Apple. The ticket is stapled to the DMG. The CLI, Windows preview and Android monitor remain at **1.1.0**.

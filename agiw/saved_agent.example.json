@@ -1,0 +1,7 @@
+{
+  "agent_id": "agent_REPLACEME",
+  "openai_project": "proj_REPLACEME",
+  "openai_org": "org-REPLACEME",
+  "repository": "OWNER/REPOSITORY",
+  "key": "keychain:SERVICE"
+}

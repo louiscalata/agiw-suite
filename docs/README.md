@@ -17,6 +17,7 @@ Start with the [project README](../README.md). Each line says what the page cove
 - [AGIW Suite Monitor](suite-monitor.md): schema, lane evidence, pipeline tiers, unknown readings and pending acceptance.
 - [Monitor display preferences](monitor-preferences.md): Theme and Text size on every page, their storage keys, the native seed and the change message.
 - [agiw command-line tool](cli.md): to pair a Mac and a Windows PC with a PIN, add the firewall rules yourself, run the login service or uninstall.
+- [Saved agent command](saved-agent.md): to ask a saved OpenAI agent one question with `agiw-helper`, and what it checks before sending.
 
 ## Status and evidence
 
