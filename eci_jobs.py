@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -300,17 +301,17 @@ def _reason(text):
     return text if isinstance(text, str) and _REASON.fullmatch(text) else "unspecified"
 
 
-def _lock_file(stream):
+def _lock_file(fd):
     try:
         if os.name == "nt":
             import msvcrt
 
-            stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return False
     return True
@@ -616,7 +617,7 @@ class Engine:
         except OSError:
             self._problem = "The job state directory cannot be opened."
             return
-        if not _lock_file(self._lock_stream):
+        if not _lock_file(self._lock_stream.fileno()):
             self._lock_stream.close()
             self._lock_stream = None
             self._problem = "Another engine owns this job state directory."
@@ -707,16 +708,22 @@ class Engine:
         return scratch[job_id]
 
     def close(self):
-        """Release the journal and the directory lock. A running job is not stopped."""
+        """Refuse new work immediately. A running job releases the files when it ends."""
         with self._lock:
-            if self._journal is not None:
-                os.close(self._journal)
-                self._journal = None
-            if self._lock_stream is not None:
-                self._lock_stream.close()
-                self._lock_stream = None
             self._owner = False
             self._problem = self._problem or "The engine is closed."
+            if not self._run_lock.locked():
+                self._release_files()
+
+    def _release_files(self):
+        journal, self._journal = self._journal, None
+        stream, self._lock_stream = self._lock_stream, None
+        try:
+            if journal is not None:
+                os.close(journal)
+        finally:
+            if stream is not None:
+                stream.close()
 
     # -- reading; nothing here writes or starts anything
 
@@ -1029,9 +1036,14 @@ class Engine:
                 job = self._jobs[job_id]
                 return _view(self._finish(job, record, failure, stopped, should_stop()))
         finally:
-            self._run_lock.release()
+            with self._lock:
+                self._run_lock.release()
+                if not self._owner:
+                    self._release_files()
 
     def _finish(self, job, record, failure, stopped, stop):
+        if self._journal is None:
+            raise Refused("journal_unavailable", self._problem or "The engine is closed.")
         if job["cancel_requested"]:
             # A cancelled job is never ingested, whatever the runner returned.
             return self._append(job, "cancelled", {"reason": "Cancelled while running."})
@@ -1080,6 +1092,52 @@ class Engine:
 # ------------------------------------------------------------ dataset sink
 
 
+def _windows_dataset_lock(directory):
+    """Open this dataset's lock file. Windows cannot lock a directory, and nothing may be added to it."""
+    import eci_tuning as tuning
+
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    locks = (base / "AGIW" / "dataset-locks").resolve()
+    if directory == locks or directory in locks.parents:
+        raise tuning.ValidationError("dataset lock must be outside the dataset directory")
+    locks.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(os.fsencode(os.path.normcase(directory))).hexdigest()
+    path = locks / (name + ".lock")
+    # The file stays empty and is never deleted, so a waiter can never lock a stale handle.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_BINARY, 0o600)
+    try:
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or os.fstat(fd).st_nlink != 1
+        ):
+            raise tuning.ValidationError("invalid dataset lock file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextmanager
+def _dataset_lock(directory):
+    import eci_tuning as tuning
+
+    if os.name == "nt":
+        fd = _windows_dataset_lock(directory)
+    else:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        deadline = time.monotonic() + 5
+        while not _lock_file(fd):
+            if time.monotonic() >= deadline:
+                raise tuning.ValidationError("dataset.json is locked by another writer; retry")
+            time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
 class DatasetSink:
     """Add one validated fast-check record to ``dataset.json`` in a chosen folder.
 
@@ -1093,14 +1151,13 @@ class DatasetSink:
         if not self._directory.is_absolute() or ".." in self._directory.parts:
             raise ValueError("dataset directory must be an absolute path without parent segments")
         self._now = now
-        self._lock = threading.Lock()
 
     def __call__(self, record):
         import eci_tuning as tuning
 
         record = fast.validate_record(copy.deepcopy(record))
-        with self._lock:
-            directory = self._directory.resolve(strict=True)
+        directory = self._directory.resolve(strict=True)
+        with _dataset_lock(directory):
             path = directory / "dataset.json"
             before = None
             try:
