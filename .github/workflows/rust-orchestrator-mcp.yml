@@ -117,7 +117,7 @@ jobs:
         working-directory: rust/agiw-orchestrator-mcp
       - run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: rust/agiw-orchestrator-mcp
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked --no-fail-fast
         working-directory: rust/agiw-orchestrator-mcp
 
   posix-sys-macos:
@@ -130,5 +130,5 @@ jobs:
       - run: brew install uv && uv python install 3.13.18 && dirname "$(uv python find 3.13.18)" >> "$GITHUB_PATH"
       - run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --release --locked
         working-directory: rust/agiw-posix-sys
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked --no-fail-fast
         working-directory: rust/agiw-orchestrator-mcp

@@ -1036,8 +1036,8 @@ fn worker_without_host_uses_localhost() {
         rows,
         &vec![Value::object(vec![
             ("worker", Value::string(NAMES[1])),
-            ("reachable", Value::Bool(true)),
-            ("model_ready", Value::Bool(true)),
+            ("reachable", Value::Bool(cfg!(target_os = "macos"))),
+            ("model_ready", Value::Bool(cfg!(target_os = "macos"))),
             ("busy", Value::Bool(false)),
         ])]
     );

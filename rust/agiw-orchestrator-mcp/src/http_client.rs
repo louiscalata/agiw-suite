@@ -112,7 +112,11 @@ pub fn illegal_header_value(value: &[u8]) -> bool {
 
 // CPython 3.13, Lib/socket.py: def create_connection(address, timeout=..., source_address=None, *, all_errors=False)
 fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
-    let host = if host.is_empty() { "localhost" } else { host };
+    let host = if cfg!(target_os = "macos") && host.is_empty() {
+        "localhost"
+    } else {
+        host
+    };
     let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
     let mut last = std::io::Error::other("getaddrinfo returns an empty list");
     for address in addresses {
