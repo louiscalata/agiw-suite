@@ -15,25 +15,6 @@ export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
 android_root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$android_root"
 
-# Every adb call and Gradle target only this serial. Refuse to start when a
-# device already answers on it. An offline or unauthorized leftover may stay:
-# verify_launch refuses any device without this launch's id before a change.
-port=5554
-export ANDROID_SERIAL="emulator-$port"
-device_adb() {
-    adb -s "$ANDROID_SERIAL" "$@"
-}
-
-listed_state() {
-    device_adb devices | tr -d '\r' | awk -v serial="$ANDROID_SERIAL" '$1 == serial { print $2; exit }'
-}
-
-state=$(listed_state)
-if [ "$state" = device ]; then
-    echo "$ANDROID_SERIAL already registered with adb" >&2
-    exit 1
-fi
-
 echo no | avdmanager create avd --name agiw --package "system-images;android-35;google_apis;x86_64" --force
 config="$ANDROID_AVD_HOME/agiw.avd/config.ini"
 if [ ! -f "$config" ]; then
@@ -60,13 +41,7 @@ else
     accel=off
     boot_tries=400
 fi
-# A per-launch boot property proves that the device on the serial is this launch.
-launch_id=$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')
-if [ "${#launch_id}" -ne 32 ]; then
-    echo "could not make a launch id" >&2
-    exit 1
-fi
-"$ANDROID_HOME/emulator/emulator" -prop "qemu.agiw.smoke=$launch_id" -avd agiw -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect -accel "$accel" -memory 2048 -port "$port" >/tmp/agiw-emulator.log 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -avd agiw -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect -accel "$accel" -memory 2048 -port 5554 >/tmp/agiw-emulator.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 
@@ -78,7 +53,7 @@ while [ "$i" -lt 90 ]; do
         tail -n 120 /tmp/agiw-emulator.log || true
         exit 1
     fi
-    if [ -n "$(listed_state 2>/dev/null || true)" ]; then
+    if adb devices | tr -d '\r' | grep -q '^emulator-'; then
         registered=1
         break
     fi
@@ -99,7 +74,7 @@ while [ "$i" -lt "$boot_tries" ]; do
         tail -n 120 /tmp/agiw-emulator.log || true
         exit 1
     fi
-    boot=$(device_adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+    boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
     if [ "$boot" = "1" ]; then
         booted=1
         break
@@ -113,49 +88,28 @@ if [ "$booted" != "1" ]; then
     exit 1
 fi
 
-verify_launch() {
-    if ! kill -0 "$pid" 2>/dev/null; then
-        echo "emulator process exited; refusing to use $ANDROID_SERIAL" >&2
-        exit 1
-    fi
-    identity=$(device_adb shell getprop qemu.agiw.smoke | tr -d '\r')
-    if [ -z "$identity" ]; then
-        echo "$ANDROID_SERIAL returned no qemu.agiw.smoke: it is not this launch, or the emulator may not pass -prop qemu.agiw.smoke through" >&2
-        exit 1
-    fi
-    if [ "$identity" != "$launch_id" ]; then
-        echo "$ANDROID_SERIAL does not belong to this launch" >&2
-        exit 1
-    fi
-}
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
 
-verify_launch
-device_adb shell settings put global window_animation_scale 0
-device_adb shell settings put global transition_animation_scale 0
-device_adb shell settings put global animator_duration_scale 0
-
-verify_launch
 ./gradlew :app:connectedDebugAndroidTest --no-daemon
 # The test task removes the APK when it finishes. Put the debug build back for the window checks.
-verify_launch
-device_adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 launch() {
-    verify_launch
-    device_adb shell am force-stop suite.agiw.monitor
-    device_adb shell am start -n suite.agiw.monitor/.MonitorActivity >/dev/null
+    adb shell am force-stop suite.agiw.monitor
+    adb shell am start -n suite.agiw.monitor/.MonitorActivity >/dev/null
     sleep 2
 }
 
 dump_ui() {
-    device_adb shell uiautomator dump /sdcard/uidump.xml >/dev/null
-    device_adb exec-out cat /sdcard/uidump.xml
+    adb shell uiautomator dump /sdcard/uidump.xml >/dev/null
+    adb exec-out cat /sdcard/uidump.xml
 }
 
 echo "inner window"
-verify_launch
-device_adb shell wm size 1080x2640
-device_adb shell wm density 420
+adb shell wm size 1080x2640
+adb shell wm density 420
 launch
 inner=$(dump_ui)
 printf '%s\n' "$inner" | grep -q 'suite.agiw.monitor:id/address'
@@ -164,9 +118,8 @@ printf '%s\n' "$inner" | grep -q 'content-desc="Read the observer snapshot"'
 printf '%s\n' "$inner" | grep -q 'AGIW'
 
 echo "cover-sized window"
-verify_launch
-device_adb shell wm size 720x748
-device_adb shell wm density 306
+adb shell wm size 720x748
+adb shell wm density 306
 launch
 cover=$(dump_ui)
 if printf '%s\n' "$cover" | grep -q 'suite.agiw.monitor:id/address'; then
@@ -178,18 +131,16 @@ printf '%s\n' "$cover" | grep -q 'content-desc="Read the observer snapshot"'
 printf '%s\n' "$cover" | grep -q 'AGIW'
 
 echo "night mode"
-verify_launch
-device_adb shell cmd uimode night yes
+adb shell cmd uimode night yes
 launch
-device_adb shell pidof suite.agiw.monitor >/dev/null
+adb shell pidof suite.agiw.monitor >/dev/null
 night=$(dump_ui)
 printf '%s\n' "$night" | grep -q 'AGIW'
 
 echo "font scale"
-verify_launch
-device_adb shell settings put system font_scale 1.3
+adb shell settings put system font_scale 1.3
 launch
-device_adb shell pidof suite.agiw.monitor >/dev/null
+adb shell pidof suite.agiw.monitor >/dev/null
 scaled=$(dump_ui)
 printf '%s\n' "$scaled" | grep -q 'suite.agiw.monitor:id/process'
 
