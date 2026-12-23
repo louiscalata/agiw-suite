@@ -599,16 +599,20 @@ fn unopenable_files_return_codes_and_keep_the_server() {
         answers.push(answer);
 
         std::fs::remove_file(dir.join("root")).expect("remove file root");
-        let mut deep = dir.join("deep");
-        while deep.as_os_str().len() < 960 {
-            let want = (960usize
-                .saturating_sub(deep.as_os_str().len())
-                .saturating_sub(1))
-            .clamp(1, 200);
-            deep.push("d".repeat(want));
+        if cfg!(target_os = "linux") {
+            std::os::unix::fs::symlink("root", dir.join("root")).expect("link root");
+        } else {
+            let mut deep = dir.join("deep");
+            while deep.as_os_str().len() < 960 {
+                let want = (960usize
+                    .saturating_sub(deep.as_os_str().len())
+                    .saturating_sub(1))
+                .clamp(1, 200);
+                deep.push("d".repeat(want));
+            }
+            std::fs::create_dir_all(&deep).expect("create deep");
+            std::os::unix::fs::symlink(&deep, dir.join("root")).expect("link root");
         }
-        std::fs::create_dir_all(&deep).expect("create deep");
-        std::os::unix::fs::symlink(&deep, dir.join("root")).expect("link root");
         let answer = call(queue);
         assert!(answer.contains("OSERROR"), "{answer}");
         answers.push(answer);

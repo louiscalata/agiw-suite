@@ -9,9 +9,8 @@ static RECORDED: AtomicBool = AtomicBool::new(false);
 pub static STATUS_STDIO_INIT: extern "C" fn() = record;
 
 #[cfg(not(target_os = "macos"))]
-#[cfg_attr(target_os = "linux", used)]
 #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
-static STATUS_STDIO_INIT: extern "C" fn() = record;
+pub static STATUS_STDIO_INIT: extern "C" fn() = record;
 
 // agiw_status.py: def main(argv=None)
 extern "C" fn record() {

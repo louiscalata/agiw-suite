@@ -279,7 +279,10 @@ fn run_main_fixture(case: V) {
     if scenario.starts_with("home_") {
         home.push("manager");
     }
-    let ctx = context(&home, kind.as_str().unwrap(), width.as_str().unwrap());
+    let mut ctx = context(&home, kind.as_str().unwrap(), width.as_str().unwrap());
+    if scenario.as_str().unwrap().starts_with("doctor_") {
+        ctx.platform = "darwin";
+    }
     let mut trace = MainTrace {
         io: Fixture {
             home: &home,

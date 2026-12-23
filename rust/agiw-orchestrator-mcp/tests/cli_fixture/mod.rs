@@ -22,7 +22,11 @@ pub fn context<'a>(home: &'a Path, kind: &'a str, columns: &'a str) -> Context<'
         kind,
         detected: kind,
         hostname: "local.example",
-        platform: "darwin",
+        platform: if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "darwin"
+        },
         version: &[3, 13, 18],
         home,
         python: "python3",

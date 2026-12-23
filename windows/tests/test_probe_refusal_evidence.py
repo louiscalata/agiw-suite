@@ -148,7 +148,7 @@ class Files(unittest.TestCase):
         for linked in (self.root, self.root / "llm-lab", directory.parent, directory):
             with (
                 self.subTest(linked=linked),
-                mock.patch.object(probes, "is_link_or_junction", side_effect=lambda path: path == linked),
+                mock.patch.object(probes, "is_link_or_junction", side_effect=linked.__eq__),
                 mock.patch.object(probes.os, "scandir", wraps=os.scandir) as scan,
                 mock.patch.object(probes, "read_json", wraps=probes.read_json) as read,
             ):

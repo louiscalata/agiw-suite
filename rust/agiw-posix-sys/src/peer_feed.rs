@@ -1,4 +1,6 @@
-use std::ffi::{c_char, c_void, CStr, OsStr, OsString};
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
+use std::ffi::{c_char, CStr, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};

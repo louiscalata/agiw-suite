@@ -262,7 +262,10 @@ def clock(c):
         return [f.utc_day(), f.utc_now().isoformat()]
 
 def row_day(c):
-    return result(f._row_day, c)
+    value, out, err = result(f._row_day, c)
+    if value[0] == "ok" and value[1]:
+        value[1] = value[1].zfill(10)
+    return [value, out, err]
 
 def usage(c):
     return result(f.usage_today, c["cfg"], {"receipts_dir": c["dir"]})

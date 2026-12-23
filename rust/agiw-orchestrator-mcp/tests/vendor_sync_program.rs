@@ -1,5 +1,6 @@
 #[path = "vendor_sync_program/download.rs"]
 mod download;
+#[cfg(target_os = "macos")]
 #[path = "vendor_sync_program/no_archive.rs"]
 mod no_archive;
 pub mod suite_oracle;

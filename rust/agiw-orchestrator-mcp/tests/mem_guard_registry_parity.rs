@@ -348,8 +348,8 @@ fn normalize(value: &Value, roles: &BTreeMap<u32, &'static str>, field: &str) ->
 // mem_guard.py: def pause_all(self, exclude=(), *, max_pause_seconds=None)
 fn python_run(tree: &Tree) -> Vec<Value> {
     match tree.oracle(ORACLE, &[]) {
-        Value::Array(steps) => steps,
-        value => panic!("oracle output: {value:?}"),
+        Value::Array(ref mut steps) => std::mem::take(steps),
+        ref value => panic!("oracle output: {value:?}"),
     }
 }
 

@@ -5,7 +5,6 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-
 COMMANDS = (
     "echo '>' ; npm ci",
     "echo '>' | npm ci",
@@ -30,7 +29,7 @@ COMMANDS = (
     "0<<<\t'two words' npm ci",
     "A=1 0<<<\t'two words' command npm ci",
     "nice -n 1 0<<<\t'two words' npm ci",
-    "echo <<< \"$(printf hi)\" `npm ci`",
+    'echo <<< "$(printf hi)" `npm ci`',
 )
 
 
@@ -53,9 +52,7 @@ class TestMemGuardKnownBypasses(unittest.TestCase):
         for c in COMMANDS:
             with self.subTest(command=c):
                 self.assertEqual(
-                    mem_guard.hook_match(
-                        {"tool_name": "Bash", "tool_input": {"command": c}}
-                    ),
+                    mem_guard.hook_match({"tool_name": "Bash", "tool_input": {"command": c}}),
                     ("npm ci", "build"),
                 )
 
