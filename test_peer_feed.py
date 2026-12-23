@@ -736,6 +736,258 @@ class PerHostFeeds(unittest.TestCase):
         self.assertEqual(peers["pc2"]["source"]["trust"], "share-reported")
 
 
+def _windows_live(rows):
+    """The feed telemetry._windows_live_feed would keep: first live or recorded Windows feed."""
+    return next(
+        (
+            entry["feed"]
+            for entry in rows
+            if entry["source"].get("platform") == "windows"
+            and entry["source"].get("state") in ("live", "recorded")
+            and entry.get("feed")
+        ),
+        None,
+    )
+
+
+class UnknownHealthFallback(unittest.TestCase):
+    def test_fresh_unknown_health_is_unavailable_and_keeps_the_report(self):
+        now = time.time()
+        for platform, via, trust, state in (
+            ("windows", "share", "share-reported", "recorded"),
+            ("windows", "lan", "authenticated", "live"),
+            ("linux", "lan", "authenticated", "live"),
+        ):
+            for models in (
+                presence()["models"],
+                [],
+            ):
+                with self.subTest(platform=platform, via=via, empty=not models):
+                    doc = presence(age=1, platform=platform, host="winpc01", health="unknown", models=models)
+                    del doc["modelsTotal"]
+                    if platform == "windows" and via == "share":
+                        # Legacy status shape: no peer completeness fields. _summary would call the list complete.
+                        del doc["kind"]
+                        doc["host"] = "windows"
+                    self.assertNotIn("modelsComplete", doc)
+                    self.assertNotIn("loadedListComplete", doc)
+                    held = peer_feed.summarize_document(doc, via, now)
+                    self.assertIsNone(held["feed"])
+                    self.assertEqual(held["source"]["reasonCode"], "schema_invalid")
+                    self.assertNotIn("observedAt", held["source"])
+                    rows = peer_feed.peer_feeds(now, peer_reader=lambda _: [], share_reader=lambda _: [held])
+                    self.assertIsNone(held["feed"])
+                    self.assertNotIn("_unknown_health", rows[0])
+                    feed = _windows_live(rows) if platform == "windows" else rows[0]["feed"]
+                    if platform == "linux":
+                        feed = next(row["feed"] for row in rows if row["source"]["platform"] == "linux")
+                    self.assertEqual(feed["health"], "unknown")
+                    self.assertEqual(feed["reasonCode"], "unavailable")
+                    self.assertEqual(feed["observedAt"], doc["observedAt"])
+                    self.assertEqual(feed["trust"], trust)
+                    self.assertEqual(feed["platform"], platform)
+                    self.assertIs(feed["modelsComplete"], False)
+                    self.assertEqual([model["id"] for model in feed["models"]], [model["id"] for model in models])
+                    self.assertEqual(feed["gpus"][0]["name"], "RTX 3080 Ti")
+                    self.assertEqual(feed["memory"], {"level": "ok", "availablePercent": 55.6})
+                    source = next(row["source"] for row in rows if row["feed"] is feed)
+                    self.assertEqual(source["trust"], trust)
+                    self.assertEqual(source["state"], state)
+                    self.assertEqual(source["reasonCode"], "unavailable")
+                    machine = next(
+                        row
+                        for row in machines_summary({"sampledAt": now, "models": [], "sources": []}, rows)
+                        if row["platform"] == platform and row["reasonCode"] != "not_observed"
+                    )
+                    self.assertEqual(machine["reasonCode"], "unavailable")
+                    self.assertEqual(machine["state"], "unknown")
+                    self.assertEqual(machine["observedAt"], doc["observedAt"])
+                    self.assertIsNone(machine["loadedCount"])
+                    self.assertIsNone(machine["busyCount"])
+                    self.assertFalse(machine["modelsComplete"])
+
+    def test_known_health_still_wins_for_the_same_computer(self):
+        now = time.time()
+        known = presence(host="pc1", health="down", age=9)
+        newer = presence(host="pc1", age=1)
+        unknown = dict(newer, health="unknown")
+        rejected = dict(newer, health="bad")
+
+        def collected(loser):
+            found = []
+            for batch in ((known, loser), (loser, known)):
+                rows = [peer_feed.summarize_document(doc, "share", now) for doc in batch]
+                found.append(
+                    peer_feed.peer_feeds(now, peer_reader=lambda _: [], share_reader=lambda _now, rows=rows: rows)
+                )
+            return found
+
+        self.assertEqual(collected(unknown), collected(rejected))
+        for rows in collected(unknown):
+            live = _windows_live(rows)
+            self.assertEqual(live["health"], "down")
+            self.assertEqual(live["host"], "pc1")
+            self.assertEqual(live["observedAt"], known["observedAt"])
+
+    def test_newer_down_status_beats_unknown_presence_in_either_order(self):
+        now = time.time()
+        for status_age, presence_age in ((1, 9), (9, 1)):
+            for status_mtime, presence_mtime in ((20, 10), (10, 20)):
+                with self.subTest(status_age=status_age, presence_age=presence_age, status_mtime=status_mtime):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        peers = root / "agiw-peers"
+                        peers.mkdir()
+                        unknown = presence(host="pc1", health="unknown", age=presence_age)
+                        down = presence(host="windows", kind=None, health="down", age=status_age)
+                        rejected = dict(unknown, health="bad")
+                        presence_path = peers / "pc1.json"
+                        status_path = root / "windows-status.json"
+
+                        def load(body):
+                            presence_path.write_text(json.dumps(body))
+                            status_path.write_text(json.dumps(down))
+                            os.utime(presence_path, (presence_mtime, presence_mtime))
+                            os.utime(status_path, (status_mtime, status_mtime))
+                            shares = peer_feed.from_share_hosts(now, root, root)
+                            return peer_feed.peer_feeds(now, peer_reader=lambda _: [], share_reader=lambda _: shares)
+
+                        unknown_rows = load(unknown)
+                        rejected_rows = load(rejected)
+                        self.assertEqual(unknown_rows, rejected_rows)
+                        windows = [row for row in unknown_rows if row["source"]["platform"] == "windows"]
+                        self.assertEqual(len(windows), 1)
+                        self.assertEqual(windows[0]["feed"]["health"], "down")
+                        self.assertEqual(windows[0]["feed"]["observedAt"], down["observedAt"])
+                        self.assertEqual(windows[0]["source"]["diagnostics"][0]["reasonCode"], "schema_invalid")
+                        self.assertEqual(windows[0]["source"]["diagnostics"][0]["host"], "pc1")
+                        self.assertNotIn("observedAt", windows[0]["source"]["diagnostics"][0])
+
+    def test_known_health_pc_is_selected_ahead_of_another_fresh_unknown_pc(self):
+        now = time.time()
+        known = presence(host="m-pc", health="ok", age=1)
+        other = presence(host="a-pc", age=1)
+        unknown = dict(other, health="unknown")
+        rejected = dict(other, health="bad")
+
+        def collected(loser):
+            rows = [peer_feed.summarize_document(doc, "share", now) for doc in (loser, known)]
+            return peer_feed.peer_feeds(now, peer_reader=lambda _: [], share_reader=lambda _now, rows=rows: rows)
+
+        unknown_rows = collected(unknown)
+        self.assertEqual(unknown_rows, collected(rejected))
+        live = _windows_live(unknown_rows)
+        self.assertEqual((live["host"], live["health"]), ("m-pc", "ok"))
+        hidden = next(row for row in unknown_rows if row["source"]["host"] == "a-pc")
+        self.assertIsNone(hidden["feed"])
+        self.assertEqual(hidden["source"]["reasonCode"], "schema_invalid")
+        self.assertNotIn("_unknown_health", hidden)
+
+    def test_minimal_linux_report_does_not_pin_its_host_name(self):
+        node = "00000000-0000-4000-8000-0000000000aa"
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "control-token").write_text("fixture")
+            with mock.patch.object(peer_link.socket, "gethostname", return_value="build-box.local"):
+                minimal = peer_link.minimal_status("linux")()
+            self.assertEqual(minimal["host"], "build-box")
+            self.assertEqual(minimal["health"], "unknown")
+            self.assertEqual(minimal["producer"], "agiw-peer-link minimal")
+            peer = {
+                "node": node,
+                "paired": True,
+                "host": "linux",
+                "state": "connected",
+                "status": minimal,
+            }
+            with mock.patch.object(peer_feed, "_control_get", return_value=(200, {"peers": [peer]})):
+                first = peer_feed.from_peer_link_hosts(time.time(), state)
+                self.assertIsNone(first[0]["feed"])
+                self.assertNotIn("reportedHost", first[0]["source"])
+                promoted = peer_feed.peer_feeds(
+                    time.time(),
+                    peer_reader=lambda now: peer_feed.from_peer_link_hosts(now, state),
+                    share_reader=lambda _: [],
+                )
+                peer["status"] = presence(platform="linux", host="linux", health="ok")
+                second = peer_feed.from_peer_link_hosts(time.time(), state)
+            linux = next(row for row in promoted if row["source"]["platform"] == "linux")
+            self.assertEqual(linux["source"]["reasonCode"], "unavailable")
+            self.assertEqual(linux["source"]["trust"], "authenticated")
+            self.assertEqual(linux["feed"]["platform"], "linux")
+            self.assertEqual(linux["feed"]["reportedHost"], "build-box")
+            self.assertEqual(linux["feed"]["observedAt"], minimal["observedAt"])
+            self.assertIs(linux["feed"]["modelsComplete"], False)
+            self.assertEqual(linux["feed"]["models"], [])
+            self.assertIsNotNone(second[0]["feed"])
+            self.assertEqual(second[0]["source"]["reasonCode"], "ok")
+            self.assertEqual(second[0]["feed"]["reportedHost"], "linux")
+            rows = machines_summary({"sampledAt": time.time(), "models": [], "sources": []}, promoted)
+            summary = next(row for row in rows if row["platform"] == "linux")
+            self.assertEqual(summary["reasonCode"], "unavailable")
+            self.assertEqual(summary["state"], "unknown")
+            self.assertEqual(summary["observedAt"], minimal["observedAt"])
+            self.assertIsNone(summary["loadedCount"])
+            self.assertFalse(summary["modelsComplete"])
+
+    def test_pinned_platform_rejects_unknown_health_on_the_other_platform(self):
+        node = "00000000-0000-4000-8000-000000000001"
+        now = time.time()
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "control-token").write_text("fixture")
+            peer = {
+                "node": node,
+                "paired": True,
+                "host": "windows",
+                "state": "connected",
+                "status": presence(host="pc1"),
+            }
+            with mock.patch.object(peer_feed, "_control_get", return_value=(200, {"peers": [peer]})):
+                pinned = peer_feed.from_peer_link_hosts(now, state)
+                self.assertEqual(pinned[0]["source"]["platform"], "windows")
+                self.assertEqual(pinned[0]["feed"]["reportedHost"], "pc1")
+                peer["host"] = "linux"
+                peer["status"] = presence(platform="linux", host="pc1", health="unknown")
+
+                def read(at):
+                    return peer_feed.peer_feeds(
+                        at,
+                        peer_reader=lambda moment: peer_feed.from_peer_link_hosts(moment, state),
+                        share_reader=lambda _: [],
+                    )
+
+                unknown_rows = read(now)
+                peer["status"] = presence(platform="linux", host="pc1", health="ok")
+                ok_rows = read(now)
+        unknown = next(row for row in unknown_rows if row["source"]["platform"] == "linux")
+        ok = next(row for row in ok_rows if row["source"]["platform"] == "linux")
+        for row, reason in ((unknown, "schema_invalid"), (ok, "host_key_mismatch")):
+            self.assertIsNone(row["feed"])
+            self.assertEqual(row["source"]["trust"], "unverified")
+            self.assertEqual(row["source"]["reasonCode"], reason)
+            self.assertNotIn("_unknown_health", row)
+
+    def test_a_share_report_with_known_health_keeps_a_paired_pc_as_it_was(self):
+        node = "00000000-0000-4000-8000-000000000001"
+        now = time.time()
+        for health in ("down", "ok"):
+            for modern in (True, False):
+                with self.subTest(health=health, modern=modern):
+                    paired = peer_feed.summarize_document(
+                        presence(host="pc1", health="unknown"), "lan", now, platform="windows"
+                    )
+                    paired["source"].update(node=node, host=node)
+                    share = peer_feed.summarize_document(presence(host="pc1", health=health), "share", now)
+                    share["source"]["legacy"] = not modern
+                    self.assertIsNotNone(share["feed"])
+                    (row,) = peer_feed.peer_feeds(now, peer_reader=lambda _: [paired], share_reader=lambda _: [share])
+                    self.assertIsNone(row["feed"])
+                    self.assertEqual(row["source"]["reasonCode"], "schema_invalid")
+                    self.assertEqual(row["source"]["diagnostics"][0]["reportedHealth"], health)
+                    self.assertNotIn("_unknown_health", row)
+
+
 class Share(unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp())
