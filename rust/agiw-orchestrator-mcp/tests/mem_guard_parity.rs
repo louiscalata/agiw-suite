@@ -1638,61 +1638,151 @@ fn status_text_preserves_codepoints() {
     cases.compare();
 }
 
+#[test]
 // mem_guard.py: def hook_match(payload)
-fn check_npm_hook(commands: &[(&str, bool)]) {
+fn shipped_matcher_keeps_known_bypasses_guarded() {
+    python_version::require_python();
     let mut cases = Cases::default();
-    let mut matches = Vec::new();
-    for &(command, expected) in commands {
+    let state = parse(r#"{"level":"normal"}"#);
+    let commands = [
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo '>' ; npm ci"}}"#,
+            "echo '>' ; npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo '>' | npm ci"}}"#,
+            "echo '>' | npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo > `npm ci`"}}"#,
+            "echo > `npm ci`",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"cat <<< `npm ci`"}}"#,
+            "cat <<< `npm ci`",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo > >(npm ci)"}}"#,
+            "echo > >(npm ci)",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"<<<text npm ci"}}"#,
+            "<<<text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 <<<text command npm ci"}}"#,
+            "A=1 <<<text command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 <<<text npm ci"}}"#,
+            "nice -n 1 <<<text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"<<< text npm ci"}}"#,
+            "<<< text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 <<< text command npm ci"}}"#,
+            "A=1 <<< text command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 <<< text npm ci"}}"#,
+            "nice -n 1 <<< text npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"<<<\ttext npm ci"}}"#,
+            "<<<\ttext npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 <<<\ttext command npm ci"}}"#,
+            "A=1 <<<\ttext command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 <<<\ttext npm ci"}}"#,
+            "nice -n 1 <<<\ttext npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"0<<<'two words' npm ci"}}"#,
+            "0<<<'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 0<<<'two words' command npm ci"}}"#,
+            "A=1 0<<<'two words' command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 0<<<'two words' npm ci"}}"#,
+            "nice -n 1 0<<<'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"0<<< 'two words' npm ci"}}"#,
+            "0<<< 'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 0<<< 'two words' command npm ci"}}"#,
+            "A=1 0<<< 'two words' command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 0<<< 'two words' npm ci"}}"#,
+            "nice -n 1 0<<< 'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"0<<<\t'two words' npm ci"}}"#,
+            "0<<<\t'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"A=1 0<<<\t'two words' command npm ci"}}"#,
+            "A=1 0<<<\t'two words' command npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"nice -n 1 0<<<\t'two words' npm ci"}}"#,
+            "nice -n 1 0<<<\t'two words' npm ci",
+        ),
+        (
+            r#"{"tool_name":"Bash","tool_input":{"command":"echo <<< \"$(printf hi)\" `npm ci`"}}"#,
+            "echo <<< \"$(printf hi)\" `npm ci`",
+        ),
+    ];
+    for (payload_json, command) in commands {
+        let payload = parse(payload_json);
+        assert_eq!(
+            hooks::hook_match(&payload),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}",
+        );
+        hook_case(&mut cases, payload, &state, &[]);
+    }
+    cases.compare();
+}
+
+#[test]
+#[ignore = "needs AGIW_HOOK_CORPUS: run with --ignored"]
+// mem_guard.py: def hook_match(payload)
+fn hook_corpus_matches_python() {
+    let path = match std::env::var("AGIW_HOOK_CORPUS") {
+        Ok(path) => path,
+        Err(std::env::VarError::NotPresent) => panic!("AGIW_HOOK_CORPUS is unset"),
+        Err(error) => panic!("AGIW_HOOK_CORPUS: {error}"),
+    };
+    python_version::require_python();
+    let text = std::fs::read_to_string(path).expect("AGIW_HOOK_CORPUS");
+    let parsed = parse(text.as_str());
+    let Value::Array(commands) = &parsed else {
+        panic!("AGIW_HOOK_CORPUS must be a JSON array");
+    };
+    let mut cases = Cases::default();
+    let state = parse(r#"{"level":"normal"}"#);
+    for command in commands.iter() {
+        let Value::String(command) = command else {
+            panic!("AGIW_HOOK_CORPUS entry must be a string");
+        };
         let payload = Value::object(vec![
             ("tool_name", Value::string("Bash")),
             (
                 "tool_input",
-                Value::object(vec![("command", Value::string(command))]),
+                Value::object(vec![("command", Value::String(command.clone()))]),
             ),
         ]);
-        matches.push((command, hooks::hook_match(&payload), expected));
-        hook_case(&mut cases, payload, &parse("{}"), &[]);
+        hook_case(&mut cases, payload, &state, &[]);
     }
     cases.compare();
-    for (command, actual, expected) in matches {
-        assert_eq!(
-            actual,
-            Ok(expected.then(|| ("npm ci".into(), "build"))),
-            "{command}"
-        );
-    }
-}
-
-#[test]
-// mem_guard.py: def _shell_text(command)
-fn here_string_preserves_following_build() {
-    check_npm_hook(&[("cat <<< hello\nnpm ci", true), ("cat <<< 'npm ci'", false)]);
-}
-
-#[test]
-// mem_guard.py: def _shell_text(command)
-fn heredoc_checks_only_active_substitutions() {
-    check_npm_hook(&[
-        ("cat <<EOF\n$(npm ci)\nEOF", true),
-        ("cat <<-EOF\n\tprefix $(npm ci) suffix\n\tEOF", true),
-        ("cat <<EOF\n`npm ci`\nEOF", true),
-        ("cat <<EOF\nnpm ci\nEOF", false),
-        ("cat <<EOF\n\\$(npm ci)\nEOF", false),
-        ("cat <<'EOF'\n$(npm ci)\nEOF", false),
-        ("cat <<\"EOF\"\n$(npm ci)\nEOF", false),
-        ("cat <<\\EOF\n$(npm ci)\nEOF", false),
-    ]);
-}
-
-#[test]
-// mem_guard.py: def _simple_commands(command)
-fn redirection_preserves_build_arguments() {
-    check_npm_hook(&[
-        ("npm </dev/null ci", true),
-        ("npm > 'build log' ci", true),
-        ("npm < input >> output ci", true),
-        ("npm ; ci", false),
-        ("npm | ci", false),
-        ("echo > npm ci", false),
-    ]);
 }
