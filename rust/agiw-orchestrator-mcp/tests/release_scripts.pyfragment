@@ -5,13 +5,13 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+import resource
 import shutil
 import signal
 import subprocess
 import sys
 import tarfile
-import traceback
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -43,44 +43,73 @@ def invoke(module, args):
             else:
                 print(exc.code, file=err)
                 code = 1
-        except tarfile.ReadError as exc:
-            lines = traceback.format_exception(exc)
-            err.write(lines[0] + lines[-1])
-            code = 1
-        except Exception as exc:
+        except (OSError, ValueError, LookupError, tarfile.TarError) as exc:
             print(f"{type(exc).__name__}: {exc}", file=err)
             code = 1
     return [code, out.getvalue(), err.getvalue()]
 
+def unsafe_members(add, script):
+    for name in ["", "./" + script, "../bad", "/abs", "\\abs", "C:drive", "雪:drive",
+                 "VendorRuntime/./NisiNode", "a/../b", "../bad", ".hidden", "a//b/"]:
+        add(name, b"wrong")
+
 def make_tar(path, style, prefix, missing, forbidden, body, kind):
     script = "scripts/appstore-distribution.sh"
-    with tarfile.open(path, "w", format=getattr(tarfile, style + "_FORMAT")) as tar:
+    mode = "w:gz" if kind in ("gzip", "unsafe", "large", "global-link") else "w"
+    headers = {"linkpath": "a" * (128 * 1024)} if kind == "global-link" else None
+    with tarfile.open(path, mode, format=getattr(tarfile, style + "_FORMAT"), pax_headers=headers) as tar:
         def add(name, data, entry=tarfile.REGTYPE, link=""):
             info = tarfile.TarInfo(prefix + name)
             info.size = len(data)
             info.type = entry
             info.linkname = link
             tar.addfile(info, io.BytesIO(data))
-        add(".", b"", tarfile.DIRTYPE)
+        add("." if prefix or kind == "unsafe" else "fixtures", b"", tarfile.DIRTYPE)
         add("odd \u2603 'name", b"odd")
-        if kind == "hard":
+        if kind == "unsafe":
+            unsafe_members(add, script)
+        if kind == "raw":
+            for name in [b"\xe2\x82:safe", b"\xff:drive", b"../bad\xfe", b"/" + b"x"*120 + b"\xff"]:
+                if style != "USTAR" or len(name) <= 100:
+                    add(os.fsdecode(name), b"")
+        if kind == "large":
+            info = tarfile.TarInfo("unrelated")
+            info.size = 48 * 1024 * 1024
+            tar.addfile(info, SimpleNamespace(read=bytes))
+        if kind == "global-link":
+            for i in range(384):
+                add(f"unrelated-{i}", b"")
+        if kind in ("hard", "empty-link"):
             add("target", body.encode())
         for i, name in enumerate(wrapper.REQUIRED):
             if i in missing:
                 continue
+            if kind == "empty-name" and i == 0:
+                add("././@LongLink", b"", tarfile.GNUTYPE_LONGNAME)
             if name != script:
                 add(name, b"fixture\n")
             elif kind == "dir":
                 add(name, b"", tarfile.DIRTYPE)
-            elif kind == "hard":
+            elif kind in ("hard", "empty-link"):
+                if kind == "empty-link":
+                    add("././@LongLink", b"", tarfile.GNUTYPE_LONGLINK)
                 add(name, b"", tarfile.LNKTYPE, prefix + "target")
             elif kind == "broken":
                 add(name, b"", tarfile.SYMTYPE, "../missing")
+            elif kind == "stacked-symlink":
+                add("././@LongLink", b"", tarfile.GNUTYPE_LONGLINK)
+                info = tarfile.TarInfo(prefix + name)
+                info.type = tarfile.SYMTYPE
+                info.pax_headers = {"linkpath": "../target"}
+                tar.addfile(info)
+                add("target", body.encode())
             elif kind == "sym":
                 add(name, b"", tarfile.SYMTYPE, "../target")
                 add("target", body.encode())
             elif kind == "invalid":
                 add(name, b"\xff")
+            elif kind == "slashes":
+                add(name.replace("/", "///"), body.encode())
             else:
                 add(name, body.encode())
                 if kind == "duplicate":
@@ -96,9 +125,6 @@ def wrapper_headers(path, case):
         info = tarfile.TarInfo(name)
         info.size, info.type, info.linkname = len(data), kind, link
         return info.tobuf(tarfile.USTAR_FORMAT, "utf-8", "surrogateescape") + data + bytes(-len(data) % 512)
-
-    def pax(fields, kind=tarfile.XHDTYPE):
-        return tarfile.TarInfo._create_pax_generic_header(fields, kind, "utf-8")
 
     first = member(script, pin)
     tail = bytes(1024)
@@ -135,10 +161,361 @@ def wrapper_headers(path, case):
         first = member("pax", b"5 x=\n\0", tarfile.XHDTYPE) + first
     rest = b"".join(member(name) for name in wrapper.REQUIRED if name != script)
     raw = first + rest + tail
-    if case == "gzip":
-        raw = gzip.compress(raw, mtime=0)
-    Path(path).write_bytes(raw)
+    Path(path).write_bytes(gzip.compress(raw, mtime=0) if case == "gzip" else raw)
+    try:
+        return invoke(wrapper, [path])
+    except RecursionError as exc:
+        return [1, "", f"RecursionError: {exc}\n"]
+
+def required_members(tar, names):
+    for name in names:
+        data = b"RELEASE_XCODE_BUILD=27A266a" if name == "scripts/appstore-distribution.sh" else b""
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+
+def stacked_name(path, pax_first):
+    with tarfile.open(path, "w") as tar:
+        required_members(tar, wrapper.REQUIRED if pax_first else wrapper.REQUIRED[:-1])
+
+        longname = tarfile.TarInfo("././@LongLink")
+        longname.type = tarfile.GNUTYPE_LONGNAME
+        member = tarfile.TarInfo("note")
+        # tarfile emits the local x header immediately before its owner.
+        if pax_first:
+            longname.pax_headers = {"path": "."}
+        else:
+            member.pax_headers = {"path": wrapper.REQUIRED[-1]}
+        tar.addfile(longname)
+        tar.addfile(member)
     return invoke(wrapper, [path])
+
+def stacked_header(path, case):
+    with tarfile.open(path, "w") as tar:
+        required_members(tar, wrapper.REQUIRED[:-1])
+        longname = tarfile.TarInfo("././@LongLink")
+        longname.type = tarfile.GNUTYPE_LONGNAME
+        member = tarfile.TarInfo("note")
+        if case == "directory":
+            payload = b"//"
+            member.pax_headers = {"path": "note"}
+            member.type = tarfile.DIRTYPE
+        elif case == "areg":
+            payload = b"/"
+            member.type = tarfile.AREGTYPE
+        elif case == "offset":
+            payload = b"note"
+            longname.pax_headers = {"size": "0"}
+        else:
+            raise ValueError(case)
+        longname.size = len(payload)
+        tar.addfile(longname, io.BytesIO(payload))
+        if case == "areg":
+            link = tarfile.TarInfo("././@LongLink")
+            link.type = tarfile.GNUTYPE_LONGLINK
+            tar.addfile(link)
+        tar.addfile(member)
+        tar.addfile(tarfile.TarInfo(wrapper.REQUIRED[-1]))
+    return invoke(wrapper, [path])
+
+def header(name, kind=tarfile.REGTYPE, size=0):
+    info = tarfile.TarInfo(name)
+    info.type, info.size = kind, size
+    return info.tobuf(tarfile.GNU_FORMAT)
+
+def pax(attrs, kind=tarfile.XHDTYPE):
+    return tarfile.TarInfo._create_pax_generic_header(attrs, kind, "utf-8")
+
+def with_checksum(buf):
+    buf[148:156] = tarfile.itn(tarfile.calc_chksums(buf)[0], 8)
+    return bytes(buf)
+
+def member_loop(path, case):
+    # Construct exact physical boundaries, including short reads which
+    # TarFile.close would otherwise hide by adding end-of-archive padding.
+    note = header("note")
+    bad = bytearray(note)
+    bad[329] = ord("9")
+    invalid = with_checksum(bad)
+    longname = header("long", b"L")
+    manifest = header(wrapper.REQUIRED[-1])
+    malformed = header("extended", b"x", 5) + b"5 =x\n".ljust(512, b"\0")
+    data = {
+        "first-invalid": invalid,
+        "first-empty": b"",
+        "first-short": b"short",
+        "raw-gzip-magic": header(os.fsdecode(b"\x1f\x8bplain")) + manifest,
+        "zero": bytes(512),
+        "trailing-invalid": note + invalid + manifest,
+        "trailing-short": note + b"short",
+        "trailing-checksum": note + b"1" * 512 + manifest,
+        "trailing-pax": note + malformed + manifest,
+        "nested-pax": note + longname + malformed + manifest,
+        "nested-eof": note + longname + bytes(512),
+        "nested-short": note + longname + b"short",
+        "nested-empty": note + longname,
+        "short-padding": header("note", size=1) + b"1",
+        "negative": note + header("negative", size=-1) + manifest,
+        "global-size": pax({"size": "0"}, b"g") + header("data", size=1) + bytes(512) + manifest,
+        "bad-size": pax({"size": "bad"}) + header("data", size=1) + manifest,
+        "global-snapshot": pax({"path": "."}, b"g") + pax({}, b"X") + pax({"path": "n"}, b"g") + note,
+        "padded-gnu": header("long", b"L", 1) + b"../note".ljust(512, b"\0") + note,
+        "padded-pax": header("pax", b"x", 1) + b"9 path=.\n".ljust(512, b"\0") + note,
+        "deep-chain": longname * 400 + note,
+        "unknown": header("unknown", b"?", 1) + bytes(512) + manifest,
+        "areg": header("note/", tarfile.AREGTYPE, 1) + manifest,
+        "gzip-rewind": gzip.compress(pax({"size": "0"}) + header("long", b"L", 131072)
+                                     + b"note".ljust(131072, b"\0") + note + manifest),
+    }[case]
+    Path(path).write_bytes(data)
+    if case == "deep-chain":
+        try:
+            return invoke(wrapper, [path])
+        except RecursionError as exc:
+            return [1, "", f"RecursionError: {exc}\n"]
+    return invoke(wrapper, [path])
+
+def sparse_text(path, style):
+    name, body = "script", b"ABC"
+    if style == "gnu":
+        info = bytearray(header(name, tarfile.GNUTYPE_SPARSE, len(body)))
+        info[482] = 1
+        info[483:495] = tarfile.itn(9, 12)
+        extra = (tarfile.itn(2, 12) + tarfile.itn(len(body), 12)).ljust(512, b"\0")
+        data = with_checksum(info) + extra + body
+    else:
+        attrs = {
+            "0.0": {"GNU.sparse.size": "9", "GNU.sparse.offset": "2", "GNU.sparse.numbytes": "3"},
+            "0.1": {"GNU.sparse.map": "2,3", "GNU.sparse.realsize": "9"},
+            "1.0": {"GNU.sparse.major": "1", "GNU.sparse.minor": "0", "GNU.sparse.realsize": "9"},
+        }[style]
+        attrs["GNU.sparse.name"] = name
+        if style == "1.0":
+            body = b"1\n2\n3\n".ljust(512, b"\0") + body
+        data = pax(attrs) + header("physical", size=len(body)) + body
+    Path(path).write_bytes(data + bytes(-len(data) % 512) + header("after"))
+    return [wrapper.text_of(Path(path), name), sorted(wrapper.names_of(Path(path))[0])]
+
+def gzip_tail(variant, good):
+    import zlib
+
+    def gz(raw):
+        return gzip.compress(raw, mtime=0)
+
+    def header_crc(stream, damage):
+        head = stream[:3] + b"\x02" + stream[4:10]
+        crc = ((zlib.crc32(head) ^ damage) & 65535).to_bytes(2, "little")
+        return head + crc + stream[10:]
+
+    stream = gz(good + bytes(1024))
+    later = gz(b"after")
+    return {
+        "crc": stream[:-8] + bytes(4) + stream[-4:],
+        "length": stream[:-4] + bytes(4),
+        "short": stream[:-1],
+        "junk": stream + b"junk",
+        "zero": stream + b"\0",
+        "between": stream + b"\0" + later,
+        "later-crc": stream + later[:-8] + bytes(4) + later[-4:],
+        "later-length": stream + later[:-4] + bytes(4),
+        "later-short": stream + later[:-1],
+        "later-deflate": stream + later[:10] + b"\x07",
+        "later-header": stream + b"\x1f\x8b",
+        "reserved": stream + later[:3] + b"\x20" + later[4:],
+        "header-crc": stream + header_crc(later, 1),
+        "split": gz(good[:123]) + header_crc(gz(good[123:] + bytes(512)), 0) + later,
+    }[variant]
+
+def review_archive(case, variant, good, required, file, script, pin):
+    import lzma
+    import zlib
+
+    if case == "polyglot":
+        first = bytearray(header("regular"))
+        if variant == "XZ":
+            prefix = lzma.compress(bytes(512))
+        elif variant == "lzip":
+            raw = lzma.compress(bytes(512), format=lzma.FORMAT_RAW,
+                                filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 20}])
+            prefix = b"LZIP\x01\x14" + raw + zlib.crc32(bytes(512)).to_bytes(4, "little")
+            prefix += (512).to_bytes(8, "little") + (len(raw) + 26).to_bytes(8, "little")
+        elif variant == "LZMA":
+            alone = lzma.compress(b"", format=lzma.FORMAT_ALONE)
+            prefix = alone[:1] + bytes(12) + alone[13:]
+        else:
+            raise ValueError(variant)
+        first[:100] = prefix.ljust(100, b"A")
+        data = with_checksum(first) + good + file("other", b"\xfd7zXZ\0")
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as plain:
+            assert set(wrapper.REQUIRED) <= set(plain.getnames())
+    elif case == "report":
+        data = {
+            "newline": good + header("../bad\nsecond line"),
+            "controls": good + header("../\t\r\n\x1b\x7f\x85\u2028\u2029"),
+            "missing": required,
+        }[variant]
+    elif case == "gzip-pending":
+        # A non-final stored block, then a block with a reserved type.
+        # CPython can return a full 8 KiB buffer before the bad block.
+        final = b"\x07"
+        if variant == "seek":
+            raw = (required + file(script, pin.ljust(8192, b" "))).ljust(16385, b"\0")
+        elif variant == "distance":
+            raw = good.ljust(6144, b"\0")
+            # Unwrapped dynamic(1, 0, 2, 2, [0], "011010") from inflate.pyfragment.
+            final = (b"\x0d\xc0\x01\x08" + bytes(3) + b"\x82\x20" + bytes(16)
+                     + b"\x04" + bytes(46) + b"\x80\xc2\x02")
+        else:
+            raw = good.ljust(int(variant), b"\0")
+        data = (b"\x1f\x8b\x08" + bytes(7) + b"\0" + len(raw).to_bytes(2, "little")
+                + (65535 - len(raw)).to_bytes(2, "little") + raw + final)
+    elif case == "gzip-tail":
+        return gzip_tail(variant, good)
+    else:
+        raise ValueError(case)
+    return data
+
+# Physical recipes from the tar-loop review. Write one file, then run the
+# original checker against exactly the bytes read by the Rust test.
+def policy_archive(path, case, variant):
+    import bz2
+    import lzma
+    import zlib
+
+    script = "scripts/appstore-distribution.sh"
+    pin = b"RELEASE_XCODE_BUILD=27A266a"
+
+    def file(name, data):
+        return header(name, size=len(data)) + data + bytes(-len(data) % 512)
+
+    def link(name, target, kind):
+        info = tarfile.TarInfo(name)
+        info.type, info.linkname = kind, target
+        return info.tobuf()
+
+    def pack(data):
+        if variant == "gzip":
+            return gzip.compress(data, mtime=0)
+        if variant == "bzip2":
+            return bz2.compress(data)
+        if variant == "XZ":
+            return lzma.compress(data)
+        if variant == "LZMA":
+            return lzma.compress(data, format=lzma.FORMAT_ALONE)
+        return data
+
+    required = b"".join(header(name) for name in wrapper.REQUIRED if name != script)
+    good = required + file(script, pin)
+    note = header("note")
+    if case == "compression":
+        data = pack(good)
+    elif case == "compressed-missing":
+        data = pack(note)
+    elif case == "compressed-tail":
+        data = pack(note) + b"junk"
+    elif case == "compressed-short":
+        data = pack(note)[:-1]
+    elif case == "compressed-bad":
+        data = pack(note)[:-4] + b"xxxx"
+    elif case in ("lzma-dict", "lzma-dict-invalid"):
+        blob = pack(good) if case == "lzma-dict-invalid" else lzma.compress(
+            good, format=lzma.FORMAT_ALONE, filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 4096}])
+        data = blob[:1] + bytes(4) + blob[5:]
+    elif case == "magic":
+        # "Z" padded with NULs is also a complete empty LZMA-alone stream.
+        name = {"bzip2": b"BZh91AY&SY", "XZ": b"\xfd7zXZ",
+                "BZh": b"BZh", "lzip": b"LZIP", "Zstandard": b"\x28\xb5\x2f\xfd",
+                "zero-size-lzma": b"Z",
+                "gzip": b"\x1f\x8b\x08", "LZMA": b"]\0\0\x80\0"}[variant]
+        data = header(os.fsdecode(name)) + good
+    elif case == "type":
+        data = good + header("other", bytes([int(variant)]))
+    elif case == "type-missing":
+        data = header("other", bytes([int(variant)]))
+    elif case == "extension":
+        kind = variant.encode()
+        if kind == b"X":
+            ext = pax({"path": "safe"}, kind)
+        else:
+            ext = header("long", kind, 5) + b"safe\0".ljust(512, b"\0")
+        data = good + ext + note
+    elif case == "pax-key":
+        data = good + pax({variant: "ignored"}) + note
+    elif case == "global-sparse":
+        data = pax({"GNU.sparse.custom": "v"}, b"g") + good
+    elif case == "sparse":
+        # Preserve all four existing logical-read cases as well as requiring
+        # the release checker to reject a sparse member outside the script.
+        sparse_text(path, variant)
+        data = good + Path(path).read_bytes()
+    elif case == "sparse-integer":
+        value = {"limit": "1" * 4301, "invalid": "x" * 250}[variant]
+        data = good + pax({"GNU.sparse.map": value}) + note
+    elif case == "sparse-bytes":
+        data = good + pax({"GNU.sparse.major": "1", "GNU.sparse.minor": "0"})
+        data += file("bad", b"\xc3\xa9\xff\n")
+    elif case == "sparse-hole":
+        attrs = {"GNU.sparse.map": f"8192,{len(pin)},32768,2", "GNU.sparse.realsize": "1048576"}
+        body = {"pin": b"ok", "invalid": b"\xffx", "range": b"\xe2\x82"}[variant]
+        data = required + pax(attrs) + file(script, pin + body)
+    elif case == "sparse-wide":
+        # Physical positions leave i128 and return before any bytes are read.
+        n = 10**50
+        attrs = {"GNU.sparse.map": f"{-n},{n},0,{-n},0,{len(pin)}"}
+        data = required + pax(attrs) + file(script, pin)
+    elif case == "sparse-negative":
+        # Raw seek fails. Gzip rewinds to zero, where the first filename
+        # either contains the pin or triggers the usual missing-pin report.
+        start = pin.decode() if variant == "pin" else "other"
+        attrs = {"GNU.sparse.map": f"0,-50000,0,{len(pin)}"}
+        raw = header(start) + required + pax(attrs) + file(script, pin)
+        data = raw if variant == "raw" else gzip.compress(raw, mtime=0)
+    elif case == "extensions":
+        data = good + pax({"mtime": "0"}) * int(variant) + note
+    elif case == "gzip-extensions":
+        data = gzip.compress(pax({"mtime": "0"}) * int(variant) + good, mtime=0)
+    elif case == "gnu-depth":
+        data = header("long", b"L") * int(variant) + note + good
+    elif case in ("hard", "sym", "mixed", "unrelated", "bad-pin"):
+        count = int(variant)
+        data = (good if case == "unrelated" else required)
+        data += file("target", b"wrong" if case == "bad-pin" else pin)
+        previous = "target"
+        for i in range(count):
+            name = script if i == count - 1 and case != "unrelated" else f"link-{i}"
+            sym = case == "sym" or (case == "mixed" and i % 2)
+            target = "../" + previous if sym and name == script else previous
+            data += link(name, target, b"2" if sym else b"1")
+            previous = name
+    elif case == "cycle":
+        data = good if variant == "unrelated" else required + link(script, "../a", b"2")
+        data += link("a", "b", b"2") + link("b", "a", b"2")
+    elif case == "oversize":
+        data = pack(pax({"size": str(2**90)}) + note)
+    elif case == "oversize-script":
+        data = pack(required + pax({"size": str(2**90)}, b"g") + file(script, pin))
+    elif case == "gzip-error":
+        magic = b"\x1f\x8b\x08" + bytes(7)
+        stream = gzip.compress(note, mtime=0)
+        data = {
+            "bad-block": magic + b"\x07",
+            "short": magic,
+            "later": stream + magic + b"\x07",
+            "magic": stream + b"x",
+            "method": stream + b"\x1f\x8b\x88" + bytes(7),
+            "length": stream[:-4] + bytes(4),
+            "crc": stream[:-8] + bytes(8),
+        }[variant]
+    else:
+        data = review_archive(case, variant, good, required, file, script, pin)
+    Path(path).write_bytes(data)
+    try:
+        return invoke(wrapper, [path])
+    except zlib.error as exc:
+        return [1, "", f"zlib.error: {exc}\n"]
+    except (RecursionError, OverflowError, EOFError) as exc:
+        return [1, "", f"{type(exc).__name__}: {exc}\n"]
+
 
 def init_repo():
     for args in [
@@ -167,6 +544,16 @@ def export(args, swap):
     with patch.object(tarfile.TarFile, "gettarinfo", info), patch.object(Path, "read_bytes", read_input):
         return invoke(exporter, args)
 
+def race(destination):
+    read = Path.read_bytes
+    def create_destination(path):
+        if path == root / "web/app.js":
+            Path(destination).mkdir()
+            (Path(destination) / "sentinel").write_bytes(b"preserved")
+        return read(path)
+    with patch.object(Path, "read_bytes", create_destination):
+        return invoke(exporter, [destination])
+
 def owner_header(user, group):
     dest = home / "actual"
     item = tarfile.TarInfo("PROVENANCE.txt")
@@ -178,6 +565,30 @@ def owner_header(user, group):
     return (dest / "agiw-build-inputs.tar").read_bytes().startswith(item.tobuf())
 
 def run(op, *args):
+    if op in ("gzip_rss", "pax_rss"):
+        path = home / "large.tar.gz"
+        peaks = []
+        for kind in ["gzip", "large" if op == "gzip_rss" else "global-link"]:
+            make_tar(path, "PAX", "", [], [], "RELEASE_XCODE_BUILD=27A266a\n", kind)
+            expected = invoke(wrapper, [str(path)])
+            result = subprocess.run([args[0], path], capture_output=True, text=True, timeout=30)
+            assert [result.returncode, result.stdout, result.stderr] == expected
+            peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+            peaks.append(peak if sys.platform == "darwin" else peak * 1024)
+        # Neither payload inflation nor copying a global link for each file should add 48 MiB.
+        return peaks if peaks[1] - peaks[0] >= 24 * 1024 * 1024 else None
+    if op == "sums_umask":
+        for name, command in [("reference", [sys.executable, "-IB", sums.__file__]),
+                              ("release", [args[0]])]:
+            folder = home / name
+            folder.mkdir()
+            (folder / "input").write_bytes(b"contents")
+            result = subprocess.run([*command, folder], capture_output=True, timeout=10, umask=0o400)
+            if result.returncode:
+                return [name, result.returncode, result.stderr.decode()]
+        return None
+    if op == "publish":
+        return invoke(exporter, args)
     if op == "sums":
         release = home / "release"
         copy = home / "reference"
@@ -185,11 +596,20 @@ def run(op, *args):
             shutil.rmtree(copy)
         shutil.copytree(release, copy, symlinks=True)
         return invoke(sums, [str(copy) if arg == str(release) else arg for arg in args])
-    if op == "wrapper-headers":
-        return wrapper_headers(*args)
+    recipes = {
+        "wrapper-headers": wrapper_headers,
+        "policy": policy_archive,
+        "stacked_name": stacked_name,
+        "stacked_header": stacked_header,
+        "member_loop": member_loop,
+        "sparse_text": sparse_text,
+    }
+    if op in recipes:
+        return recipes[op](*args)
     if op == "archive":
         make_tar(*args)
-        return sorted(wrapper.names_of(Path(args[0])))
+        found, unsafe = wrapper.names_of(Path(args[0]))
+        return [sorted(found), unsafe]
     if op == "check":
         return invoke(wrapper, args)
     if op == "text":
@@ -213,6 +633,8 @@ def run(op, *args):
         if (home / "__pycache__").exists():
             exporter.ROOT = home / "__pycache__/repo"
         return export(*args)
+    if op == "race":
+        return race(*args)
     if op == "owner_header":
         return owner_header(*args)
     if op == "parse":
@@ -225,5 +647,6 @@ def run(op, *args):
 for line in sys.stdin:
     signal.alarm(120)
     result = run(*json.loads(line))
-    print(json.dumps(result), flush=True)
+    sys.stdout.write(json.dumps(result) + "\n")
+    sys.stdout.flush()
     signal.alarm(0)

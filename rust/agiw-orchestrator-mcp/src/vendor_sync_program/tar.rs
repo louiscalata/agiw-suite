@@ -6,7 +6,6 @@ use crate::json::{PyStr, Value};
 use crate::python_str::{fsdecode, int_from_str, repr};
 use crate::vendor_sync::{digest, path_parts, Error};
 use sparse::Sparse;
-use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write;
@@ -177,7 +176,6 @@ fn pax_record<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
 #[derive(Clone, Copy, Default)]
 struct Overrides<'a> {
     path: Option<&'a [u8]>,
-    link: Option<&'a [u8]>,
     size: Option<i128>,
     size_keys: [&'a [u8]; 3],
     sparse: Option<Sparse<'a>>,
@@ -207,7 +205,6 @@ impl<'a> Overrides<'a> {
             match &record[..equal] {
                 b"" => return Err(INVALID),
                 b"path" => self.path = Some(trim_slashes(value)),
-                b"linkpath" => self.link = Some(value),
                 b"GNU.sparse.name" => self.path = Some(value),
                 key @ (b"size" | b"GNU.sparse.size" | b"GNU.sparse.realsize") => {
                     let number = std::str::from_utf8(value).ok().and_then(int_from_str);
@@ -250,11 +247,9 @@ fn trim_slashes(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-pub(crate) struct Member<'a> {
-    pub(crate) name: PyStr,
-    pub(crate) link: PyStr,
-    pub(crate) kind: u8,
-    data: &'a [u8],
+struct Member<'a> {
+    name: PyStr,
+    kind: u8,
     mode: u32,
     size: i128,
     stored: i128,
@@ -338,9 +333,8 @@ impl<'a> Archive<'a> {
                         let name = field(body);
                         local.path.get_or_insert(name);
                     }
-                    b'K' => {
-                        local.link.get_or_insert(field(body));
-                    }
+                    // Consume the long-link header. Unpack never follows links.
+                    b'K' => {}
                     _ => {
                         if let Err(message) = ext.apply(body) {
                             return self.invalid(message, pending);
@@ -349,7 +343,6 @@ impl<'a> Archive<'a> {
                             self.global = ext;
                         } else {
                             local.path = local.path.or(ext.path);
-                            local.link = local.link.or(ext.link);
                             local.size = local.size.or(ext.size);
                             local.sparse = local.sparse.or(ext.sparse);
                             local.logical = local.logical.or(ext.logical);
@@ -417,14 +410,8 @@ impl<'a> Archive<'a> {
                     }
                 }
             }
-            let link = local
-                .link
-                .or(self.global.link)
-                .unwrap_or_else(|| field(&buf[157..257]));
             return Ok(Some(Member {
                 name,
-                link: fsdecode(OsStr::from_bytes(link)),
-                data: self.rest,
                 kind: h.kind,
                 mode: h.mode,
                 size: local.logical.or(self.global.logical).unwrap_or(h.size),
@@ -470,65 +457,6 @@ impl<'a> Archive<'a> {
             .and_then(|padded| self.rest.get(padded..))
             .ok_or_else(|| self.short())?;
         Ok(())
-    }
-}
-
-impl Member<'_> {
-    // tarfile.py: def read(self, size=None)
-    pub(crate) fn read(&self) -> Result<Cow<'_, [u8]>, Error> {
-        let size = usize::try_from(self.size).map_err(|_| read_error("invalid offset"))?;
-        if let Some(map) = self.sparse {
-            if size > TAR_LIMIT {
-                return Err(read_error("tar member too large"));
-            }
-            return map.expand(size, self.data).map(Cow::Owned);
-        }
-        self.data
-            .get(..size)
-            .map(Cow::Borrowed)
-            .ok_or_else(|| read_error("unexpected end of data"))
-    }
-}
-
-// tarfile.py: def getmembers(self)
-pub(crate) fn members<'a>(
-    raw: &'a [u8],
-    inflated: &'a mut Vec<u8>,
-) -> Result<Vec<Member<'a>>, Error> {
-    let mut archive = Archive::new(raw, None);
-    let mut gzip_error = "not a gzip file".to_owned();
-    let mut compressed = raw.starts_with(b"\x1f\x8b");
-    if compressed {
-        let (bytes, failure) = decompress(raw)?;
-        *inflated = bytes;
-        archive = Archive::new(inflated, failure);
-    }
-    let mut entries = Vec::new();
-    loop {
-        let member = match archive.next() {
-            Ok(Some(member)) => member,
-            Ok(None) => return Ok(entries),
-            Err(error) if archive.first && error.class == "ReadError" => {
-                if compressed {
-                    compressed = false;
-                    gzip_error = error.message;
-                    archive = Archive::new(raw, None);
-                    continue;
-                }
-                return Err(read_error(format!(
-                    "file could not be opened successfully:\n\
-                     - method gz: ReadError({})\n\
-                     - method bz2: ReadError('not a bzip2 file')\n\
-                     - method xz: ReadError('not an lzma file')\n\
-                     - method tar: ReadError({})",
-                    repr(&gzip_error),
-                    repr(&error.message)
-                )));
-            }
-            Err(error) => return Err(error),
-        };
-        archive.advance(&member)?;
-        entries.push(member);
     }
 }
 

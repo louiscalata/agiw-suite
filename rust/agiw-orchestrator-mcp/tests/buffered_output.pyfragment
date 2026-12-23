@@ -3,13 +3,14 @@ import functools
 import hashlib
 import json
 import os
-from pathlib import Path
 import resource
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
+from pathlib import Path
 
 assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 18)
 repo = Path(sys.argv[1])
@@ -36,7 +37,18 @@ def export_checkout(root):
     (root / "windows/install.ps1").write_text("foreach ($file in 'f')\n" * 4)
     script = "scripts/export-build-inputs.py"
     shutil.copy(repo / script, root / script)
+    (root / "git").symlink_to("/usr/bin/true")
     return root / script
+
+def child_environment(command):
+    run_env = env.copy()
+    if "install" in command:
+        worker_home = home / "worker"
+        worker_home.mkdir(exist_ok=True)
+        run_env["HOME"] = str(worker_home)
+    if name == "export-build-inputs" and "export" in command:
+        run_env["PATH"] = str(binary.parent)
+    return run_env
 
 # CPython 3.13, Lib/subprocess.py: def run(*popenargs, **kwargs)
 def run(command, mode, diagnostic, payload=None):
@@ -58,11 +70,7 @@ def run(command, mode, diagnostic, payload=None):
             sink = stack.enter_context((home / "sink").open("wb"))
             sink.seek(size)
             setup = functools.partial(limit_file, size)
-        run_env = env
-        if "install" in command:
-            worker_home = home / "worker"
-            worker_home.mkdir(exist_ok=True)
-            run_env = dict(env, HOME=str(worker_home))
+        run_env = child_environment(command)
         result = subprocess.run(command, cwd=home, env=run_env, input=payload,
                                 stdin=subprocess.DEVNULL if payload is None else None,
                                 stdout=subprocess.PIPE if diagnostic else sink,
@@ -98,7 +106,10 @@ def run(command, mode, diagnostic, payload=None):
         effects = {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
         assert any(path.name == "manifest.json" or path.suffix == ".plist" for path in effects)
         shutil.rmtree(folder)
-    if name == "export-build-inputs":
+    if name == "export-build-inputs" and "failed-export" in command:
+        assert not (home / "failed-export").exists()
+        assert not list(home.glob(".failed-export.*"))
+    elif name == "export-build-inputs":
         folder = home / "export"
         archive = folder / "agiw-build-inputs.tar"
         digest = hashlib.sha256(archive.read_bytes()).hexdigest().encode()
@@ -121,6 +132,9 @@ with tempfile.TemporaryDirectory() as temp:
     interpreter.symlink_to(sys.executable)
     (home / "git").symlink_to("/usr/bin/false")
     (home / "empty.json").write_text("{}")
+    with tarfile.open(home / "names.tar", "w") as tar:
+        for raw in [b"\xe2\x82:safe", b"\xff:drive", b"../bad\xfe"]:
+            tar.addfile(tarfile.TarInfo(os.fsdecode(raw)))
     (home / "routing.json").write_text(json.dumps({
         "groups": {"sample": {"fleet_ceiling": 100000}}, "routes": {"docs": ["fixture"]},
         "models": {"fixture": {"group": "sample", "enabled": True}}}))
@@ -163,8 +177,8 @@ print(json.dumps(dict(id="sample", model="fixture", payer="openai", output_text=
                     failures.append(f"mem-guard hook ({mode}) must refuse with 2 even if stderr fails. "
                                     f"CPython 3.13.18 returned {expected[:3]!r}, Rust returned {actual[:3]!r}")
         cases = {
-            "check-wrapper-archive": [(["absent.tar"], 1, False), ([], 1, True)],
-            "export-build-inputs": [(["export"], 0, False)],
+            "check-wrapper-archive": [(["absent.tar"], 1, False), ([], 1, True), (["names.tar"], 1, False)],
+            "export-build-inputs": [(["export"], 0, False), (["failed-export"], 1, True)],
             "free-pool-lane": [(["--help"], 0, False), (["--bogus"], 2, False)],
             "freeze-build-inputs": [([], 1, True)],
             "pc-tunnel": [([], 1, False)],
@@ -202,6 +216,12 @@ print(json.dumps(dict(id="sample", model="fixture", payer="openai", output_text=
                     assert expected[0] == (code if mode == "normal" else 120), (name, args, mode, expected)
                 if mode == "normal":
                     assert expected[2 if diagnostic else 1], (name, args)
+                    if name == "check-wrapper-archive" and not diagnostic:
+                        # Keep every Python item, including surrogateescaped
+                        # bytes, in order on one physical output line.
+                        assert expected[1].startswith(b"wrapper archive ") and b" FAILED\n- " in expected[1]
+                        expected = (expected[0], expected[1].replace(b"\n- ", b" - "), *expected[2:])
+                        assert actual[1].count(b"\n") == 1 and actual[1].endswith(b"\n"), actual
                 if actual != expected:
                     failures.append(f"{name} {str(args)[:200]} {mode} stderr={diagnostic}: "
                                     f"Python {expected[:3]!r}, Rust {actual[:3]!r}, "

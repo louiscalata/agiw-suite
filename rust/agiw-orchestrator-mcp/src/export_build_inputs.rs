@@ -3,12 +3,13 @@ mod tar;
 
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_str::{strip, universal_newlines, utf8_decode};
-use crate::{posix_path, sha256 as hash};
+use crate::{posix_path, sha256 as hash, urandom};
+use agiw_posix_sys::{at, openat_read, peer_feed, tempfile};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -36,22 +37,62 @@ pub struct Exporter {
     git: Box<dyn Fn() -> Command>,
 }
 
+// CPython 3.13, Objects/exceptions.c: OSError_str(self)
+fn path_error(error: io::Error, path: &Path) -> io::Error {
+    file_error(error, Some(path), None)
+}
+
+// CPython 3.13, Objects/exceptions.c: OSError_str(self)
+pub(crate) fn file_error(
+    error: io::Error,
+    path: Option<&Path>,
+    target: Option<&Path>,
+) -> io::Error {
+    if error.raw_os_error().is_none() {
+        return error;
+    }
+    let detail = os_error(&error, path.map(filename), target.map(filename));
+    io::Error::other(format!("{}: {}", detail.os_error_class(), detail.text()))
+}
+
+// export-build-inputs.py: def main()
+fn same_entry(path: &Path, opened: &fs::Metadata) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(meta.dev() == opened.dev() && meta.ino() == opened.ino()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(path_error(e, path)),
+    }
+}
+
+// shutil.py: def _rmtree_safe_fd(stack, onexc)
+fn clear_staging(directory: &fs::File) -> io::Result<()> {
+    for (name, is_dir) in tempfile::scandir(directory)? {
+        if is_dir {
+            let child = openat_read(directory, &name, true)?;
+            clear_staging(&child)?;
+            at::rmdir_at(directory, &name)?;
+        } else {
+            at::unlink_at(directory, &name)?;
+        }
+    }
+    Ok(())
+}
+
+// export-build-inputs.py: def main()
+fn write_file(path: &Path, data: impl AsRef<[u8]>, mode: Option<u32>) -> io::Result<()> {
+    let mut file = fs::File::create(path).map_err(|e| path_error(e, path))?;
+    file.write_all(data.as_ref())
+        .map_err(|e| file_error(e, None, None))?;
+    if let Some(mode) = mode {
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|e| path_error(e, path))?;
+    }
+    peer_feed::finish_write(file).map_err(|e| file_error(e, None, None))
+}
+
 // export-build-inputs.py: def bash_resources(path)
 fn read_text(path: &Path) -> io::Result<String> {
-    let bytes = fs::read(path).map_err(|error| {
-        if error.raw_os_error().is_none() {
-            return error;
-        }
-        let detail = os_error(&error, Some(filename(path)), None);
-        let class = match error.kind() {
-            io::ErrorKind::NotFound => "FileNotFoundError",
-            io::ErrorKind::PermissionDenied => "PermissionError",
-            io::ErrorKind::IsADirectory => "IsADirectoryError",
-            io::ErrorKind::NotADirectory => "NotADirectoryError",
-            _ => "OSError",
-        };
-        io::Error::other(format!("{class}: {}", detail.text()))
-    })?;
+    let bytes = fs::read(path).map_err(|e| path_error(e, path))?;
     let text = utf8_decode(&bytes)
         .map_err(|error| io::Error::other(format!("UnicodeDecodeError: {error}")))?;
     Ok(universal_newlines(&text))
@@ -146,7 +187,7 @@ pub fn regular_file(root: &Path, path: &Path) -> io::Result<()> {
 
 // export-build-inputs.py: def sha256(path)
 pub fn sha256(path: &Path) -> io::Result<String> {
-    Ok(hash::hexdigest(&fs::read(path)?))
+    hash::hexdigest_reader(fs::File::open(path)?)
 }
 
 // export-build-inputs.py: def main()
@@ -250,18 +291,62 @@ fn copy_input(
     regular_file(root, &path)?;
     let target = payload.join(posix_path::pure(archived));
     let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(parent)?;
-    let data = read(&path)?;
-    if path.symlink_metadata()?.is_symlink() {
+    fs::create_dir_all(parent).map_err(|e| path_error(e, parent))?;
+    let data = read(&path).map_err(|e| path_error(e, &path))?;
+    if path
+        .symlink_metadata()
+        .map_err(|e| path_error(e, &path))?
+        .is_symlink()
+    {
         return Err(io::Error::other(format!("Symlink refused: {source}")));
     }
-    fs::write(&target, data)?;
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o644))?;
-    let digest = sha256(&target)?;
+    write_file(&target, data, Some(0o644))?;
+    let digest = sha256(&target).map_err(|e| path_error(e, &target))?;
     Ok(format!(
         "{digest}  {}  {archived}",
-        target.metadata()?.len()
+        target.metadata().map_err(|e| path_error(e, &target))?.len()
     ))
+}
+
+// export-build-inputs.py: def main()
+fn require_absent(destination: &Path) -> io::Result<()> {
+    // CPython 3.13 pathlib._abc.Path.exists suppresses only these stat errors.
+    match destination.metadata() {
+        Ok(_) => Err(io::Error::other(format!(
+            "Refusing to replace {}",
+            destination.display()
+        ))),
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(crate::peer_feed::errno_name),
+                Some("ENOENT" | "ENOTDIR" | "EBADF" | "ELOOP")
+            ) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(path_error(e, destination)),
+    }
+}
+
+// export-build-inputs.py: def main()
+pub(crate) fn publish_bundle(staging: &Path, destination: &Path) -> io::Result<()> {
+    // Publish beside the actual staging directory, even if a parent symlink moves.
+    let target =
+        staging.with_file_name(destination.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    at::rename_no_replace(staging, &target).map_err(|mut e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            // Path.exists() misses a dangling symlink. Directory rename would
+            // return ENOTDIR; never retry with a replacing rename to discover it.
+            if !target.is_symlink() || target.exists() {
+                return io::Error::other(format!("Refusing to replace {}", destination.display()));
+            }
+            const ENOTDIR: i32 = 20;
+            e = io::Error::from_raw_os_error(ENOTDIR);
+        }
+        let name = destination.with_file_name(staging.file_name().unwrap_or_default());
+        let display = posix_path::absolute_path(&name).unwrap_or(name);
+        file_error(e, Some(&display), Some(destination))
+    })
 }
 
 impl Exporter {
@@ -274,13 +359,25 @@ impl Exporter {
     pub fn git_text(&self, root: &Path, args: &[&str]) -> io::Result<String> {
         let mut command = (self.git)();
         command.arg("-C").arg(root).args(args);
-        let result = command.output()?;
-        let stdout = utf8_decode(&result.stdout).map_err(io::Error::other)?;
-        utf8_decode(&result.stderr).map_err(io::Error::other)?;
+        let result = command
+            .output()
+            .map_err(|e| path_error(e, Path::new("git")))?;
+        let decode = |bytes: &[u8]| {
+            utf8_decode(bytes)
+                .map(|s| universal_newlines(&s))
+                .map_err(|e| io::Error::other(format!("UnicodeDecodeError: {e}")))
+        };
+        let stdout = decode(&result.stdout)?;
+        let stderr = decode(&result.stderr)?;
         if !result.status.success() {
-            return Ok(String::new());
+            let detail = strip(if stderr.is_empty() { &stdout } else { &stderr });
+            return Err(io::Error::other(if detail.is_empty() {
+                format!("git {} failed", args.join(" "))
+            } else {
+                detail.to_owned()
+            }));
         }
-        Ok(strip(&universal_newlines(&stdout)).to_owned())
+        Ok(strip(&stdout).to_owned())
     }
 
     // export-build-inputs.py: def main()
@@ -290,49 +387,109 @@ impl Exporter {
         destination: &Path,
         read: impl Fn(&Path) -> io::Result<Vec<u8>>,
     ) -> io::Result<String> {
-        if destination.exists() {
-            return Err(io::Error::other(format!(
-                "Refusing to replace {}",
-                destination.display()
-            )));
-        }
+        require_absent(destination)?;
         let rows = rows(root)?;
         let head = self.git_text(root, &["rev-parse", "HEAD"])?;
         let status = self.git_text(root, &["status", "--porcelain", "--untracked-files=normal"])?;
-        let dirty = !status.is_empty();
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent).map_err(|e| path_error(e, parent))?;
+        // Resolve symlinks before mkdtemp's lexical abspath can collapse "..".
+        let resolved = parent.canonicalize().map_err(|e| path_error(e, parent))?;
+        let prefix = format!(
+            ".{}.",
+            destination
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        );
+        let staging = urandom::mkdtemp_in(&prefix, &resolved)
+            .map_err(|(error, path)| path_error(error, path.as_deref().unwrap_or(parent)))?;
+        let directory = fs::File::options()
+            .read(true)
+            .custom_flags(agiw_posix_sys::O_DIRECTORY | agiw_posix_sys::O_NOFOLLOW)
+            .open(&staging)
+            .map_err(|e| path_error(e, &staging))?;
+        let opened = directory.metadata().map_err(|e| path_error(e, &staging))?;
+        let verify = || {
+            if same_entry(&staging, &opened)? {
+                Ok(())
+            } else {
+                Err(io::Error::other("Staging directory changed"))
+            }
+        };
+        let publish = || -> io::Result<String> {
+            let digest = self.write_bundle(root, &staging, &rows, &head, &status, |path| {
+                let bytes = read(path)?;
+                verify()?;
+                Ok(bytes)
+            })?;
+            if parent.canonicalize().map_err(|e| path_error(e, parent))? != resolved {
+                return Err(io::Error::other("Destination parent changed"));
+            }
+            require_absent(destination)?;
+            verify()?;
+            publish_bundle(&staging, destination)?;
+            Ok(digest)
+        };
+        let result = publish();
+        if result.is_err() && same_entry(&staging, &opened)? {
+            clear_staging(&directory).map_err(|e| path_error(e, &staging))?;
+            if same_entry(&staging, &opened)? {
+                fs::remove_dir(&staging).map_err(|e| path_error(e, &staging))?;
+            }
         }
-        fs::create_dir(destination)?;
-        let payload = destination.join("payload");
+        let digest = result?;
+        let flag = if status.is_empty() { "False" } else { "True" };
+        let archive = destination.join("agiw-build-inputs.tar");
+        Ok(format!(
+            "files {}\ndirty {flag}\nhead {head}\nsha256 {digest}  {}\n",
+            rows.len(),
+            archive.display()
+        ))
+    }
+
+    // export-build-inputs.py: def main()
+    fn write_bundle(
+        &self,
+        root: &Path,
+        staging: &Path,
+        rows: &[(String, String)],
+        head: &str,
+        status: &str,
+        read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+    ) -> io::Result<String> {
+        let payload = staging.join("payload");
         let mut lines = Vec::new();
         for (source, archived) in rows {
-            lines.push(copy_input(root, &payload, &source, &archived, &read)?);
+            lines.push(copy_input(root, &payload, source, archived, &read)?);
         }
         lines.sort();
-        fs::write(destination.join("manifest.sha256"), lines.join("\n") + "\n")?;
+        write_file(
+            &staging.join("manifest.sha256"),
+            lines.join("\n") + "\n",
+            None,
+        )?;
         let revision = if head.is_empty() {
             "not a git checkout"
         } else {
-            &head
+            head
         };
+        let dirty = !status.is_empty();
         let state = if dirty { "yes" } else { "no" };
-        fs::write(
-            destination.join("PROVENANCE.txt"),
+        write_file(
+            &staging.join("PROVENANCE.txt"),
             format!("AGIW build-input bundle\nhead: {revision}\ndirty: {state}\n{NOTES}"),
+            None,
         )?;
         if dirty {
-            fs::write(destination.join("GIT-STATUS.txt"), status + "\n")?;
+            write_file(&staging.join("GIT-STATUS.txt"), format!("{status}\n"), None)?;
         }
-        let archive = destination.join("agiw-build-inputs.tar");
-        tar::write(destination, &archive, &self.names)?;
-        let flag = if dirty { "True" } else { "False" };
-        Ok(format!(
-            "files {}\ndirty {flag}\nhead {head}\nsha256 {}  {}\n",
-            lines.len(),
-            sha256(&archive)?,
-            archive.display()
-        ))
+        let archive = staging.join("agiw-build-inputs.tar");
+        tar::write(staging, &archive, &self.names).map_err(|e| file_error(e, None, None))?;
+        sha256(&archive).map_err(|e| path_error(e, &archive))
     }
 
     // export-build-inputs.py: def main()
