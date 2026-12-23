@@ -199,8 +199,13 @@ fn start_with_temp<'a>(
         }
         let mut child = ChildGuard(command.spawn().expect("spawn server"));
         let pid = child.0.id();
-        let bound = python
-            .then(|| python_port(child.0.stderr.take().expect("Python startup pipe"), log, pid));
+        let bound = python.then(|| {
+            python_port(
+                child.0.stderr.take().expect("Python startup pipe"),
+                log,
+                pid,
+            )
+        });
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             assert_eq!(
