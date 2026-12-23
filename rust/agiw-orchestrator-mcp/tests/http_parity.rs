@@ -3,6 +3,7 @@ pub mod fuzz_support;
 #[path = "oracle_io/child.rs"]
 mod oracle_child;
 mod python_version;
+mod sigint;
 mod socket_resets;
 use agiw_orchestrator_mcp::local_callers::{endpoint, validate_output};
 use agiw_orchestrator_mcp::machine_links::RESERVED_PORTS;
@@ -32,7 +33,12 @@ struct Server<'a> {
 }
 
 // agiw/orchestrator_mcp.py: def main(argv=None)
-fn server_command(bootstrap: Option<&str>, scratch: &Path, token_file: &Path) -> Command {
+fn server_command(
+    bootstrap: Option<&str>,
+    scratch: &Path,
+    token_file: &Path,
+    reset_sigint: bool,
+) -> Command {
     let mut command = if let Some(bootstrap) = bootstrap {
         let mut command = Command::new(python_version::python());
         command
@@ -42,6 +48,9 @@ fn server_command(bootstrap: Option<&str>, scratch: &Path, token_file: &Path) ->
     } else {
         Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator"))
     };
+    if reset_sigint {
+        command = sigint::command(command);
+    }
     command
         .args(["--port", "0"])
         .arg("--token-file")
@@ -129,7 +138,7 @@ fn listener(child: &ChildGuard, home: &Path, timeout: Duration) -> Option<Socket
 }
 
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
-fn python_port(ready: std::process::ChildStderr, mut log: std::fs::File) -> u16 {
+fn python_port(ready: std::process::ChildStderr, mut log: std::fs::File, pid: u32) -> u16 {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(ready);
@@ -140,7 +149,7 @@ fn python_port(ready: std::process::ChildStderr, mut log: std::fs::File) -> u16 
     });
     let reply = receiver
         .recv_timeout(Duration::from_secs(10))
-        .expect("server startup timed out")
+        .unwrap_or_else(|err| panic!("python PID {pid} server startup: {err}"))
         .expect("startup pipe");
     reply
         .trim()
@@ -150,12 +159,18 @@ fn python_port(ready: std::process::ChildStderr, mut log: std::fs::File) -> u16 
 
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
 fn start(python: bool, home: &Path) -> Server<'_> {
-    start_with_temp(python, home, home)
+    start_with_temp(python, home, home, false)
 }
 
 // agiw/orchestrator_mcp.py: def make_http_server(config, orchestrator=None)
-fn start_with_temp<'a>(python: bool, home: &'a Path, tmpdir: &Path) -> Server<'a> {
-    let scratch = home.join(if python { "python" } else { "rust" });
+fn start_with_temp<'a>(
+    python: bool,
+    home: &'a Path,
+    tmpdir: &Path,
+    reset_sigint: bool,
+) -> Server<'a> {
+    let side = if python { "python" } else { "rust" };
+    let scratch = home.join(side);
     std::fs::create_dir(&scratch).expect("server directory");
     let token_file = scratch.join("token");
     std::fs::write(&token_file, format!("{TOKEN}\n")).expect("token");
@@ -164,7 +179,7 @@ fn start_with_temp<'a>(python: bool, home: &'a Path, tmpdir: &Path) -> Server<'a
     for _ in 0..5 {
         let log = std::fs::File::create(scratch.join("stderr")).expect("server log");
         let bootstrap = python.then_some(include_str!("http_bound.pyfragment"));
-        let mut command = server_command(bootstrap, home, &token_file);
+        let mut command = server_command(bootstrap, home, &token_file, reset_sigint);
         command
             .arg("--root")
             .arg(scratch.join("root"))
@@ -183,8 +198,9 @@ fn start_with_temp<'a>(python: bool, home: &'a Path, tmpdir: &Path) -> Server<'a
             command.env("TMPDIR", tmpdir).env("TEMP", home);
         }
         let mut child = ChildGuard(command.spawn().expect("spawn server"));
-        let bound =
-            python.then(|| python_port(child.0.stderr.take().expect("Python startup pipe"), log));
+        let pid = child.0.id();
+        let bound = python
+            .then(|| python_port(child.0.stderr.take().expect("Python startup pipe"), log, pid));
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             assert_eq!(
@@ -193,7 +209,10 @@ fn start_with_temp<'a>(python: bool, home: &'a Path, tmpdir: &Path) -> Server<'a
                 "server exited during startup"
             );
             let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "server startup timed out");
+            assert!(
+                !remaining.is_zero(),
+                "{side} PID {pid} server startup timed out"
+            );
             if let Some(address) = listener(&child, home, remaining.min(Duration::from_secs(2))) {
                 if let Some(port) = bound {
                     assert_eq!(address.port(), port, "Python bound a different port");
@@ -226,13 +245,18 @@ fn start_with_temp<'a>(python: bool, home: &'a Path, tmpdir: &Path) -> Server<'a
 }
 
 // CPython 3.13, Lib/subprocess.py: def wait(self, timeout=None)
-fn wait(child: &mut ChildGuard) -> ExitStatus {
+fn wait(child: &mut ChildGuard, python: bool) -> ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let side = if python { "python" } else { "rust" };
+    let pid = child.0.id();
     loop {
         if let Some(status) = child.0.try_wait().expect("wait for server") {
             return status;
         }
-        assert!(Instant::now() < deadline, "server did not exit");
+        assert!(
+            Instant::now() < deadline,
+            "{side} PID {pid} server did not exit"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -309,7 +333,7 @@ fn unwritable_tmpdir_http_status_then_healthz() {
         &format!("Authorization: Bearer {TOKEN}\r\n"),
     );
     let replies = [true, false].map(|python| {
-        let server = start_with_temp(python, home, &blocked);
+        let server = start_with_temp(python, home, &blocked, false);
         let dir = home.join(if python { "python" } else { "rust" });
         std::fs::write(
             dir.join("absent-caller"),
@@ -480,13 +504,13 @@ fn rust_token_file_refusals_match_python() {
         let mut answers = Vec::new();
         for bootstrap in [Some(include_str!("http_listener.pyfragment")), None] {
             let mut child = ChildGuard(
-                server_command(bootstrap, scratch, path)
+                server_command(bootstrap, scratch, path, false)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()
                     .expect("run server"),
             );
-            let status = wait(&mut child);
+            let status = wait(&mut child, bootstrap.is_some());
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             child
@@ -598,12 +622,12 @@ fn rust_sigint_exit_matches_python() {
     let scratch = &FixtureDir::new("agiw-sigint-parity-").0;
     let mut codes = Vec::new();
     for python in [true, false] {
-        let mut server = start(python, scratch);
+        let mut server = start_with_temp(python, scratch, scratch, true);
         let (status, _, _) = exchange(&server, b"GET /healthz HTTP/1.1\r\n\r\n");
         assert_eq!(status, 200);
         let pid = i32::try_from(server.child.0.id()).expect("pid");
         agiw_posix_sys::kill(pid, agiw_posix_sys::SIGINT).expect("SIGINT");
-        let status = wait(&mut server.child);
+        let status = wait(&mut server.child, python);
         use std::os::unix::process::ExitStatusExt;
         codes.push((status.code(), status.signal()));
     }
@@ -701,13 +725,13 @@ fn rust_keychain_reference_refusals_match_python() {
     for reference in references {
         for bootstrap in [Some(include_str!("http_listener.pyfragment")), None] {
             let mut child = ChildGuard(
-                server_command(bootstrap, scratch, Path::new(reference))
+                server_command(bootstrap, scratch, Path::new(reference), false)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()
                     .expect("run server"),
             );
-            let status = wait(&mut child);
+            let status = wait(&mut child, bootstrap.is_some());
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             child
@@ -758,7 +782,7 @@ fn byte_loopback_scope() {
     for host in [b"::1%\xff", b"::2%\xff", b"::1%a"] {
         let [python, rust] =
             [Some(include_str!("http_listener.pyfragment")), None].map(|bootstrap| {
-                let output = server_command(bootstrap, &home.0, Path::new("missing"))
+                let output = server_command(bootstrap, &home.0, Path::new("missing"), false)
                     .arg("--host")
                     .arg(std::ffi::OsStr::from_bytes(host))
                     .output()

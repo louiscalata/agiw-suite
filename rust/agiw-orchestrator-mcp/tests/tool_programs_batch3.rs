@@ -1,3 +1,4 @@
+mod sigint;
 pub mod suite_oracle;
 mod tool_checkout;
 
@@ -60,11 +61,15 @@ fn fixture(dir: &Path) {
 }
 
 // pc_tunnel.py: def _stop(_signum, _frame)
-fn pause(child: &mut ChildGuard, deadline: Instant) {
-    assert!(Instant::now() < deadline, "child timed out");
+fn pause(child: &mut ChildGuard, deadline: Instant, side: &str) {
+    let pid = child.0.id();
+    assert!(
+        Instant::now() < deadline,
+        "{side} PID {pid} readiness timed out"
+    );
     assert!(
         child.0.try_wait().unwrap().is_none(),
-        "child exited before signal"
+        "{side} PID {pid} exited before signal"
     );
     std::thread::sleep(Duration::from_millis(10));
 }
@@ -75,6 +80,7 @@ fn request(
     child: &mut ChildGuard,
     deadline: Instant,
     expected: &str,
+    side: &str,
 ) -> TcpStream {
     let stream = loop {
         match listener.accept() {
@@ -82,11 +88,13 @@ fn request(
                 assert_eq!(peer.ip(), Ipv4Addr::LOCALHOST);
                 break stream;
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => pause(child, deadline),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => pause(child, deadline, side),
             Err(e) => panic!("accept: {e}"),
         }
     };
+    let pid = child.0.id();
     let left = deadline.saturating_duration_since(Instant::now());
+    assert!(!left.is_zero(), "{side} PID {pid} request timed out");
     stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(left)).unwrap();
     stream.set_write_timeout(Some(left)).unwrap();
@@ -96,7 +104,10 @@ fn request(
     assert_eq!(line, format!("{expected} HTTP/1.1\r\n"));
     let mut length = 0;
     loop {
-        assert!(Instant::now() < deadline);
+        assert!(
+            Instant::now() < deadline,
+            "{side} PID {pid} request timed out"
+        );
         line.clear();
         assert!(reader.read_line(&mut line).unwrap() > 0);
         if line == "\r\n" {
@@ -114,7 +125,12 @@ fn request(
 }
 
 // eci_fast_check_adapter.py: def discover(self)
-fn hold_completion(listener: &TcpListener, child: &mut ChildGuard, deadline: Instant) -> TcpStream {
+fn hold_completion(
+    listener: &TcpListener,
+    child: &mut ChildGuard,
+    deadline: Instant,
+    side: &str,
+) -> TcpStream {
     let post = "POST /v1/chat/completions";
     for (expected, body) in [
         (
@@ -127,7 +143,7 @@ fn hold_completion(listener: &TcpListener, child: &mut ChildGuard, deadline: Ins
             r#"{"model":"fixture","choices":[{"message":{"content":"Answer: A"},"finish_reason":"stop"}]}"#,
         ),
     ] {
-        let mut stream = request(listener, child, deadline, expected);
+        let mut stream = request(listener, child, deadline, expected, side);
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -135,13 +151,23 @@ fn hold_completion(listener: &TcpListener, child: &mut ChildGuard, deadline: Ins
         )
         .unwrap();
     }
-    request(listener, child, deadline, post)
+    request(listener, child, deadline, post, side)
 }
 
 // pc_tunnel.py: def main(argv=None)
-fn run(mut cmd: Command, dir: &Path, args: &[&str], action: Action<'_>) -> (i32, Vec<u8>, Vec<u8>) {
+fn run(
+    side: &str,
+    mut cmd: Command,
+    dir: &Path,
+    args: &[&str],
+    action: Action<'_>,
+) -> (i32, Vec<u8>, Vec<u8>) {
     let stdout = dir.join("stdout");
     let stderr = dir.join("stderr");
+    let interrupt_adapter = matches!(action, Action::Interrupt | Action::Request(_));
+    if interrupt_adapter {
+        cmd = sigint::command(cmd);
+    }
     let mut child = ChildGuard(
         cmd.args(args)
             .env_clear()
@@ -162,7 +188,8 @@ fn run(mut cmd: Command, dir: &Path, args: &[&str], action: Action<'_>) -> (i32,
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let timeout = Duration::from_secs(8);
+    let deadline = Instant::now() + timeout;
     let pid = i32::try_from(child.0.id()).unwrap();
     let _writer;
     let _held_reply;
@@ -171,7 +198,7 @@ fn run(mut cmd: Command, dir: &Path, args: &[&str], action: Action<'_>) -> (i32,
         Action::Exit => {}
         Action::Tunnel(signal) => {
             while !dir.join("started").exists() {
-                pause(&mut child, deadline);
+                pause(&mut child, deadline, side);
             }
             kill(pid, signal).unwrap();
         }
@@ -184,13 +211,13 @@ fn run(mut cmd: Command, dir: &Path, args: &[&str], action: Action<'_>) -> (i32,
                 {
                     break file;
                 }
-                pause(&mut child, deadline);
+                pause(&mut child, deadline, side);
             };
             checkpoint = Some(b"prior\n".to_vec());
             kill(pid, SIGINT).unwrap();
         }
         Action::Request(listener) => {
-            _held_reply = hold_completion(listener, &mut child, deadline);
+            _held_reply = hold_completion(listener, &mut child, deadline, side);
             let prior = fs::read(dir.join("out/checkpoint.jsonl")).unwrap();
             assert_eq!(prior.iter().filter(|&&b| b == b'\n').count(), 1);
             assert!(prior.ends_with(b"\n"));
@@ -198,14 +225,18 @@ fn run(mut cmd: Command, dir: &Path, args: &[&str], action: Action<'_>) -> (i32,
             kill(pid, SIGINT).unwrap();
         }
     }
+    let exit_deadline = if interrupt_adapter {
+        Instant::now() + timeout
+    } else {
+        deadline
+    };
     let code = loop {
         if let Some(status) = child.0.try_wait().unwrap() {
             break status.code().expect("normal program exit");
         }
         assert!(
-            Instant::now() < deadline,
-            "{:?} timed out",
-            cmd.get_program()
+            Instant::now() < exit_deadline,
+            "{side} PID {pid} timed out waiting for exit"
         );
         std::thread::sleep(Duration::from_millis(10));
     };
@@ -261,7 +292,7 @@ impl Tool {
         }
         let mut oracle = Command::new(python());
         oracle.args(["-I", "-B", "-c", SOURCE, ROOT, self.0]);
-        let reference = run(oracle, dir, args, action);
+        let reference = run("python", oracle, dir, args, action);
         assert_eq!(reference.0, expected, "{} {args:?} {reference:?}", self.0);
         if matches!(action, Action::Request(_)) {
             fs::rename(dir.join("out"), dir.join("python-out")).unwrap();
@@ -274,7 +305,7 @@ impl Tool {
             }
             _ => Path::new(self.1),
         };
-        let result = run(Command::new(binary), dir, args, action);
+        let result = run("rust", Command::new(binary), dir, args, action);
         assert_eq!(result, reference, "{} {args:?}", self.0);
     }
 

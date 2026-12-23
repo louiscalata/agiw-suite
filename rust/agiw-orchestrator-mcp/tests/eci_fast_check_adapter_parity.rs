@@ -1,5 +1,6 @@
 mod eci_job_support;
 mod fuzz_support;
+mod sigint;
 
 #[path = "eci_fast_check_adapter/scoring.rs"]
 mod scoring;
@@ -13,7 +14,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Null, Object};
 
 const URL: &str = "http://127.0.0.1:1/v1";
@@ -29,14 +30,19 @@ struct InterruptedBody;
 impl Read for InterruptedBody {
     // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        agiw_posix_sys::kill(
-            std::process::id().try_into().unwrap(),
-            agiw_posix_sys::SIGINT,
-        )?;
-        let start = std::time::Instant::now();
+        let pid = std::process::id();
+        assert!(!agiw_posix_sys::interrupted());
+        agiw_posix_sys::kill(pid.try_into().unwrap(), agiw_posix_sys::SIGINT)?;
+        // kill is process-directed. Even an --exact child can deliver the
+        // signal on the harness thread. Wait for the handler before returning
+        // the final bytes so the adapter must check for a post-read interrupt.
+        let deadline = Instant::now() + Duration::from_secs(5);
         while !agiw_posix_sys::interrupted() {
-            assert!(start.elapsed() < Duration::from_secs(30));
-            std::thread::yield_now();
+            assert!(
+                Instant::now() < deadline,
+                "rust PID {pid} timed out waiting for SIGINT during the final body read"
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
         b"{}".as_slice().read(buf)
     }
@@ -401,7 +407,8 @@ fn initialization() {
 // eci_fast_check_adapter.py: def request(self, method, path, payload=None, *, optional=False, array=False)
 fn interrupted_final_body() {
     if std::env::var("AGIW_ECI_TEST_CHILD").as_deref() != Ok("body") {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let child = std::process::Command::new(std::env::current_exe().unwrap());
+        let output = sigint::command(child)
             .args(["--exact", "interrupted_final_body"])
             .env("AGIW_ECI_TEST_CHILD", "body")
             .output()
