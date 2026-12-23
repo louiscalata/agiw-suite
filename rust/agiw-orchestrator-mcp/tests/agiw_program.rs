@@ -1,5 +1,6 @@
 #[path = "cli_fixture/program.rs"]
 mod program;
+mod sigint;
 pub mod suite_oracle;
 mod tool_checkout;
 
@@ -46,8 +47,11 @@ fn snapshot(home: &Path, dir: &Path, files: &mut Files) {
 }
 
 // peer_link.py: def control_request(state_dir, port, method, path, body=None, limit=..., deadline=20.0)
-fn poll(deadline: Instant) {
-    assert!(Instant::now() < deadline, "fixture deadline exceeded");
+fn poll(deadline: Instant, side: &str, pid: u32, mode: &str) {
+    assert!(
+        Instant::now() < deadline,
+        "{side} PID {pid} timed out in {mode}"
+    );
     std::thread::sleep(Duration::from_millis(5));
 }
 
@@ -98,6 +102,9 @@ impl<'a> Case<'a> {
     fn run(&self, dir: &Path, side: &str, mut command: Command, address: Option<&str>) -> Outcome {
         let home = dir.join(side);
         setup(&home, self.mode);
+        if matches!(self.mode, "interrupt" | "cancel") {
+            command = sigint::command(command);
+        }
         isolate(&mut command, &home);
         command.env("COLUMNS", self.columns).stdin(Stdio::null());
         if self.mode != "args" {
@@ -124,7 +131,9 @@ impl<'a> Case<'a> {
         command.args(&self.args).stderr(File::create(&err).unwrap());
         agiw_posix_sys::start_new_session(&mut command).unwrap();
         let mut child = ChildGuard(command.spawn().unwrap());
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let pid = child.0.id();
+        let timeout = Duration::from_secs(8);
+        let mut deadline = Instant::now() + timeout;
         let mut sent = false;
         let code = loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -139,11 +148,11 @@ impl<'a> Case<'a> {
                     _ => false,
                 }
             {
-                agiw_posix_sys::kill(child.0.id().try_into().unwrap(), agiw_posix_sys::SIGINT)
-                    .unwrap();
+                agiw_posix_sys::kill(pid.try_into().unwrap(), agiw_posix_sys::SIGINT).unwrap();
+                deadline = Instant::now() + timeout;
                 sent = true;
             }
-            poll(deadline);
+            poll(deadline, side, pid, self.mode);
         };
         File::create(dir.join(format!("{side}.done"))).unwrap();
         let mut files = Files::new();
@@ -177,7 +186,7 @@ impl<'a> Case<'a> {
                 if server.child.0.try_wait().unwrap().is_some() {
                     server.fail("fixture exited before setup");
                 }
-                poll(deadline);
+                poll(deadline, "python fixture", server.child.0.id(), self.mode);
             }
             address = Some(fs::read_to_string(path).unwrap());
             fixture = Some(server);
@@ -187,7 +196,7 @@ impl<'a> Case<'a> {
         if let Some(mut server) = fixture {
             let deadline = Instant::now() + Duration::from_secs(6);
             while server.child.0.try_wait().unwrap().is_none() {
-                poll(deadline);
+                poll(deadline, "python fixture", server.child.0.id(), self.mode);
             }
             server.check();
         }
