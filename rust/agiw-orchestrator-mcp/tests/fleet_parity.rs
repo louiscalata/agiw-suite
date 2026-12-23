@@ -8,7 +8,8 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 const NAMES: [&str; 5] = [
     "m5-macbook-pro",
@@ -35,32 +36,73 @@ fn scratch(name: &str) -> PathBuf {
     path
 }
 
-// CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5) answering the Python probe and the Rust probe with one canned reply
-fn serve(reply: Vec<u8>) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("address").port();
-    std::thread::Builder::new()
-        .stack_size(64 * 1024)
-        .spawn(move || {
-            for stream in listener.incoming().take(2) {
-                let mut stream = stream.expect("accept");
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("timeout");
-                let mut request = Vec::new();
-                let mut chunk = [0u8; 4096];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => request.extend_from_slice(&chunk[..count]),
+// CPython 3.13, Lib/socketserver.py: def serve_forever(self, poll_interval=0.5)
+fn serve(listener: TcpListener, reply: Vec<u8>, stop: mpsc::Receiver<()>) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for _ in 0..2 {
+        let mut stream = loop {
+            if Instant::now() >= deadline {
+                return;
+            }
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    let wait = stop.recv_timeout(Duration::from_millis(10));
+                    if wait != Err(mpsc::RecvTimeoutError::Timeout) {
+                        return;
                     }
                 }
-                drop(stream.write_all(&reply));
-                drop(stream.shutdown(std::net::Shutdown::Both));
+                Err(err) => panic!("accept: {err}"),
             }
+        };
+        stream.set_nonblocking(false).expect("blocking stream");
+        let timeout = Some(Duration::from_secs(5));
+        stream.set_read_timeout(timeout).expect("read timeout");
+        stream.set_write_timeout(timeout).expect("write timeout");
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            if Instant::now() >= deadline {
+                return;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => request.extend_from_slice(&chunk[..count]),
+            }
+        }
+        drop(stream.write_all(&reply));
+        drop(stream.shutdown(std::net::Shutdown::Both));
+    }
+}
+
+fn with_workers<T>(run: impl FnOnce(&mut dyn FnMut(Vec<u8>) -> u16) -> T) -> T {
+    std::thread::scope(|scope| {
+        // Dropping the senders wakes even workers skipped by both probes before the scope joins.
+        let mut stops = Vec::new();
+        run(&mut |reply| {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("address").port();
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let (stop, receiver) = mpsc::channel();
+            stops.push(stop);
+            std::thread::Builder::new()
+                .stack_size(64 * 1024)
+                .spawn_scoped(scope, move || serve(listener, reply, receiver))
+                .expect("spawn fake worker");
+            port
         })
-        .expect("spawn fake worker");
-    port
+    })
+}
+
+// The scope joins every worker, so returning quickly means the unprobed one ended. Binding the port again
+// would not prove it: a process started by the other test can briefly inherit the listener.
+#[test]
+fn unprobed_worker_ends_with_its_round() {
+    let start = Instant::now();
+    with_workers(|bind| bind(Vec::new()));
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 // RFC 8259, Section 4: object = begin-object [ member *( value-separator member ) ] end-object
@@ -286,8 +328,11 @@ fn token_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> Strin
     }
 }
 
+// A raw NUL cannot occur in a JSON-encoded path or other field.
+const PORT_MARKER: &str = "\0";
+
 // agiw-suite, agiw/fleet_router_client.py: def worker_url(value, allow_lan=False) inputs
-fn url(rng: &mut XorShift64Star, port: u16) -> String {
+fn url(rng: &mut XorShift64Star, port: &str) -> String {
     let choices = [
         format!("\"http://127.0.0.1:{port}\""),
         format!("\"http://127.0.0.1:{port}/\""),
@@ -331,11 +376,17 @@ fn url(rng: &mut XorShift64Star, port: u16) -> String {
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path) inputs
-fn row(rng: &mut XorShift64Star, directory: &Path, index: usize, name: &str) -> String {
+fn row(
+    rng: &mut XorShift64Star,
+    directory: &Path,
+    index: usize,
+    name: &str,
+    replies: &mut Vec<Vec<u8>>,
+) -> String {
     if rng.below(40) == 0 {
         return "[]".to_string();
     }
-    let port = serve(reply(rng, name));
+    let response = reply(rng, name);
     let mut fields = Vec::new();
     match rng.below(40) {
         0 => {}
@@ -348,7 +399,11 @@ fn row(rng: &mut XorShift64Star, directory: &Path, index: usize, name: &str) -> 
         }
     }
     if rng.below(40) != 0 {
-        fields.push(format!("\"url\":{}", url(rng, port)));
+        let address = url(rng, PORT_MARKER);
+        if address.contains(PORT_MARKER) {
+            replies.push(response);
+        }
+        fields.push(format!("\"url\":{address}"));
     }
     match rng.below(4) {
         0 => fields.push("\"allow_lan\":true".to_string()),
@@ -400,9 +455,15 @@ fn row(rng: &mut XorShift64Star, directory: &Path, index: usize, name: &str) -> 
 }
 
 // agiw-suite, agiw/fleet_router_client.py: def load_workers(path) config files
-fn config_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> String {
+fn config_file(
+    rng: &mut XorShift64Star,
+    directory: &Path,
+    index: usize,
+    bind: &mut dyn FnMut(Vec<u8>) -> u16,
+) -> String {
     let path = directory.join(format!("fleet-{index}.json"));
-    let text = match rng.below(60) {
+    let mut replies = Vec::new();
+    let mut text = match rng.below(60) {
         0 => "[]".to_string(),
         1 => "{\"workers\":{}}".to_string(),
         2 => "{\"workers\":[]}".to_string(),
@@ -420,7 +481,7 @@ fn config_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> Stri
                 };
                 rows.push(format!(
                     "\"{name}\":{}",
-                    row(rng, directory, index * 10 + slot, name)
+                    row(rng, directory, index * 10 + slot, name, &mut replies)
                 ));
             }
             let jev = match rng.below(30) {
@@ -432,11 +493,7 @@ fn config_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> Stri
             format!("{{{jev}\"workers\":{{{}}}}}", rows.join(","))
         }
     };
-    let bytes: Vec<u8> = match rng.below(20) {
-        0 => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-        1 => [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat(),
-        _ => text.into_bytes(),
-    };
+    let encoding = rng.below(20);
     match rng.below(25) {
         0 => {
             return directory
@@ -446,8 +503,18 @@ fn config_file(rng: &mut XorShift64Star, directory: &Path, index: usize) -> Stri
                 .to_string()
         }
         1 => return directory.to_str().expect("UTF-8").to_string(),
-        _ => std::fs::write(&path, bytes).expect("config"),
+        _ => {}
     }
+    // Preserve the seeded draws, but bind only for URLs in configs we actually write.
+    for response in replies {
+        text = text.replacen(PORT_MARKER, &bind(response).to_string(), 1);
+    }
+    let bytes: Vec<u8> = match encoding {
+        0 => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        1 => [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat(),
+        _ => text.into_bytes(),
+    };
+    std::fs::write(&path, bytes).expect("config");
     path.to_str().expect("UTF-8").to_string()
 }
 
@@ -519,19 +586,22 @@ fn rust_machines_match_python_machines() {
     let mut errors = 0usize;
     for round in 0..rounds {
         let directory = scratch(&format!("configs-{round}"));
-        let configs: Vec<String> = (0..40)
-            .map(|index| config_file(&mut rng, &directory, index))
-            .collect();
         let python_root = scratch(&format!("python-{round}"));
         let rust_root = scratch(&format!("rust-{round}"));
         let mut python = Command::new("python3");
         python.args(["-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from agiw.orchestrator_mcp import main; raise SystemExit(main())", repository_root().to_str().expect("UTF-8")]);
-        let expected = machines(python, &python_root, &configs);
-        let actual = machines(
-            Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
-            &rust_root,
-            &configs,
-        );
+        let (expected, actual) = with_workers(|bind| {
+            let configs: Vec<String> = (0..40)
+                .map(|index| config_file(&mut rng, &directory, index, bind))
+                .collect();
+            let expected = machines(python, &python_root, &configs);
+            let actual = machines(
+                Command::new(env!("CARGO_BIN_EXE_agiw-orchestrator")),
+                &rust_root,
+                &configs,
+            );
+            (expected, actual)
+        });
         let Value::Array(expected_items) = &expected else {
             panic!("machines array");
         };
