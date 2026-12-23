@@ -140,6 +140,21 @@ fn execute(
         inputs.as_slice()
     };
     const MAIN_FRAMES: usize = 4;
+    if inputs.is_empty()
+        && args["command"].as_str() == Some("status")
+        && args["comparability"].as_str().is_none()
+    {
+        let configured = std::env::var_os("AGIW_ECI_TUNING_DATASET_DIR");
+        let result = status_paths(
+            None,
+            configured.as_deref().map(Path::new),
+            Some(policy),
+            root,
+            MAIN_FRAMES + 2,
+        )?;
+        ensure_finite(&result)?;
+        return Ok(json::dumps(&result, INDENT) + "\n");
+    }
     let mut data = ingest_at(
         paths,
         args["comparability"].as_str(),

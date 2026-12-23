@@ -68,11 +68,12 @@ fn journal_tail(
         return Err(TelemetryError("VALUEERROR"));
     }
     let start = info.len().saturating_sub(WINDOWS_JOBS_MAX as u64);
-    file.seek(SeekFrom::Start(start))
+    // A mid-file window also reads the byte before it, which says whether it starts on a record.
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))
         .map_err(|_| TelemetryError("OSERROR"))?;
     let mut raw = Vec::new();
     file.by_ref()
-        .take(WINDOWS_JOBS_MAX as u64)
+        .take(WINDOWS_JOBS_MAX as u64 + u64::from(start != 0))
         .read_to_end(&mut raw)
         .map_err(|_| TelemetryError("OSERROR"))?;
     let after = file.metadata().map_err(|_| TelemetryError("OSERROR"))?;
@@ -80,8 +81,9 @@ fn journal_tail(
         != (after.len(), after.mtime(), after.mtime_nsec());
     if start != 0 || changed {
         if start != 0 {
-            if let Some(index) = raw.iter().position(|byte| *byte == b'\n') {
-                raw = raw.split_off(index + 1);
+            match raw.iter().position(|byte| *byte == b'\n') {
+                Some(index) => raw = raw.split_off(index + 1),
+                None => raw.clear(),
             }
         }
         Ok(Some(JournalTail {

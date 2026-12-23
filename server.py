@@ -1024,7 +1024,9 @@ def memory_route_context(data):
                                if not row.get('representedByInstances') and row.get('modelKey') == key
                                and isinstance(row.get('id'), str)]
                     if aliases:
-                        pair.pop(key)
+                        # An author instance id can equal the reviewer key; keep that author entry.
+                        if pair.get(key) == role:
+                            pair.pop(key)
                         pair.update({alias: role for alias in aliases})
             live = state == 'in-use'
     except Exception as exc:

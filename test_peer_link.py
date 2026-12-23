@@ -1000,6 +1000,26 @@ class Hardening(PeerLinkCase):
                 pl.main(["--state-dir", str(self.mac.dir), "run", "--host", "windows"])
 
 
+class LmStudioCap(unittest.TestCase):
+    def status(self, path, items):
+        def urlopen(url, timeout):
+            if not url.endswith(path):
+                raise urllib.error.URLError("not served")
+            return contextlib.closing(io.BytesIO(json.dumps({"data": items}).encode()))
+
+        with mock.patch.object(pl.urllib.request, "urlopen", urlopen):
+            return pl.lmstudio_status()()
+
+    def test_a_capped_listing_says_it_is_not_whole(self):
+        for path in ("/api/v0/models", "/v1/models"):
+            for count, total in ((pl.MAX_MODELS, None), (pl.MAX_MODELS + 1, pl.MAX_MODELS + 1)):
+                doc = self.status(path, [{"id": f"m{i}", "type": "llm"} for i in range(count)])
+                sent = pl.project_status(doc)
+                self.assertEqual(len(sent["models"]), pl.MAX_MODELS)
+                self.assertEqual(sent.get("modelsTotal"), total, (path, count))
+                self.assertEqual(sent.get("loadedListComplete"), None if total is None else False, (path, count))
+
+
 class LinkResponseTests(unittest.TestCase):
     def test_disconnected_client_does_not_log_a_traceback(self):
         for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -2510,6 +2530,79 @@ class FinishRace(PeerLinkCase):
         self.assertEqual(results, {"first": authentic, "second": authentic})
         self.assertEqual(pinned.call_count, 1)
         self.assertIn(pc.link.node, mac.link.trusted())
+
+
+class RepinGeneration(PeerLinkCase):
+    """A Windows re-pin must not revoke the record on disk before its replacement is written."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name)
+        self.store = pl.TrustStore(self.state)
+
+    def test_failed_repin_write_keeps_the_pairing(self):
+        def private(target):
+            return ME, [ME]
+
+        with as_windows(private):
+            self.store.pin(PEER, "peer", "linux", b"k" * 32)
+            with mock.patch.object(pl, "_write_private", side_effect=OSError(28, "No space left on device")):
+                with self.assertRaises(OSError):
+                    self.store.pin(PEER, "peer", "linux", b"k" * 32)
+            self.assertEqual(list(self.store.load()), [PEER])
+            self.assertEqual(self.store.quarantined, [])
+
+    def test_repin_does_not_bring_back_a_pairing_revoked_while_it_ran(self):
+        def private(target):
+            return ME, [ME]
+
+        with as_windows(private):
+            self.store.pin(PEER, "peer", "linux", b"k" * 32)
+            real = pl._write_private
+
+            def revoked_first(path, text):
+                pl._gen_delete(PEER)  # another process unpairs between the check and the write
+                real(path, text)
+
+            with mock.patch.object(pl, "_write_private", revoked_first):
+                self.store.pin(PEER, "peer", "linux", b"k" * 32)
+            self.assertEqual(self.store.load(), {})
+
+
+class RepinRevokedAfterLoad(PeerLinkCase):
+    """Another process revokes between a re-pin's load and its read of the generation."""
+
+    def repin_after(self, other_process):
+        def private(target):
+            return ME, [ME]
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store, other = pl.TrustStore(Path(folder.name)), pl.TrustStore(Path(folder.name))
+        with as_windows(private):
+            store.pin(PEER, "peer", "linux", b"k" * 32)
+            real = store.load
+
+            def load():
+                pins = real()
+                other_process(other)
+                return pins
+
+            with mock.patch.object(store, "load", load):
+                with self.assertRaises(PermissionError):
+                    store.pin(PEER, "peer", "linux", b"k" * 32)
+            return {node: pin["key"] for node, pin in other.load().items()}
+
+    def test_an_unpair_after_the_load_stays_revoked(self):
+        self.assertEqual(self.repin_after(lambda other: other.remove(PEER)), {})
+
+    def test_a_new_pairing_made_after_the_load_is_not_overwritten(self):
+        def repaired(other):
+            other.remove(PEER)
+            other.pin(PEER, "peer", "linux", b"n" * 32)
+
+        self.assertEqual(self.repin_after(repaired), {PEER: b"n" * 32})
 
 
 class UnpairPending(PeerLinkCase):

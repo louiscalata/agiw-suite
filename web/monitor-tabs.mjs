@@ -131,12 +131,21 @@ function sessionTitle(machineLabel, model, role, runId) {
   return `${machineLabel} · ${model || 'model not reported'} · ${role} · ${String(runId).slice(-6)}`;
 }
 
+const acceptedPass = row => row.state === 'passed' && text(row.verdict, 80) === 'PASS' && Boolean(text(row.provenance, 240));
+
+/** One sample can carry several Jev receipts for a phase: any refusal wins, otherwise the last one listed. */
+function resolveReceipts(tool, matches) {
+  if (tool !== 'jev') return matches[0];
+  const usable = matches.filter(row => ANALYSIS_STATES.has(row.state) && (row.state !== 'passed' || text(row.provenance, 240)));
+  return usable.find(row => row.state !== 'pending' && !acceptedPass(row)) ?? usable.at(-1) ?? matches[0];
+}
+
 export function analysisSlots(records, {runId = null, attemptId = null} = {}) {
   const list = Array.isArray(records) ? records : [];
   return ANALYSIS_PAIRS.map(([tool, phase]) => {
-    const found = list.find(row => row && row.tool === tool && row.phase === phase
+    const found = resolveReceipts(tool, list.filter(row => row && row.tool === tool && row.phase === phase
       && attemptId != null && row.attemptId != null && String(row.attemptId) === String(attemptId)
-      && (row.runId == null || row.runId === runId));
+      && (row.runId == null || row.runId === runId)));
     if (!found || !ANALYSIS_STATES.has(found.state) || (found.state === 'passed' && !text(found.provenance, 240))) {
       return {
         tool, phase, state: 'unavailable', word: 'NOT AVAILABLE YET', runId, attemptId, evidenced: false, provenance: null,
@@ -917,6 +926,16 @@ export function runEvidence(run) {
     reason: [attemptId ? null : 'Attempt identity unavailable; receipts remain unattached.',text(run?.livenessReason,240)].filter(Boolean).join(' ') || null};
 }
 
+/** Copies of one run need the same run ID and positive identity: a shared trace or a shared known attempt. Conflicting known attempts or traces rule it out. */
+function sameRun(a, b) {
+  if (a === b) return true;
+  if (a?.runId !== b?.runId) return false;
+  const first = attemptToken(a), second = attemptToken(b);
+  if (first !== null && second !== null && first !== second) return false;
+  if (a?.traceKey && b?.traceKey) return a.traceKey === b.traceKey;
+  return first !== null && first === second;
+}
+
 /** Freshness is producer time, independently of a fresh transport connection. */
 export function activityEvidence(activity, options = {}) {
   const now = Number.isFinite(options.now) ? options.now : Date.now() / 1000;
@@ -935,7 +954,7 @@ export function activityEvidence(activity, options = {}) {
     return fresh && Number.isFinite(at) && now-at >= -CLOCK_SKEW_SECONDS && now-at <= 3 ? run
       : {...run,activity:'unknown',status:'unknown',livenessReason:'Current liveness unknown: original lock observation is missing, paused, or older than 3 seconds.'};
   });
-  const history = Array.isArray(activity?.historyKeys) ? runs.filter(run => activity.historyKeys.includes(run.traceKey)) : Array.isArray(activity?.history) ? activity.history : runs.filter(run => !rawCurrent.includes(run));
+  const history = Array.isArray(activity?.historyKeys) ? runs.filter(run => activity.historyKeys.includes(run.traceKey)) : Array.isArray(activity?.history) ? activity.history : runs.filter(run => !rawCurrent.some(row => sameRun(row, run)));
   const consistent = current?.count === currentRuns.length && currentRuns.every(run => ['running', 'queued'].includes(run.activity));
   complete = complete && consistent;
   const reason = !fresh ? 'Activity observation is missing, paused, or stale.' : !complete
@@ -1046,10 +1065,31 @@ export function jevGate(analyses) {
   };
 }
 
+/** A pending or passed receipt the last sample already carried is not a new post: it cannot undo a later attach. */
+function replayedReceipts(previous, fresh) {
+  return fresh.analyses.map(slot => {
+    const same = row => row.tool === slot.tool && row.phase === slot.phase;
+    const replayed = (slot.state === 'pending' || slot.state === 'passed')
+      && JSON.stringify(previous.sampled.find(same)) === JSON.stringify(slot);
+    return replayed ? previous.analyses.find(same) : slot;
+  });
+}
+
+/** The attachment badge and both attachment and Jev rows follow the resolved receipts. */
+function refreshAnalysisEvidence(item) {
+  const attachment = attachmentReading(null, item);
+  item.evidence = {
+    badges: {...item.evidence.badges, attachment: attachment.word},
+    rows: item.evidence.rows.map(row => row.id === 'attach' ? {...row, ...attachment}
+      : row.id === 'jev' ? jevReading(item) : row),
+  };
+  return item;
+}
+
 function mergeSession(previous, fresh) {
   if (!previous || fresh.kind !== 'session') {
     const key = observationKey(fresh);
-    return {...fresh, observationKey: key, events: [{seq: 1, attemptId: fresh.workload?.attemptId ?? null, word: fresh.word, key}]};
+    return {...fresh, sampled: fresh.analyses, observationKey: key, events: [{seq: 1, attemptId: fresh.workload?.attemptId ?? null, word: fresh.word, key}]};
   }
   const previousAttempt = previous.workload?.attemptId ?? null;
   const nextAttempt = fresh.workload?.attemptId ?? null;
@@ -1059,8 +1099,10 @@ function mergeSession(previous, fresh) {
   if (!sameAttempt || previous.observationKey !== key) {
     events = [...events, {seq: events.length + 1, attemptId: nextAttempt, word: fresh.word, key}];
   }
-  const analyses = sameAttempt ? mergeAnalyses(previous.analyses, fresh.analyses) : fresh.analyses;
-  return {...fresh, events, analyses, observationKey: key, retained: false};
+  if (!sameAttempt) return {...fresh, sampled: fresh.analyses, events, observationKey: key, retained: false};
+  const analyses = mergeAnalyses(previous.analyses, replayedReceipts(previous, fresh));
+  const sampled = mergeAnalyses(previous.sampled, fresh.analyses);
+  return refreshAnalysisEvidence({...fresh, events, analyses, sampled, observationKey: key, retained: false});
 }
 
 function retainSession(previous) {
@@ -1137,9 +1179,9 @@ export function createMonitorDesk() {
         verdict: text(record.verdict, 80),
         detail: text(record.detail, 240) || record.state,
       };
-      item.analyses = analysisSlots([...(item.analyses || []).filter(existing => existing.state !== 'unavailable'), slot], {
-        runId: slot.runId, attemptId,
-      });
+      // An attach is a newer post than the one held for this tool and phase, so it replaces it.
+      item.analyses = item.analyses.map(existing => existing.tool === slot.tool && existing.phase === slot.phase ? slot : existing);
+      refreshAnalysisEvidence(item);
       return item.word;
     },
     note(snapshot, options) {

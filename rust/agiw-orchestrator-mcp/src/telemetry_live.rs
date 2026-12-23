@@ -1090,8 +1090,46 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+// telemetry.py: def _runs_as(pid: int, path: str) -> bool
+fn runs_as(pid: &PyInt, path: &str) -> bool {
+    let Some(executable) = listener_executable(pid.clone()) else {
+        return false;
+    };
+    if !Path::new(path).is_absolute() {
+        return false;
+    }
+    match (std::fs::metadata(path), std::fs::metadata(executable)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+// telemetry.py: def _process_argv(command: str, pid: int) -> list[str]
+fn process_argv(command: &str, router_script: &str, pid: &PyInt) -> Option<Vec<String>> {
+    // ps prints argv unquoted: keep a router script path that word splitting
+    // would break up (space or quote) whole.
+    let breaks = |c: char| isspace(c) || matches!(c, '\'' | '"' | '\\');
+    if router_script.contains(breaks) {
+        for mode in ["work", "feedback"] {
+            let suffix = format!(" -I -B {router_script} {mode}");
+            let Some(interpreter) = command.strip_suffix(&suffix) else {
+                continue;
+            };
+            let one_word = !interpreter.is_empty() && !interpreter.contains(isspace);
+            if one_word || runs_as(pid, interpreter) {
+                return Some(
+                    [interpreter, "-I", "-B", router_script, mode]
+                        .map(String::from)
+                        .to_vec(),
+                );
+            }
+        }
+    }
+    shell_words(command)
+}
+
 // telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
-fn process_line(line: &str) -> Option<(PyInt, ProcessInfo)> {
+fn process_line(line: &str, router_script: &str) -> Option<(PyInt, ProcessInfo)> {
     let text = lstrip(line);
     let pid_end = text.find(isspace)?;
     let pid: String = text[..pid_end]
@@ -1169,11 +1207,12 @@ fn process_line(line: &str) -> Option<(PyInt, ProcessInfo)> {
     if clock_parts.next().is_some() {
         return None;
     }
-    let arguments = shell_words(strip(&rest))?;
+    let pid = PyInt::from_digits(false, &pid);
+    let arguments = process_argv(strip(&rest), router_script, &pid)?;
     let days = days_from_civil(year, month, 1) + i64::from(day) - 1;
     let seconds = days * 86_400 + i64::from(hour * 3600 + minute * 60 + second);
     Some((
-        PyInt::from_digits(false, &pid),
+        pid,
         ProcessInfo {
             started: seconds as f64,
             arguments,
@@ -1185,6 +1224,26 @@ fn process_line(line: &str) -> Option<(PyInt, ProcessInfo)> {
 pub fn process_table<R>(
     runner: &mut R,
     pids: &[PyInt],
+) -> Result<BTreeMap<PyInt, ProcessInfo>, TelemetryError>
+where
+    R: FnMut(&CommandSpec) -> CommandOutcome,
+{
+    // telemetry.py: _ROUTER_SCRIPT is under Path.home().
+    let router_script = std::env::var_os("HOME")
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".codex/skills/local-llm-orchestrator/scripts/pipeline_router.py")
+        })
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_default();
+    process_table_for(runner, pids, &router_script)
+}
+
+// telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
+pub fn process_table_for<R>(
+    runner: &mut R,
+    pids: &[PyInt],
+    router_script: &str,
 ) -> Result<BTreeMap<PyInt, ProcessInfo>, TelemetryError>
 where
     R: FnMut(&CommandSpec) -> CommandOutcome,
@@ -1234,7 +1293,7 @@ where
     let listing = bounded_command(runner, &request)?;
     Ok(splitlines(&listing)
         .into_iter()
-        .filter_map(process_line)
+        .filter_map(|line| process_line(line, router_script))
         .collect())
 }
 

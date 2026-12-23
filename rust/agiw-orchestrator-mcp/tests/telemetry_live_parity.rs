@@ -2184,3 +2184,43 @@ fn lms_relative_launch_matches_python() {
         assert_same(&case, &python, &rust);
     }
 }
+
+#[test]
+// telemetry.py: def _process_argv(command: str, pid: int) -> list[str]
+fn process_table_keeps_spaced_router_script_whole() {
+    let script = "/Users/Jane Doe/.codex/skills/local-llm-orchestrator/scripts/pipeline_router.py";
+    let listing = format!("123 Sun Nov  1 08:30:00 2020 /usr/bin/python3 -I -B {script} work\n");
+    let mut runner = |_: &CommandSpec| fake_outcome("ok", &listing);
+    let table = agiw_orchestrator_mcp::telemetry_live::process_table_for(
+        &mut runner,
+        &[PyInt::from_i128(123)],
+        script,
+    )
+    .expect("process table");
+    let row = &table[&PyInt::from_i128(123)];
+    assert_eq!(
+        row.arguments,
+        ["/usr/bin/python3", "-I", "-B", script, "work"]
+    );
+}
+
+#[test]
+// telemetry.py: def _runs_as(pid: int, path: str) -> bool
+fn process_table_never_merges_two_words_into_the_interpreter() {
+    let script = "/Users/Jane Doe/.codex/skills/local-llm-orchestrator/scripts/pipeline_router.py";
+    for prefix in [
+        "/Users/Jane Doe/not-router /usr/bin/python3",
+        "/Users/Jane Doe/bin/env python3",
+    ] {
+        let listing = format!("123 Sun Nov  1 08:30:00 2020 {prefix} -I -B {script} work\n");
+        let mut runner = |_: &CommandSpec| fake_outcome("ok", &listing);
+        let table = agiw_orchestrator_mcp::telemetry_live::process_table_for(
+            &mut runner,
+            &[PyInt::from_i128(123)],
+            script,
+        )
+        .expect("process table");
+        let row = &table[&PyInt::from_i128(123)];
+        assert!(row.arguments.len() > 5, "{:?}", row.arguments);
+    }
+}

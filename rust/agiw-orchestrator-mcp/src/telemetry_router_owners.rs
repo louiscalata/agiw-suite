@@ -5,7 +5,7 @@ use crate::json::Value;
 use crate::py_int::PyInt;
 use crate::telemetry::{router_work_argv, valid_active_route};
 use crate::telemetry_live::{
-    process_table, real_root, router_openers, safe_file, CommandOutcome, CommandSpec,
+    process_table_for, real_root, router_openers, safe_file, CommandOutcome, CommandSpec,
 };
 use crate::telemetry_router_locks::{any_run_lock_live, probe_lock};
 
@@ -92,7 +92,7 @@ where
         return None;
     }
     let candidates: Vec<PyInt> = candidates.into_iter().collect();
-    let table = match process_table(runner, &candidates) {
+    let table = match process_table_for(runner, &candidates, router_script) {
         Ok(table) => table,
         Err(_) => return None,
     };
@@ -181,7 +181,7 @@ pub fn run_owners<R>(
         flat.extend(pids.iter().cloned());
         wanted.push(pids);
     }
-    let Ok(table) = process_table(runner, &flat) else {
+    let Ok(table) = process_table_for(runner, &flat, router_script) else {
         return;
     };
     for (index, pids) in live.iter().zip(wanted.iter()) {

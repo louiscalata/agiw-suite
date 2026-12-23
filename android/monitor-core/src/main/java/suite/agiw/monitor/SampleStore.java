@@ -12,16 +12,17 @@ public final class SampleStore {
     private SampleStore() {}
 
     public static void write(Path file, Board board, long nowMillis) throws IOException {
-        String text = "version=1\n"
-                + "savedAt=" + nowMillis + "\n"
-                + line("process", board.process)
-                + line("lane", board.lane)
-                + line("attachment", board.attachment)
-                + line("runId", board.runId)
-                + line("detail", board.detail)
-                + line("connect", board.connect)
-                + line("observed", board.observed);
-        Files.write(file, text.getBytes(StandardCharsets.UTF_8));
+        String[] keys = {"process", "lane", "attachment", "runId", "detail", "connect", "observed"};
+        String[] values = {board.process, board.lane, board.attachment, board.runId, board.detail, board.connect, board.observed};
+        // Version 2 means the values are escaped. A sample that needs no escape
+        // stays version 1, byte for byte what was written before.
+        boolean escaped = false;
+        for (String value : values) escaped |= needsEscape(value);
+        StringBuilder text = new StringBuilder()
+                .append("version=").append(escaped ? "2" : "1").append('\n')
+                .append("savedAt=").append(nowMillis).append('\n');
+        for (int i = 0; i < keys.length; i++) text.append(line(keys[i], values[i], escaped));
+        Files.write(file, text.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     public static Board present(Path file, long nowMillis) {
@@ -31,7 +32,8 @@ public final class SampleStore {
         } catch (IOException ex) {
             return Board.none("No sample yet");
         }
-        if (!"1".equals(fields.get("version"))) return Board.none("No sample yet");
+        String version = fields.get("version");
+        if (!"1".equals(version) && !"2".equals(version)) return Board.none("No sample yet");
         long savedAt;
         try {
             savedAt = Long.parseLong(fields.getOrDefault("savedAt", ""));
@@ -59,13 +61,40 @@ public final class SampleStore {
         for (String row : new String(Files.readAllBytes(file), StandardCharsets.UTF_8).split("\n")) {
             int cut = row.indexOf('=');
             if (cut <= 0) continue;
-            fields.put(row.substring(0, cut), row.substring(cut + 1).replace("\\n", "\n"));
+            fields.put(row.substring(0, cut), row.substring(cut + 1));
         }
+        // Version 1 stored backslashes as they were, so only its old rule applies.
+        boolean escaped = "2".equals(fields.get("version"));
+        fields.replaceAll((key, value) -> escaped ? unescape(value) : value.replace("\\n", "\n"));
         return fields;
     }
 
-    private static String line(String key, String value) {
-        String safe = value == null ? "" : value.replace("\n", " ").replace("\r", " ");
+    private static boolean needsEscape(String value) {
+        return value != null && (value.contains("\\n") || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0);
+    }
+
+    private static String unescape(String value) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c != '\\' || i + 1 == value.length()) {
+                out.append(c);
+                continue;
+            }
+            char next = value.charAt(++i);
+            switch (next) {
+                case '\\' -> out.append('\\');
+                case 'n' -> out.append('\n');
+                case 'r' -> out.append('\r');
+                default -> out.append('\\').append(next);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String line(String key, String value, boolean escaped) {
+        String safe = value == null ? "" : value;
+        if (escaped) safe = safe.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r");
         return key + "=" + safe + "\n";
     }
 }

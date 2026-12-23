@@ -189,7 +189,7 @@ fn valid_client(name: &json::PyStr) -> bool {
 }
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
-fn update_identity(job: &mut Value, record: &Value) {
+fn update_identity(job: &mut Value, record: &Value, event: &str, named_lane: &mut bool) {
     let model = metadata_label(record.get("model"), 96);
     if let Some(label) = &model {
         job.set("model", s(label));
@@ -204,7 +204,8 @@ fn update_identity(job: &mut Value, record: &Value) {
         .find(|(id, _)| matches!(record.get("lane"), Some(Value::String(text)) if text == id));
     if let Some((_, name)) = lane {
         job.set("lane", s(name));
-    } else if get(job, "lane") == &Null {
+        *named_lane = true;
+    } else if !*named_lane && (event == "result" || get(job, "lane") == &Null) {
         match model.as_deref() {
             Some("gpt-oss-20b" | "openai/gpt-oss-20b") => job.set("lane", s("fast")),
             Some("Qwen3.8-27B Q4_K_M" | "qwen3.8-27b") => job.set("lane", s("deep")),
@@ -292,17 +293,23 @@ fn terminal(status: &Value) -> Option<&str> {
 }
 
 // telemetry_windows_evidence.py: def _fold_windows_journal(lines, now)
-fn fold_record(job: &mut Value, record: &Value, event: &str, unix: f64) -> bool {
+fn fold_record(
+    job: &mut Value,
+    record: &Value,
+    event: &str,
+    unix: f64,
+    named_lane: &mut bool,
+) -> bool {
     let status = terminal(get(record, "status"));
     let settled = terminal(get(job, "state")).is_some();
-    if event == "result"
-        && status.is_some()
-        && settled
-        && number(job.get("settledUnix")).is_some_and(|t| unix < t)
-    {
-        return true;
+    if event == "result" && settled && number(job.get("settledUnix")).is_some_and(|t| unix < t) {
+        // An older line never undoes a newer result; an invalid one also marks the read.
+        return status.is_some();
     }
-    update_identity(job, record);
+    if event == "result" && status.is_none() {
+        return false; // an invalid result never changes the model, client or lane
+    }
+    update_identity(job, record, event, named_lane);
     match event {
         "enqueued" => {
             job.set("enqueuedUnix", Float(unix));
@@ -377,6 +384,8 @@ pub fn fold_windows_journal(
 ) -> Outcome<(Value, Option<f64>, bool)> {
     let mut jobs: Vec<(json::PyStr, Value)> = Vec::new();
     let mut positions = HashMap::new();
+    // Jobs whose lane a record named; the other lanes are inferred.
+    let mut named_lanes = Vec::new();
     let mut latest = None;
     let mut read_complete = lines.len() <= 2000;
     for line in &lines[lines.len().saturating_sub(2000)..] {
@@ -397,9 +406,16 @@ pub fn fold_windows_journal(
         }
         let index = positions.entry(id.to_owned()).or_insert_with(|| {
             jobs.push((id.into(), new_job(id)));
+            named_lanes.push(false);
             jobs.len() - 1
         });
-        read_complete &= fold_record(&mut jobs[*index].1, &record, event, unix);
+        read_complete &= fold_record(
+            &mut jobs[*index].1,
+            &record,
+            event,
+            unix,
+            &mut named_lanes[*index],
+        );
     }
     Ok((Object(jobs), latest, read_complete))
 }

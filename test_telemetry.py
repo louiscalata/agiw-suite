@@ -3423,6 +3423,7 @@ class RouterDualReadTests(unittest.TestCase):
             deadline = time.monotonic() + 15
             while not ready.exists():
                 if process.poll() is not None or time.monotonic() > deadline:
+                    process.kill()  # a fixture still running would keep stderr open and block the read
                     self.fail("router fixture did not start: " + process.stderr.read().decode()[-2000:])
                 time.sleep(0.02)
             yield process.pid
@@ -5435,6 +5436,162 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
     def test_pair_cache_empty_overlay_never_reads_files(self):
         with mock.patch.object(telemetry.pair_status, "read_pair_files", side_effect=AssertionError("no I/O")):
             self.assertIsNone(_REAL_PAIR_SNAPSHOT(now=1_800_000_000, refresh=False))
+
+
+class ProcessTableSpacedHomeTests(unittest.TestCase):
+    def argv(self, home, interpreter, tail="-I -B {script} work", executable=None):
+        script = Path(home) / ".codex/skills/local-llm-orchestrator/scripts/pipeline_router.py"
+        command = f"{interpreter} {tail.format(script=script)}"
+        listing = f"123 Sun Nov  1 08:30:00 2020 {command}\n"
+        with (
+            mock.patch.object(telemetry, "_HOME", Path(home)),
+            mock.patch.object(telemetry, "_ROUTER_SCRIPT", script),
+            mock.patch.object(telemetry, "_bounded_command", return_value=listing),
+            mock.patch.object(telemetry, "_listener_executable", return_value=executable),
+        ):
+            row = telemetry._process_table([123]).get(123)
+            return bool(row) and telemetry._router_work_argv(row[1])
+
+    @contextlib.contextmanager
+    def home(self, name):
+        """A real home directory holding a stand-in interpreter at bin/python3."""
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp) / name
+            (home / "bin").mkdir(parents=True)
+            (home / "bin/python3").write_bytes(b"")
+            yield str(home)
+
+    def test_router_script_with_space_or_quote_in_home_still_matches(self):
+        for name in ("Jane Doe", "O'Brien", 'a "b" c', "two  spaces"):
+            with self.home(name) as home:
+                own = f"{home}/bin/python3"
+                for interpreter, executable in (("/usr/bin/python3", None), (own, own)):
+                    for mode in ("work", "feedback"):
+                        with self.subTest(home=name, interpreter=interpreter, mode=mode):
+                            tail = "-I -B {script} " + mode
+                            self.assertTrue(self.argv(home, interpreter, tail, executable))
+
+    def test_spaced_home_does_not_accept_other_argv(self):
+        with self.home("Jane Doe") as home:
+            own = f"{home}/bin/python3"
+            for interpreter in (
+                f"{home}/not-router /usr/bin/python3",
+                f"{home}/bin/env python3",
+                "/usr/bin/env python3",
+                "/bin/sh -c python3",
+                f"{own} -E",
+            ):
+                for executable in (None, own, "/usr/bin/env"):
+                    with self.subTest(interpreter=interpreter, executable=executable):
+                        self.assertFalse(self.argv(home, interpreter, executable=executable))
+            # A spaced interpreter the kernel does not confirm is ambiguous.
+            self.assertFalse(self.argv(home, own))
+            self.assertFalse(self.argv(home, own, executable="/usr/bin/env"))
+            for tail in ("-I -B {script} work extra", "-I -B {script} status", "-E -B {script} work"):
+                with self.subTest(tail=tail):
+                    self.assertFalse(self.argv(home, "/usr/bin/python3", tail))
+
+
+class PairCacheOrderTests(unittest.TestCase):
+    def overlap(self, older_fails, newer_fails):
+        """Start an older refresh, let a newer one finish while it is still reading, then finish the older."""
+        reading, release = threading.Event(), threading.Event()
+        calls, results = [], {}
+
+        def read_pair_files():
+            calls.append(None)
+            older = len(calls) == 1
+            if older:
+                reading.set()
+                self.assertTrue(release.wait(5))
+            if older_fails if older else newer_fails:
+                raise OSError("share stalled")
+            return ("older" if older else "newer", {})
+
+        with (
+            mock.patch.dict(telemetry._PAIR_CACHE, {"value": None, "nextCheck": float("-inf")}),
+            mock.patch.object(telemetry.pair_status, "read_pair_files", read_pair_files),
+            mock.patch.object(
+                telemetry.pair_status,
+                "read_pair_status",
+                lambda now=None, readings=None: {"reading": readings[0]},
+            ),
+        ):
+            thread = threading.Thread(target=lambda: results.update(older=_REAL_PAIR_SNAPSHOT()))
+            thread.start()
+            try:
+                self.assertTrue(reading.wait(5))
+                results["newer"] = _REAL_PAIR_SNAPSHOT()
+            finally:
+                release.set()
+                thread.join(5)
+            results["cached"] = _REAL_PAIR_SNAPSHOT()
+        self.assertEqual(len(calls), 2)
+        return {name: row["reading"] for name, row in results.items()}
+
+    def test_an_older_refresh_never_overwrites_a_newer_one(self):
+        for older_fails in (False, True):
+            for newer_fails in (False, True):
+                with self.subTest(older_fails=older_fails, newer_fails=newer_fails):
+                    newest = "reader-failed" if newer_fails else "newer"
+                    self.assertEqual(
+                        self.overlap(older_fails, newer_fails),
+                        {"older": newest, "newer": newest, "cached": newest},
+                    )
+
+
+class WindowsJournalTailBoundaryTests(unittest.TestCase):
+    def read(self, data, limit):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "jobs.jsonl"
+            path.write_bytes(data)
+            path.chmod(0o600)
+            with (
+                mock.patch.object(telemetry, "_WINDOWS_JOBS_PATH", path),
+                mock.patch.object(telemetry, "_WINDOWS_JOBS_MAX", limit),
+            ):
+                return bytes(telemetry._read_windows_journal())
+
+    def test_tail_keeps_only_whole_records(self):
+        for data, limit, expected in (
+            (b"rec1\nrec2\n", 5, b"rec2\n"),  # the window starts exactly on a record
+            (b"rec1\nrec2\nrec3\n", 10, b"rec2\nrec3\n"),
+            (b"rec1\nrec2\n", 6, b"rec2\n"),  # the window starts on the previous newline
+            (b"rec1\nrec2\n", 7, b"rec2\n"),  # the window starts inside the first record
+            (b"rec1\nrec2xx", 5, b""),  # only a partial record, no newline
+            (b"rec1rec2", 3, b""),
+            (b"rec1\nrec2\n", 10, b"rec1\nrec2\n"),  # the whole file fits
+        ):
+            with self.subTest(data=data, limit=limit):
+                self.assertEqual(self.read(data, limit), expected)
+
+
+class RouterFixtureStartTimeoutTests(unittest.TestCase):
+    def test_a_fixture_that_never_becomes_ready_fails_instead_of_hanging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            driver = base / "driver.py"
+            driver.write_text("import time\ntime.sleep(8)\n")  # never writes the ready file; exits by itself
+            fixture = mock.Mock(base=base, root=base, driver=driver, fail=self.fail)
+            fixture.writer.return_value = (None, base / "writer.py")
+            clock = mock.Mock(monotonic=mock.Mock(side_effect=[0.0, 100.0]), sleep=time.sleep)
+            outcome = []
+
+            def hold():
+                try:
+                    with RouterDualReadTests.holder(fixture, "per-run", "run", "digest"):
+                        outcome.append("started")
+                except AssertionError as error:
+                    outcome.append(str(error))
+
+            with mock.patch.dict(globals(), {"time": clock}):
+                thread = threading.Thread(target=hold)
+                thread.start()
+                thread.join(4)
+                hung = thread.is_alive()
+                thread.join(10)
+            self.assertFalse(hung, "the start timeout blocked on the fixture's stderr")
+            self.assertEqual(outcome, ["router fixture did not start: "])
 
 
 if __name__ == "__main__":

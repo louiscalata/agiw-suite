@@ -60,6 +60,25 @@ public final class OverviewTest {
         check(expired.process.equals("STALE") && expired.detail.equals("Last sample is old. This widget did not read again."), "stored expiry words");
         check(SampleStore.present(sample, observedAt).process.equals("IDLE"), "fresh stored sample");
         check(SampleStore.present(sample, observedAt + 40_000L).process.equals("STALE"), "old stored sample is not read again");
+        String literal = "C:\\reports\\data \\n \\r \\\\server\\share end\\";
+        String lines = "one\ntwo\rthree\r\nfour\\\nconnect=NONE\nversion=1";
+        SampleStore.write(sample, Board.stored(idle.process, idle.lane, idle.attachment, literal, lines, idle.connect, idle.observed), observedAt);
+        Board restored = SampleStore.present(sample, observedAt);
+        check(restored.detail.equals(lines) && restored.connect.equals("SAMPLE"), "line breaks round trip within a field");
+        check(restored.runId.equals(literal), "literal backslashes round trip");
+        check(Files.readString(sample).startsWith("version=2\n"), "escaped sample is version 2");
+        check(Files.readString(sample).lines().count() == 9, "each stored field stays on one line");
+        for (String path : new String[] {"C:\\temp\\file.txt", "foo\\bar", "\\\\server\\share", "end\\"}) {
+            SampleStore.write(sample, Board.stored(idle.process, idle.lane, idle.attachment, path, idle.detail, idle.connect, idle.observed), observedAt);
+            check(Files.readString(sample).startsWith("version=1\n"), "plain backslashes stay version 1");
+            check(SampleStore.present(sample, observedAt).runId.equals(path), "version 1 round trip");
+        }
+        Files.writeString(sample, "version=1\nsavedAt=" + observedAt + "\nprocess=IDLE\nrunId=C:\\reports\\data\ndetail=\\\\server\\share a\\\\b c\\nd e\\r\nconnect=SAMPLE\nobserved=" + idle.observed + "\n");
+        Board legacy = SampleStore.present(sample, observedAt);
+        check(legacy.runId.equals("C:\\reports\\data"), "version 1 keeps backslashes");
+        check(legacy.detail.equals("\\\\server\\share a\\\\b c\nd e\\r"), "version 1 keeps the old decoding");
+        Files.writeString(sample, "version=3\nsavedAt=" + observedAt + "\nprocess=IDLE\nconnect=SAMPLE\n");
+        check(SampleStore.present(sample, observedAt).detail.equals("No sample yet"), "unknown version is not read");
         SampleStore.write(sample, Board.disconnected("Observer did not answer"), 1_000L);
         Board down = SampleStore.present(sample, 90_000L);
         check(down.connect.equals("DISCONNECTED"), "stored disconnect");

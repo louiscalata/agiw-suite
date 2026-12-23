@@ -970,6 +970,27 @@ def _parse_lsof(listing: str) -> list[tuple[int, str, str]]:
 _PS_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
+def _process_argv(command: str, pid: int) -> list[str]:
+    """ps prints argv unquoted: keep a router script path that shlex would break up (space or quote) whole."""
+    script = str(_ROUTER_SCRIPT)
+    if script.split() != [script] or any(mark in script for mark in "'\"\\"):
+        for mode in ("work", "feedback"):
+            suffix = f" -I -B {script} {mode}"
+            interpreter = command.removesuffix(suffix)
+            if interpreter != command and (interpreter.split() == [interpreter] or _runs_as(pid, interpreter)):
+                return [interpreter, "-I", "-B", script, mode]
+    return shlex.split(command)
+
+
+def _runs_as(pid: int, path: str) -> bool:
+    """True only when the absolute path names the very file the kernel says pid is executing."""
+    executable = _listener_executable(pid)
+    try:
+        return bool(executable) and os.path.isabs(path) and os.path.samefile(path, executable)
+    except (OSError, ValueError):
+        return False
+
+
 def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]:
     """{pid: (start, argv)} from one bounded ps for at most 16 pids."""
     wanted = sorted(set(pid for pid in pids if type(pid) is int and pid > 0))[:16]
@@ -994,7 +1015,7 @@ def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]:
             _, month, day, clock, year = match.group(2).split()
             hour, minute, second = (int(part) for part in clock.split(":"))
             start = float(calendar.timegm((int(year), _PS_MONTHS.index(month) + 1, int(day), hour, minute, second)))
-            table[int(match.group(1))] = (start, shlex.split(match.group(3).strip()))
+            table[int(match.group(1))] = (start, _process_argv(match.group(3).strip(), int(match.group(1))))
         except (ValueError, OverflowError):
             continue
     return table
@@ -1878,13 +1899,19 @@ def _pair_snapshot(now: float | None = None, *, refresh: bool = True) -> dict[st
     with _PAIR_LOCK:
         readings = _PAIR_CACHE["value"]
         due = clock >= _PAIR_CACHE["nextCheck"]
+        if refresh and due:
+            # Refreshes are numbered in start order; a slow older one must not replace a newer result.
+            ticket = _PAIR_CACHE["issued"] = _PAIR_CACHE.get("issued", 0) + 1
     if refresh and due:
         try:
             readings = pair_status.read_pair_files()
         except Exception:
             readings = ("reader-failed", {})
         with _PAIR_LOCK:
-            _PAIR_CACHE.update(value=readings, nextCheck=clock + _PAIR_TTL)
+            if ticket > _PAIR_CACHE.get("stored", 0):
+                _PAIR_CACHE.update(value=readings, nextCheck=clock + _PAIR_TTL, stored=ticket)
+            else:
+                readings = _PAIR_CACHE["value"]
     if readings is None:
         return None
     try:
@@ -2767,20 +2794,22 @@ def _read_windows_journal() -> bytes | None:
         ):
             raise ValueError("journal is not an owner-private regular file")
         start = max(0, info.st_size - _WINDOWS_JOBS_MAX)
-        os.lseek(fd, start, os.SEEK_SET)
+        # A mid-file window also reads the byte before it, which says whether it starts on a record.
+        limit = _WINDOWS_JOBS_MAX + (1 if start else 0)
+        os.lseek(fd, max(0, start - 1), os.SEEK_SET)
         chunks: list[bytes] = []
         size = 0
-        while size < _WINDOWS_JOBS_MAX:
-            part = os.read(fd, min(65536, _WINDOWS_JOBS_MAX - size))
+        while size < limit:
+            part = os.read(fd, min(65536, limit - size))
             if not part:
                 break
             chunks.append(part)
             size += len(part)
         raw = b"".join(chunks)
-        # A mid-file start can split one record; drop that partial first line.
+        # A mid-file start can split one record; drop through the first newline (all of it if none).
         after = os.fstat(fd)
         changed = (info.st_size, info.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
-        return _JournalTail(raw.split(b"\n", 1)[1] if start and b"\n" in raw else raw) if start or changed else raw
+        return _JournalTail(raw.partition(b"\n")[2] if start else raw) if start or changed else raw
     finally:
         os.close(fd)
 

@@ -126,6 +126,26 @@ class FrozenInputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed while freezing"):
                 freeze.freeze_inputs(self.root_fd, self.destination, ["pair_status.py"])
 
+    def test_missing_nisi_manifest_is_refused_before_copying(self):
+        # The Rust port's parity test compares these refusals with this module.
+        vendor = self.source / "vendor/nisi"
+        (vendor / "package").mkdir(parents=True)
+        (vendor / "package/index.mjs").write_bytes(b"listed source")
+        for inputs in (["missing", "vendor/nisi"], ["vendor/nisi", "missing"]):
+            with self.subTest(inputs=inputs):
+                with self.assertRaises(FileNotFoundError):
+                    freeze.freeze_inputs(self.root_fd, self.destination, inputs)
+                self.assertFalse(self.destination.exists())
+        with self.assertRaises(KeyError) as missing:
+            freeze.freeze_inputs(self.root_fd, self.destination, ["vendor/nisi"])
+        self.assertEqual(missing.exception.args, ("vendor/nisi/manifest.json",))
+        self.assertFalse(self.destination.exists())
+        (vendor / "manifest.json").write_text("{}")
+        with self.assertRaises(KeyError) as field:
+            freeze.freeze_inputs(self.root_fd, self.destination, ["vendor/nisi"])
+        self.assertEqual(field.exception.args, ("files",))
+        self.assertFalse(self.destination.exists())
+
     def test_unlisted_nisi_payload_is_refused_before_copying(self):
         vendor = self.source / "vendor/nisi"
         (vendor / "package").mkdir(parents=True)

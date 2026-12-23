@@ -1055,13 +1055,19 @@ function recordOnlineCodeAction(result,{submitted=false}={}){
   if(!result||typeof result!=='object'||!['idle','running','ready','needs-action','error'].includes(result.status)||!Number.isSafeInteger(result.operationId)||result.operationId<0||![null,'readiness','check-and-repair',...FIX_ACTIONS.keys(),...HEADLESS_ACTIONS.keys()].includes(result.action))throw new Error('Invalid Online Code Mode action status');
   const previous=onlineCodeActionStatus;
   if(!submitted&&previous?.rejected===true&&result.operationId<=previous.operationId)return;
-  if(!submitted&&previous&&result.operationId<previous.operationId){
+  // After a lost reply only a newer operation of the same action, past a known baseline, may settle it. A closed
+  // gate never numbers operations: its read-only diagnosis of this action shows that nothing was started.
+  const awaiting=!submitted&&previous?.awaitingNewOperation===true;
+  const gateClosed=awaiting&&result.status==='needs-action'&&result.reasonCode==='l2_closed'&&result.readOnly===true&&result.operationId===0&&result.action===previous.action;
+  // The status carries no restart evidence, so a lower id while a reply is lost is only ignored: the baseline stays.
+  if(!submitted&&!awaiting&&previous&&result.operationId<previous.operationId){
     onlineCodeActionStatus=['running','uncertain'].includes(previous.status)
       ?{status:'uncertain',message:'The monitor control restarted or returned an older operation while a check was pending. Refresh to inspect its current state; no second request was sent.',steps:[],operationId:previous.operationId,action:previous.action}
       :{status:'idle',message:'The monitor control restarted. Its earlier result is no longer available; no check was started.',steps:[],operationId:result.operationId,action:null};
     updateOnlineCodeMode();
     return;
   }
+  if(awaiting&&!gateClosed&&(previous.operationId===null||result.operationId<=previous.operationId||result.action!==previous.action))return;
   if(!submitted&&previous?.status==='uncertain'&&result.status==='idle'&&result.operationId===previous.operationId)return;
   onlineCodeActionStatus={status:result.status,message:typeof result.message==='string'?result.message:'No detail was returned.',steps:Array.isArray(result.steps)?result.steps:[],operationId:result.operationId,action:result.action};
   updateOnlineCodeMode();
@@ -1099,13 +1105,13 @@ async function requestOnlineCodeAction(action,{reviewed=false}={}){
     const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store',credentials:'same-origin',signal:controller.signal});
     const result=await response.json();
     if(!response.ok){
-      onlineCodeActionStatus={status:'error',message:typeof result?.message==='string'?result.message.slice(0,240):'The local monitor rejected this request.',steps:[],operationId:onlineCodeActionStatus?.operationId||0,action,rejected:true};
+      onlineCodeActionStatus={status:'error',message:typeof result?.message==='string'?result.message.slice(0,240):'The local monitor rejected this request.',steps:[],operationId:onlineCodeActionStatus?.operationId??null,action,rejected:true};
       updateOnlineCodeMode();
       return;
     }
     recordOnlineCodeAction(result,{submitted:true});
   }catch(_){
-    onlineCodeActionStatus={status:'uncertain',message:'The request may have reached the local monitor. Checking its status; no automatic retry will occur.',steps:[],operationId:onlineCodeActionStatus?.operationId||0,action};updateOnlineCodeMode();
+    onlineCodeActionStatus={status:'uncertain',awaitingNewOperation:true,message:'The request may have reached the local monitor. Checking its status; no automatic retry will occur.',steps:[],operationId:onlineCodeActionStatus?.operationId??null,action};updateOnlineCodeMode();
   }finally{clearTimeout(timer);onlineCodeActionPosting=false;onlineCodeSubmittingAction=null;updateOnlineCodeMode();pollOnlineCodeAction();}
 }
 // The activity path uses liveNow(): a paused view is a still picture, so nothing in it is "running now".

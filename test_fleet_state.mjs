@@ -149,6 +149,28 @@ test('machine coverage distinguishes answered identity-unknown lanes from pendin
   assert.equal(fleetMachineCoverage(machine, [answered]).glyph, '?');
 });
 
+test('mixed machine coverage names every lane count and keeps the total', () => {
+  const machine = {id: 'example', state: 'unknown'};
+  const lane = (state, extra) => ({parentId: machine.id, state, ...extra});
+  const up = lane('endpoint answering'), down = lane('endpoint unavailable'), old = lane('stale'), wait = lane('unknown');
+  const answered = lane('unknown', {evidence: {endpointAnswered: true}});
+  for (const [lanes, text] of [
+    [[answered, wait, wait], '1 of 3 lanes answered · identity unknown · 2 lanes pending'],
+    [[down, answered], '1 of 2 lanes answered · identity unknown · 1 lane endpoint unavailable'],
+    [[down, wait, wait], '1 of 3 lanes endpoint unavailable · 2 lanes pending'],
+    [[down, wait, lane('reported')], '1 of 3 lanes endpoint unavailable · 2 lanes pending'],
+    [[down, wait, lane(undefined)], '1 of 3 lanes endpoint unavailable · 2 lanes pending'],
+    [[up, down], '1 of 2 lanes answering · 1 lane endpoint unavailable'],
+    [[up, down, old, answered, wait],
+      '1 of 5 lanes answering · 1 lane endpoint unavailable · 1 lane evidence stale · 1 lane answered · identity unknown · 1 lane pending'],
+    [[old, down, wait], '1 of 3 lanes evidence stale · 1 lane endpoint unavailable · 1 lane pending'],
+    [[old, old], '2 lanes · evidence stale'],
+    [[down, down], '0 of 2 lanes answering'],
+  ]) assert.equal(fleetMachineCoverage(machine, lanes).text, text);
+  assert.equal(fleetMachineCoverage(machine, [answered, wait, wait]).detail,
+    'Host health not measured. 1 lane answered, identity unknown. 2 lanes unobserved.');
+});
+
 test('answered-identity evidence expires and cannot survive a missing or future clock', () => {
   const base = fixture.fleetState.facts.find(fact => fact.scope === 'lane');
   for (const change of [{observedAt: null}, {observedAt: '2099-01-01T00:00:00Z'}, {expiresAt: base.observedAt}]) {

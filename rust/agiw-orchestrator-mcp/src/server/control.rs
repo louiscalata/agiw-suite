@@ -104,7 +104,8 @@ pub fn memory_route_context(data: &Value) -> (Option<Value>, bool) {
             .collect();
         if !aliases.is_empty() {
             if let Object(fields) = &mut pair {
-                fields.retain(|(name, _)| name != key);
+                // An author instance id can equal the reviewer key; keep that author entry.
+                fields.retain(|(name, held)| name != key || held != &s(role));
             }
             for alias in aliases {
                 pair.set(alias, s(role));
@@ -130,9 +131,7 @@ pub fn memory_sample(
     let gpu = get(data, "macGpu");
     if !matches!(data, Object(_))
         || (gpu.truthy() && !matches!(gpu, Object(_)))
-        || ["sources", "models"]
-            .iter()
-            .any(|k| get(data, k).truthy() && !matches!(get(data, k), Array(_)))
+        || (get(data, "sources").truthy() && !matches!(get(data, "sources"), Array(_)))
     {
         return fallback();
     }
@@ -143,6 +142,11 @@ pub fn memory_sample(
     let Ok(inventory) = inventory_is_known(models, &states) else {
         return fallback();
     };
+    // Python reads the rows of a malformed `models` only when a source is live.
+    let rows = get(data, "models");
+    if inventory && rows.truthy() && !matches!(rows, Array(_)) {
+        return fallback();
+    }
     let known = inventory.then(|| {
         models
             .iter()
@@ -308,4 +312,42 @@ pub fn verified_direct_lmstudio_listener(snapshot: &Value) -> Option<(Value, PyS
         return None;
     }
     Some((pid.clone(), executable.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::{loads, Parsed, LOADS};
+
+    fn parse(text: &str) -> Value {
+        match loads(text, LOADS) {
+            Parsed::Value(value) => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    // server.py: def memory_sample(guard, data)
+    fn malformed_models_without_a_live_source_are_still_sampled() {
+        let data = parse(r#"{"models":true,"sources":[],"macGpu":{"allocatedBytes":42}}"#);
+        let mut sampled = false;
+        memory_sample(&data, 0.0, |gpu, models, _, _| {
+            sampled = gpu == &parse("42") && models.is_none();
+            None
+        });
+        assert!(sampled);
+    }
+
+    #[test]
+    // server.py: def memory_route_context(data)
+    fn an_author_alias_equal_to_the_reviewer_key_stays() {
+        let data = parse(
+            r#"{"components":[{"id":"nisi","state":"ready","authorModel":"A","reviewerModel":"B"}],
+                "models":[{"id":"B","modelKey":"A"},{"id":"b-inst","modelKey":"B"}]}"#,
+        );
+        assert_eq!(
+            memory_route_context(&data),
+            (Some(parse(r#"{"B":"author","b-inst":"reviewer"}"#)), false)
+        );
+    }
 }

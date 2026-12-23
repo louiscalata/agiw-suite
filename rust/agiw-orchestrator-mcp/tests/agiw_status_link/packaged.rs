@@ -94,7 +94,7 @@ fn mac_app_release_records_closed_descriptors() {
         ("CARGO_BUILD_JOBS".into(), "2".into()),
         ("CARGO_TARGET_DIR".into(), output.display().to_string()),
         ("MACOSX_DEPLOYMENT_TARGET".into(), deployment.into()),
-        ("RUSTFLAGS".into(), flags),
+        ("CARGO_ENCODED_RUSTFLAGS".into(), flags),
     ];
     for name in ["SDKROOT", "DYLD_FALLBACK_LIBRARY_PATH"] {
         if let Ok(value) = std::env::var(name) {

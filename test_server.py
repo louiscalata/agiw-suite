@@ -1576,6 +1576,11 @@ class MemoryRouteContextTest(unittest.TestCase):
         import server
 
         self.assertEqual(server.memory_route_context({}), (None, False))
+        collision = {
+            "components": [{"id": "nisi", "state": "ready", "authorModel": "A", "reviewerModel": "B"}],
+            "models": [{"id": "B", "modelKey": "A"}, {"id": "b-inst", "modelKey": "B"}],
+        }
+        self.assertEqual(server.memory_route_context(collision), ({"B": "author", "b-inst": "reviewer"}, False))
         self.assertEqual(server.memory_route_context({"components": None, "pipeline": None}), (None, False))
 
     def test_a_guard_without_the_route_keywords_still_samples_without_context(self):

@@ -304,6 +304,79 @@ fn normalization_and_provenance() {
 
 #[test]
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
+fn explicit_benchmark_component() {
+    let mut oracle = Oracle::new();
+    let base =
+        r#""run_id":"r","model":"m","benchmark":"arc","aggregate_score":0.5,"n":8,"stderr":0.1"#;
+    let maps = [
+        r#""normalized_scores":{"arc":0.9}"#,
+        r#""component_raw_scores":{"arc":0.5}"#,
+        r#""component_raw_scores":{"arc":0.7}"#,
+        r#""components":{"arc":0.9}"#,
+        r#""components":{"arc":{"normalized_score":0.9,"admitted":true}}"#,
+        r#""components":{"arc":{"score":0.5,"admitted":false}}"#,
+        r#""components":{"arc":{"score":0.9,"admitted":false}}"#,
+        r#""components":{"arc":{"score":0.9,"n":100,"admitted":true,"scorer_id":"strict_choice"}}"#,
+        r#""components":{"arc":{"score":0.9,"status":"OK","prompt_template_id":"q"}}"#,
+        r#""components":{"arc":{"stderr":0.2,"scorer_id":"lenient_v1"}}"#,
+    ];
+    let states = [
+        r#""status":"OK","admitted_score":0.5"#,
+        r#""status":"OK""#,
+        r#""status":"COMPUTED","admitted_score":0.5"#,
+        r#""status":"FAILED","admitted_score":0.5"#,
+        r#""status":"FAILED","source_status":"OK","admitted_score":0.5"#,
+        r#""status":"NOT_COMPUTED","source_status":"FAILED""#,
+        r#""status":"OK","partial":true,"admitted_score":0.5"#,
+    ];
+    for map in maps {
+        for state in states {
+            let input = parse(&format!("{{{base},{map},{state}}}"));
+            oracle.check(
+                "normalize_run",
+                vec![input.clone()],
+                e::normalize_run(&input, None, None),
+            );
+        }
+    }
+    oracle.finish(&[("normalize_run", 70)]);
+}
+
+#[test]
+// eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
+fn disagreeing_component_keeps_admitted_aggregate() {
+    let mut oracle = Oracle::new();
+    for (name, fields) in [
+        (
+            "mmlu",
+            r#""status":"COMPUTED","n":1000,"stderr":0.1,"component_raw_scores":{"mmlu":0.1}"#,
+        ),
+        (
+            "arc",
+            r#""status":"OK","component_raw_scores":{"arc":0.7},"normalized_scores":{"arc":0.99}"#,
+        ),
+    ] {
+        let input = parse(&format!(
+            r#"{{"run_id":"a","model":"m","source_status":"OK","aggregate_score":0.5,"admitted_score":0.5,"benchmark":"{name}",{fields}}}"#
+        ));
+        let run = e::normalize_run(&input, None, None).unwrap();
+        let component = run.get("components").and_then(|v| v.get(name)).unwrap();
+        for (key, source) in [
+            ("score", "aggregate_score"),
+            ("n", "n"),
+            ("stderr", "stderr"),
+        ] {
+            assert_eq!(component.get(key), run.get(source), "{name} {key}");
+        }
+        assert_eq!(component.get("normalized_score"), Some(&Value::Null));
+        assert_eq!(component.get("admitted"), Some(&Value::Bool(true)));
+        oracle.check("normalize_run", vec![input], Ok(run));
+    }
+    oracle.finish(&[("normalize_run", 2)]);
+}
+
+#[test]
+// eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 fn component_name_order_and_error_precedence() {
     let mut oracle = Oracle::new();
     let mut row = parse(
