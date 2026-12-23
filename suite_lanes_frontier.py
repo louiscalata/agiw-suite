@@ -13,6 +13,7 @@ try:
 except ImportError:  # Python 3.9/3.10 compatibility
     tomllib = None
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 
 _TAIL = 256 * 1024
@@ -112,6 +113,33 @@ def _files(path: Path, pattern: str = "*") -> list[Path]:
         return []
 
 
+def _session_files(path: Path, suffix: str = "") -> tuple[list[Path], bool]:
+    """This ledger folder's files, newest first, and whether all of it could be listed.
+
+    A missing or unreadable folder is not an empty ledger. An empty folder is.
+    """
+    failed = []
+
+    def refuse(exc):
+        # A subfolder or file removed during the scan holds nothing. The ledger folder itself must exist.
+        if not isinstance(exc, FileNotFoundError) or exc.filename == str(path):
+            failed.append(exc)
+
+    found = []
+    for folder, _folders, names in os.walk(str(path), onerror=refuse):
+        for name in names:
+            if name.endswith(suffix):
+                item = Path(folder, name)
+                try:
+                    info = item.stat()
+                    if S_ISREG(info.st_mode):
+                        found.append((info.st_mtime, item))
+                except OSError as exc:
+                    refuse(exc)
+    found.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _mtime, item in found], not failed
+
+
 def _read_tail(path: Path) -> bytes:
     with path.open("rb") as f:
         f.seek(0, os.SEEK_END)
@@ -173,9 +201,13 @@ def _event_type(obj: dict) -> str:
 def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     root = _path(config, "codex_dir", ".codex")
     show_project_names = config.get("codex_show_project_names") is True
-    files = _files(root / "sessions", "**/*.jsonl")
+    sessions = root / "sessions"
+    files, ledger_read = _session_files(sessions, ".jsonl")
     if not files:
-        files += [path for path in _files(root / "logs", "**/*") if path.is_file()]
+        files, logs_read = _session_files(root / "logs")
+        # Logs stand in for a missing sessions folder, never for one that could not be read.
+        if not os.path.lexists(sessions):
+            ledger_read = logs_read
     runs_started = 0
     counts_complete = True
     session_seen = False
@@ -283,7 +315,8 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             )
     recent = sorted(recent, key=lambda row: row["at"] or "", reverse=True)[:10]
     resets_at, retry, limited, used = None, None, None, None
-    usage = {"runs_started_24h": runs_started if counts_complete else None}
+    # Nothing listed is not zero runs. An empty folder that was listed is zero.
+    usage = {"runs_started_24h": runs_started if counts_complete and ledger_read else None}
     if latest_rl:
         at, rl = latest_rl
         primary = rl.get("primary") if isinstance(rl.get("primary"), dict) else rl
@@ -549,7 +582,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
 
 def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
     base = _path(config, "claude_projects", ".claude/projects")
-    files = _files(base, "**/*.jsonl")
+    files, folder_read = _session_files(base, ".jsonl")
     cutoff = now - dt.timedelta(minutes=10)
     active = 0
     checked = 0
@@ -587,6 +620,8 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
     else:
         # Same 10-minute window as active_sessions: an old transcript is not a live session.
         state, reason = "idle", "No recent session activity"
+    # Nothing listed, or no file readable, is not zero sessions. An empty folder is.
+    sessions_known = folder_read and (not files or checked)
     return _lane(
         "claude-code",
         "agent",
@@ -595,7 +630,7 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
         state,
         reason,
         _stamp(max(starts)) if starts else None,
-        usage={"active_sessions": active},
+        usage={"active_sessions": active if sessions_known else None},
         recent=[
             {"at": _stamp(t), "task": "Claude session", "outcome": "unknown", "duration_s": None}
             for t in sorted(recent_at, reverse=True)[:8]

@@ -126,6 +126,7 @@ from .probes_peers import PEER_MAX_BYTES as PEER_MAX_BYTES
 from .probes_peers import PEER_MAX_FILES as PEER_MAX_FILES
 from .probes_peers import PEER_SCAN_LIMIT as PEER_SCAN_LIMIT
 from .probes_peers import RELAYED_PLATFORMS as RELAYED_PLATFORMS
+from .probes_peers import _fresh_mac_replaces_legacy as _fresh_mac_replaces_legacy
 from .probes_peers import _legacy_mac_status as _legacy_mac_status
 from .probes_peers import _peer_link_age as _peer_link_age
 from .probes_peers import _peer_link_opened_path as _peer_link_opened_path
