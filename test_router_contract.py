@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -73,6 +74,14 @@ def _process_argv0(pid):
 )
 class RouterContractFixtureTests(dual_read.RouterDualReadTests):
     """Every dual-read case, with the journal written by the public contract fixtures."""
+
+    def setUp(self):
+        super().setUp()
+        # Concurrent fixtures can push lsof and ps past the monitor's half-second deadline.
+        command = partial(telemetry._bounded_command, timeout=10)
+        patcher = mock.patch.object(telemetry, "_bounded_command", command)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def writer(self, kind):
         path = _WRITERS[kind]

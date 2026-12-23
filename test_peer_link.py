@@ -2246,34 +2246,44 @@ class WindowsSecurity(PeerLinkCase):
             self.assertIn(PEER, store.load(), "trusted again once the registry answers")
 
     def test_windows_stale_load_cannot_revoke_a_newer_pairing(self):
-        # Load reads the old record, someone unpairs and re-pairs, load must not quarantine the new one.
         private = mock.Mock(return_value=(ME, [ME]))
         store = pl.TrustStore(self.folder)
         with as_windows(private):
             store.pin(PEER, "pc", "windows", b"o" * 32)
-            reading, proceed = pl.threading.Event(), pl.threading.Event()
+            FAKE_REGISTRY[PEER] = "superseded"  # the old record must be quarantined
+            reading, blocked = pl.threading.Event(), pl.threading.Event()
             real_unseal = pl._unseal
+            lock = pl._token_lock
+
+            class ObservedLock:
+                def __enter__(self):
+                    if not lock.acquire(blocking=False):
+                        blocked.set()
+                        lock.acquire()
+
+                def __exit__(self, *exc):
+                    lock.release()
 
             def slow_unseal(stored, purpose):
+                opened = real_unseal(stored, purpose)
                 reading.set()
-                proceed.wait(2)
-                return real_unseal(stored, purpose)
+                self.assertTrue(blocked.wait(5), "remove did not block behind load")
+                return opened
 
-            def repair():
-                reading.wait(2)
-                store.remove(PEER)
+            with (
+                mock.patch.object(pl, "_token_lock", ObservedLock()),
+                mock.patch.object(pl, "_unseal", slow_unseal),
+                ThreadPoolExecutor(max_workers=1) as pool,
+            ):
+                loader = pool.submit(store.load)
+                self.assertTrue(reading.wait(5))
+                removed = store.remove(PEER)
                 store.pin(PEER, "pc", "windows", b"n" * 32)
-
-            other = pl.threading.Thread(target=repair)
-            with mock.patch.object(pl, "_unseal", slow_unseal):
-                other.start()
-                loader = pl.threading.Thread(target=store.load)
-                loader.start()
-                time.sleep(0.3)
-                proceed.set()
-                loader.join(5)
-            other.join(5)
+                loaded = loader.result(timeout=5)
+            self.assertFalse(removed, "load should already have quarantined the stale record")
+            self.assertNotIn(PEER, loaded)
             self.assertEqual(store.load()[PEER]["key"], b"n" * 32, "the newer pairing survived")
+            self.assertEqual(store.quarantined, [PEER])
 
     def fake_winreg(self, values, fail_after=None, error=None):
         """A winreg stand-in: EnumValue(key, 0) returns the first remaining value, or raises OSError
