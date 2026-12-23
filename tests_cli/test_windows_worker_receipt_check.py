@@ -6,8 +6,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from agiw import fleet_router_client as router
 from agiw.windows_worker_receipt_check import (
     JOB_KIND,
+    LIMIT,
+    RECEIPT_BODY_LIMIT,
     evaluate,
     main,
     parse_receipt,
@@ -184,6 +187,46 @@ class JobReceiptCheckTests(unittest.TestCase):
             with self.subTest(version=version):
                 self.receipt["schema_version"] = version
                 self.assert_refused("SCHEMA_INVALID")
+
+    def test_job_cli_accepts_a_saved_receipt_the_client_accepts(self):
+        self.assertIs(router.RECEIPT_BODY_LIMIT, RECEIPT_BODY_LIMIT)
+        self.assertLess(LIMIT, RECEIPT_BODY_LIMIT)
+        receipt = dict(self.receipt)
+        receipt["artifact"] = {"name": "patch.diff", "content": "x" * (LIMIT + 1)}
+        raw = json.dumps(receipt, sort_keys=True).encode()
+        self.assertGreater(len(raw), LIMIT)
+        self.assertLessEqual(len(raw), RECEIPT_BODY_LIMIT)
+        args = [
+            "--mode",
+            "job",
+            "--expected-model",
+            "fixture-model",
+            "--expected-worker",
+            "dual-gpu-pc",
+            "--job-id",
+            "job-1",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td).resolve() / "receipt.json"
+            path.write_bytes(raw)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["--receipt", str(path), *args])
+            self.assertEqual(code, 0)
+            self.assertTrue(json.loads(out.getvalue())["valid"])
+            # Trailing spaces stay valid JSON, so only the size cap can reject this file.
+            over = raw + b" " * (RECEIPT_BODY_LIMIT + 1 - len(raw))
+            self.assertEqual(len(over), RECEIPT_BODY_LIMIT + 1)
+            self.assertEqual(parse_receipt(over), receipt)
+            path.write_bytes(over)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["--receipt", str(path), *args])
+            self.assertEqual(code, 2)
+            self.assertEqual(
+                json.loads(out.getvalue())["reason"],
+                "input-unreadable-unsafe-or-malformed",
+            )
 
 
 if __name__ == "__main__":
