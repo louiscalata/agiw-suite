@@ -15,7 +15,7 @@ os.mkfifo("fifo")
 seen = []
 previous = signal.signal(signal.SIGINT, lambda *args: seen.append(True))
 interrupt = threading.Timer(.05, os.kill, (os.getpid(), signal.SIGINT))
-writer = threading.Timer(.15, lambda: os.close(os.open("fifo", os.O_WRONLY | os.O_NONBLOCK)))
+writer = threading.Timer(.15, lambda: os.close(os.open("fifo", os.O_WRONLY)))
 try:
     interrupt.start()
     writer.start()
