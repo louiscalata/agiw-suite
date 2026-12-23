@@ -4,6 +4,7 @@ import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
 import copy
+import errno
 import fcntl
 import json
 import os
@@ -595,6 +596,27 @@ class OnlineCodeRepairTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "accepts no input"):
                 repair.launcher_runner(repair.ENTRY_READINESS, b"{}", 2)
 
+    def test_bounded_command_signals_after_exit_before_reaping(self):
+        finished = Path(self.temporary.name) / "finished"
+        command = [
+            sys.executable,
+            "-c",
+            f"import os,sys,time; os.close(1); time.sleep(0.05); open({str(finished)!r},'w').close(); sys.exit(7)",
+        ]
+        owner = repair._OwnerChildren()
+        signals = []
+
+        def record_signal(pid, sig):
+            signals.append((finished.exists(), owner._children[pid].returncode, sig))
+
+        with (
+            mock.patch.object(repair, "_current_owner", return_value=owner),
+            mock.patch.object(repair.os, "killpg", side_effect=record_signal),
+        ):
+            result = repair._run_bounded(command, None, 2)
+        self.assertEqual(signals, [(True, None, signal.SIGKILL)])
+        self.assertEqual(result.returncode, 7)
+
     def test_launcher_cleans_nested_child_after_normal_exit_and_timeout(self):
         script = Path(self.temporary.name) / "launcher"
         pid_path = Path(self.temporary.name) / "nested.pid"
@@ -836,15 +858,49 @@ class OnlineCodeRepairTests(unittest.TestCase):
             release.set()
             worker.join(1)
 
+    def test_cancel_skips_reaped_child_before_unregister(self):
+        owner = repair._OwnerChildren()
+        child = mock.Mock(pid=24680, returncode=None)
+        owner.register(child)
+        child.returncode = 0
+        with mock.patch.object(repair.os, "killpg") as killpg:
+            self.assertTrue(owner.cancel())
+        killpg.assert_not_called()
+
+    def test_cancel_accepts_a_child_its_worker_reaps_meanwhile(self):
+        for outcome in (True, ChildProcessError(errno.ECHILD, "reaped")):
+            with self.subTest(outcome=outcome):
+                owner = repair._OwnerChildren()
+                child = mock.Mock(pid=24680, returncode=None)
+                owner.register(child)
+
+                def exited(_pid, child=child, outcome=outcome):
+                    child.returncode = 0
+                    if isinstance(outcome, OSError):
+                        raise outcome
+                    return outcome
+
+                with (
+                    mock.patch.object(repair.os, "killpg", side_effect=PermissionError(errno.EPERM, "zombie")),
+                    mock.patch.object(repair, "_exited", exited),
+                    mock.patch.object(repair.os, "kill") as kill,
+                ):
+                    self.assertTrue(owner.cancel())
+                kill.assert_not_called()
+                self.assertFalse(owner.signal_failed)
+
     def test_cancel_signal_failure_is_reported_and_direct_child_is_tried(self):
         controller = repair.OnlineCodeRepair(lambda *_: idle(), nisi_pending_path=self.marker, l2_open=True)
-        child = mock.Mock(pid=24680)
+        child = mock.Mock(pid=24680, returncode=None)
         controller._owner_children.register(child)
         with controller._lock:
             controller._state["status"] = "running"
-        with mock.patch.object(repair.os, "killpg", side_effect=PermissionError):
+        with (
+            mock.patch.object(repair.os, "killpg", side_effect=PermissionError),
+            mock.patch.object(repair.os, "kill") as kill,
+        ):
             controller.cancel()
-        child.kill.assert_called_once_with()
+        kill.assert_called_once_with(child.pid, signal.SIGKILL)
         self.assertTrue(controller._owner_children.signal_failed)
         self.assertIn("could not be confirmed terminated", controller.read()["message"])
 
@@ -852,7 +908,8 @@ class OnlineCodeRepairTests(unittest.TestCase):
         script = prewarmed_script(Path(self.temporary.name) / "successful-owner", "print('ready')\n")
         with (
             mock.patch.object(repair, "LAUNCHER", script),
-            mock.patch.object(repair.os, "killpg", side_effect=PermissionError),
+            mock.patch.object(repair.os, "killpg", side_effect=PermissionError(errno.EPERM, "denied")),
+            mock.patch.object(repair, "_only_group_member", return_value=False),
         ):
             with self.assertRaisesRegex(OSError, "could not be confirmed terminated"):
                 repair.launcher_runner(repair.ROUTE_STATUS, None, 2)
@@ -1496,7 +1553,7 @@ class OnlineCodeRepairTests(unittest.TestCase):
 
     def test_fixed_lmstudio_start_command_is_loopback_only(self):
         process = mock.Mock()
-        process.wait.return_value = 0
+        process.poll.return_value = 0
         with (
             mock.patch.object(repair, "_find_lms", return_value="/owner/lms"),
             mock.patch.object(repair.subprocess, "Popen", return_value=process) as popen,
