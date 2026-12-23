@@ -93,10 +93,14 @@ from .probes_machines import MACHINE_REASONS as MACHINE_REASONS
 from .probes_machines import RELAYER_LABELS as RELAYER_LABELS
 from .probes_machines import _age_words as _age_words
 from .probes_machines import _iso_utc as _iso_utc
+from .probes_machines import _mac_report_groups as _mac_report_groups
 from .probes_machines import _machine_platform as _machine_platform
 from .probes_machines import _missing_machine as _missing_machine
+from .probes_machines import _newest_report as _newest_report
 from .probes_machines import _peer_machine as _peer_machine
 from .probes_machines import _shared_row_fields as _shared_row_fields
+from .probes_machines import chosen_mac_report as chosen_mac_report
+from .probes_machines import configured_mac_reports as configured_mac_reports
 from .probes_machines import machine_rows as machine_rows
 from .probes_memory import LANE_SERVER_LABEL as LANE_SERVER_LABEL
 from .probes_memory import MEMORY_LEVELS as MEMORY_LEVELS

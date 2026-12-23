@@ -172,6 +172,50 @@ def _missing_machine(platform: str, name: str | None, reason: str, detail: str) 
     }
 
 
+def _mac_report_groups(peers, want: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    named: list[dict[str, Any]] = []
+    legacy: list[dict[str, Any]] = []
+    for peer in peers or []:
+        if not isinstance(peer, dict) or peer.get("platform") != "macos":
+            continue
+        if short_host(peer.get("host")) == want:
+            named.append(peer)
+        elif peer.get("source") == "mac-status.json":
+            legacy.append(peer)
+    return named, legacy
+
+
+def _newest_report(reports: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return min(reports, key=lambda peer: peer.get("ageSeconds") or 0) if reports else None
+
+
+def configured_mac_reports(peers, want: str) -> list[dict[str, Any]]:
+    """Name-matched macOS reports, then mac-status.json.
+
+    The legacy file's host label is the fixed word mac, not the hosts.json name.
+    """
+    named, legacy = _mac_report_groups(peers, want)
+    return named + legacy
+
+
+def chosen_mac_report(peers, want: str | None) -> dict[str, Any] | None:
+    """The one report both Mac readers describe.
+
+    A fresh name match wins, then a fresh legacy file. Otherwise the newest
+    report is the last one, so the two readers do not cite different ages.
+    """
+    if not want:
+        return None
+    named, legacy = _mac_report_groups(peers, want)
+    fresh_named = [peer for peer in named if peer.get("fresh") is True]
+    if fresh_named:
+        return _newest_report(fresh_named)
+    fresh_legacy = [peer for peer in legacy if peer.get("fresh") is True]
+    if fresh_legacy:
+        return _newest_report(fresh_legacy)
+    return _newest_report(named + legacy)
+
+
 def machine_rows(
     *,
     host: str,
@@ -246,7 +290,7 @@ def machine_rows(
         )
         rows.append(_missing_machine("macos", None, reason, detail))
     else:
-        mac = next((p for p in records if p.get("platform") == "macos" and short_host(p.get("host")) == want), None)
+        mac = chosen_mac_report(records, want)
         reason = (peers_source or {}).get("refusalHosts", {}).get(want) or (peers_source or {}).get(
             "reason", "no-report"
         )
@@ -257,6 +301,9 @@ def machine_rows(
             if reason != "no-report"
             else "No report from the configured Mac on SharedChami; state unknown"
         )
+        if mac and mac.get("source") == "mac-status.json":
+            # That file always says "mac"; the row keeps the configured Mac's own name.
+            mac = {**mac, "host": want}
         rows.append(_peer_machine(mac, "macos", paired) if mac else _missing_machine("macos", mac_name, reason, detail))
     for record in records:
         if record.get("platform") == "windows" and short_host(record.get("host")) != short_host(host):

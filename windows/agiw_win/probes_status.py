@@ -168,15 +168,12 @@ def _snapshot_optional_evidence(data, known):
 def _snapshot_machine_evidence(data, known, inventory, unknown_lanes, activity):
     mac = data.get("macPeer")
     if isinstance(mac, dict) and mac.get("via") == "sharedchami" and "peers" in data:
+        # probes_machines imports MACHINE_REASON_CODES from this module.
+        from .probes_machines import chosen_mac_report
+
+        # mac-status.json is host "mac", not the hosts.json name. Publish the report the collector chose.
         want = short_host(mac.get("configuredName") or mac.get("name"))
-        matching = next(
-            (
-                peer
-                for peer in data.get("peers") or []
-                if peer.get("platform") == "macos" and short_host(peer.get("host")) == want
-            ),
-            None,
-        )
+        matching = chosen_mac_report(data.get("peers") or [], want)
         if not matching or matching.get("modelsComplete") is not True or matching.get("fresh") is not True:
             mac.update(loadedCount=None, models=[], detail="Mac model inventory unavailable or incomplete")
     if not known("agiw-peers"):

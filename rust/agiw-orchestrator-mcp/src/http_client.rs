@@ -1,10 +1,12 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MAX_LINE: usize = 65536;
 pub const MAX_HEADERS: usize = 100;
 pub(crate) const MAX_INTERIM_RESPONSES: usize = 100;
+// The readiness GET has a tighter budget than CPython's general response reader.
+const MAX_CONTINUE: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -15,12 +17,22 @@ pub struct Response {
 struct Reader {
     stream: TcpStream,
     failure: ErrorKind,
-    deadline: Option<std::time::Instant>,
+    deadline: Option<Instant>,
     buffer: Vec<u8>,
     closed: bool,
 }
 
 impl Reader {
+    fn new(stream: TcpStream, deadline: Option<Instant>) -> Self {
+        Self {
+            stream,
+            failure: ErrorKind::InvalidData,
+            deadline,
+            buffer: Vec::new(),
+            closed: false,
+        }
+    }
+
     // CPython 3.13, Lib/socket.py: SocketIO.readinto(b) with socket.settimeout(timeout)
     fn fill(&mut self) -> Option<bool> {
         if self.closed {
@@ -28,9 +40,7 @@ impl Reader {
         }
         if let Some(deadline) = self.deadline {
             self.stream
-                .set_read_timeout(Some(
-                    deadline.checked_duration_since(std::time::Instant::now())?,
-                ))
+                .set_read_timeout(Some(deadline.checked_duration_since(Instant::now())?))
                 .inspect_err(|error| self.failure = error.kind())
                 .ok()?;
         }
@@ -341,7 +351,8 @@ pub fn get(
     limit: usize,
 ) -> Option<Response> {
     let stream = send_get(host, host_header, port, path, headers_out, timeout).ok()?;
-    read_response(stream, limit, None).ok()
+    let mut reader = Reader::new(stream, None);
+    parse_response(&mut reader, limit, Some(timeout), |status, _| status == 200)
 }
 
 // CPython 3.13, Lib/urllib/request.py: def do_open(self, http_class, req, **http_conn_args)
@@ -372,7 +383,7 @@ pub(crate) fn send_get(
 pub(crate) fn read_response(
     stream: TcpStream,
     limit: usize,
-    deadline: Option<std::time::Instant>,
+    deadline: Option<Instant>,
 ) -> Result<Response, ErrorKind> {
     read_response_if(stream, limit, deadline, |status, _| status == 200)
 }
@@ -381,34 +392,35 @@ pub(crate) fn read_response(
 pub(crate) fn read_response_if(
     stream: TcpStream,
     limit: usize,
-    deadline: Option<std::time::Instant>,
+    deadline: Option<Instant>,
     read_body: impl FnOnce(u16, &[(String, String)]) -> bool,
 ) -> Result<Response, ErrorKind> {
-    let mut reader = Reader {
-        stream,
-        failure: ErrorKind::InvalidData,
-        deadline,
-        buffer: Vec::new(),
-        closed: false,
-    };
-    parse_response(&mut reader, limit, read_body).ok_or(reader.failure)
+    let mut reader = Reader::new(stream, deadline);
+    parse_response(&mut reader, limit, None, read_body).ok_or(reader.failure)
 }
 
-// telemetry.py: def _bounded_http(endpoint=None)
+// CPython 3.13, Lib/http/client.py: def begin(self)
 fn parse_response(
     reader: &mut Reader,
     limit: usize,
+    continue_timeout: Option<Duration>,
     read_body: impl FnOnce(u16, &[(String, String)]) -> bool,
 ) -> Option<Response> {
-    let mut remaining = MAX_INTERIM_RESPONSES;
+    let started = Instant::now();
+    let mut continues = 0;
     let (version, status) = loop {
         let (version, status) = read_status(reader)?;
         if status != 100 {
             break (version, status);
         }
+        continues += 1;
+        if continue_timeout
+            .is_some_and(|timeout| continues > MAX_CONTINUE || started.elapsed() > timeout)
+        {
+            return None;
+        }
         read_headers(reader)?;
-        remaining -= 1;
-        if remaining == 0 {
+        if continues == MAX_INTERIM_RESPONSES {
             return None;
         }
     };
@@ -444,19 +456,20 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    fn serve(raw: &'static [u8]) -> u16 {
+    fn serve(raw: &[u8]) -> u16 {
+        let raw = raw.to_vec();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut request = [0u8; 4096];
             drop(stream.read(&mut request));
-            stream.write_all(raw).expect("respond");
+            stream.write_all(&raw).expect("respond");
         });
         port
     }
 
-    fn fetch(raw: &'static [u8]) -> Option<Response> {
+    fn fetch(raw: &[u8]) -> Option<Response> {
         let port = serve(raw);
         get(
             "127.0.0.1",
@@ -492,6 +505,14 @@ mod tests {
             302
         );
         assert_eq!(fetch(b"garbage\r\n\r\n"), None);
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+        for count in [1, 8] {
+            let wire = interim.repeat(count) + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+            let body = fetch(wire.as_bytes()).expect("continue").body;
+            assert_eq!(body, b"{}", "{count}");
+        }
+        let flood = interim.repeat(9) + "HTTP/1.1 200 OK\r\n\r\n";
+        assert_eq!(fetch(flood.as_bytes()), None);
     }
 
     #[test]

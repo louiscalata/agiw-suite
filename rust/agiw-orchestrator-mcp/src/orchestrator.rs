@@ -1271,6 +1271,28 @@ pub fn parser(home: impl Into<PyStr>) -> ArgumentParser {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_result_removed_before_it_is_resolved_is_absent() {
+        let (server, root) = orchestrator();
+        let results = server.results();
+        let path = results.join("task.md");
+        let lookup = |id: &str| server.safe_result_path(&PyStr::from(id), ".md").unwrap();
+        std::fs::create_dir(&results).unwrap();
+        std::fs::write(&path, "done").unwrap();
+        assert_eq!(lookup("task"), Some(path.canonicalize().unwrap()));
+        assert!(lookup("missing/task").is_none());
+
+        let outside = root.join("task.md");
+        std::fs::rename(&path, &outside).unwrap();
+        assert!(lookup("task").is_none());
+        assert!(lookup("../task").is_none());
+        std::fs::remove_dir(&results).unwrap();
+        assert!(lookup("task").is_none());
+        assert!(lookup("../task").is_none());
+        std::fs::remove_file(outside).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
     fn parse(text: &str) -> Value {
         match json::loads(text, json::LOADS) {
             Parsed::Value(v) => v,

@@ -10,7 +10,7 @@ from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agiw_win import probes
 from agiw_win.collect import Collector
-from agiw_win.server import Handler
+from agiw_win.server import Handler, SnapshotStore
 
 
 class NoLaneProcesses:
@@ -154,6 +154,37 @@ class MacPeerEvidence(unittest.TestCase):
                 "reason": "This Windows dashboard monitors models only. Load and unload are unavailable.",
             },
         )
+
+    def test_published_snapshot_keeps_legacy_mac_models(self):
+        import datetime as dt
+
+        self.hosts_path.write_text(json.dumps({"mac": {"hostname": "studio.local"}}), encoding="utf-8")
+        status = self.share / "llm-lab" / "status" / "mac-status.json"
+        status.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "host": "mac",
+                    "observedAt": dt.datetime.fromtimestamp(self.now, dt.timezone.utc).isoformat(),
+                    "health": "ok",
+                    "models": [{"id": "studio-model", "host": "mac", "loadedState": "loaded"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        snapshot = self.collector.collect()
+        mac = snapshot["macPeer"]
+        self.assertEqual(
+            (mac["state"], mac["configuredName"], mac["linkSource"], mac["loadedCount"]),
+            ("linked", "studio.local", "mac-status.json", 1),
+        )
+        self.assertEqual(mac["models"], [{"id": "studio-model", "state": "loaded"}])
+        store = SnapshotStore()
+        store.publish(snapshot)
+        published = store.snapshot["macPeer"]
+        self.assertEqual(published["loadedCount"], 1)
+        self.assertEqual(published["models"], [{"id": "studio-model", "state": "loaded"}])
+        self.assertNotEqual(published["detail"], "Mac model inventory unavailable or incomplete")
 
     def test_configured_name_names_the_mac_with_or_without_its_report(self):
         for host, expected, reason in (("test-mac", "linked", None), ("other-mac", "unknown", "no-report")):

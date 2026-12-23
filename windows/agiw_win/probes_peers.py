@@ -317,13 +317,6 @@ def _peer_report_entries(directory: Path, refused):
 def _peer_presence_summary(peers, scan_complete, truncated, refused, refusals, refusal_hosts):
     peers.sort(key=lambda p: p["ageSeconds"])
     fresh = [p for p in peers if p["fresh"]]
-    detail = (
-        f"{len(fresh)} reported ({', '.join(p['host'] for p in fresh)}; unsigned share files, not verified)"
-        if fresh
-        else "No AGIW peer has published in the last 30 s"
-        if scan_complete
-        else "Peer presence unknown; folder scan unavailable or incomplete"
-    )
     if truncated:
         refused("scan-truncated")
     detail = (

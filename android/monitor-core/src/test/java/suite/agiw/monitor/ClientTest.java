@@ -95,6 +95,20 @@ public final class ClientTest {
             Board lane = Board.read(mismatch, Instant.now());
             check(lane.lane.equals("MISMATCH"), "mismatch " + lane.lane);
             check(lane.process.equals("IDLE"), "inventory is not live " + lane.process);
+            String deepMismatch = "{\"schemaVersion\":1,\"observedAt\":\"" + Instant.now()
+                    + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsWorker\":{\"lanes\":{"
+                    + "\"fast\":{\"model\":\"same\",\"servedModel\":\"same\",\"up\":true},"
+                    + "\"deep\":{\"model\":\"a\",\"servedModel\":\"b\",\"up\":true}}}}";
+            check(Board.read(deepMismatch, Instant.now()).lane.equals("MISMATCH"), "deep mismatch is visible");
+            String deepNotReady = "{\"schemaVersion\":1,\"observedAt\":\"" + Instant.now()
+                    + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsWorker\":{\"lanes\":{"
+                    + "\"fast\":{\"model\":\"same\",\"servedModel\":\"same\"},"
+                    + "\"deep\":{\"up\":true}}}}";
+            check(Board.read(deepNotReady, Instant.now()).lane.equals("NOT READY"), "deep not-ready outranks a fast name");
+            String namedOnly = "{\"schemaVersion\":1,\"observedAt\":\"" + Instant.now()
+                    + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsWorker\":{\"lanes\":{"
+                    + "\"fast\":{\"model\":\"same\",\"servedModel\":\"same\"}}}}";
+            check(Board.read(namedOnly, Instant.now()).lane.equals("INVENTORY"), "a name without activity stays inventory");
             check(Board.read("", Instant.now()).process.equals("UNKNOWN"), "empty");
             check(Board.read("{}", Instant.now()).process.equals("UNKNOWN"), "object");
             check(Board.read("[]", Instant.now()).process.equals("UNKNOWN"), "array");

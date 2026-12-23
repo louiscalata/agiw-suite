@@ -998,3 +998,19 @@ impl Probes {
         read(&fields, level.as_ref(), percent)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_swapusage_digits_overflow() {
+        let text = format!("total = {} used = 0", "9".repeat(400));
+        assert_eq!(parse_swapusage_text(&text), Err("OVERFLOWERROR"));
+        assert_eq!(swap(&[], &text), Err("OVERFLOWERROR"));
+
+        let text = format!("total = {} used = 0", "9".repeat(20));
+        assert_eq!(parse_swapusage_text(&text), Err("VALUEERROR"));
+        assert_eq!(swap(&[], &text), Ok(None));
+    }
+}
