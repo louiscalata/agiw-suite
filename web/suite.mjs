@@ -49,7 +49,7 @@ export function renderModel(json, now = Date.now(), feedStale = false) {
       tok: value(metrics.tok_s, stale), slots: pair(metrics.slots_busy, metrics.slots_total), queue: value(metrics.queue, stale),
       counts: pair(metrics.requests, metrics.errors), p95: value(metrics.p95_latency_s, stale),
       rate: stale ? UNKNOWN : formatRetry(lane.rate_limit, now, lane.observed_at),
-      usage: stale || lane.usage == null ? UNKNOWN : [lane.usage.runs_started_24h == null ? null : `${lane.usage.runs_started_24h} runs/24h`, lane.usage.used_percent == null ? null : `${lane.usage.used_percent}% used`].filter(Boolean).join(' · ') || UNKNOWN,
+      usage: stale || lane.usage == null ? UNKNOWN : [lane.usage.runs_started_24h == null ? null : `${lane.usage.runs_started_24h} runs/24h`, lane.usage.active_sessions == null ? null : `${lane.usage.active_sessions} sessions`, lane.usage.used_percent == null ? null : `${lane.usage.used_percent}% used`].filter(Boolean).join(' · ') || UNKNOWN,
       age: humanAge(age), stale,
       recent: Array.isArray(lane.recent) ? lane.recent : []};
   });

@@ -146,11 +146,21 @@ test('stale feed hides all readings and stale lane chip state', () => {
   assert.equal(view.tiers[0].lanes[0].state, 'unknown');
 });
 
+test('null session counts render unknown and a counted zero stays zero', () => {
+  const usage = row => renderModel({lanes:[{id:'lane', label:'Lane', usage:row, state:'unknown'}]}, now).lanes[0].usage;
+  assert.equal(usage({runs_started_24h: null}), 'unknown');
+  assert.equal(usage({runs_started_24h: 0}), '0 runs/24h');
+  assert.equal(usage({active_sessions: null}), 'unknown');
+  assert.equal(usage({active_sessions: 0}), '0 sessions');
+  assert.equal(usage({runs_started_24h: null, used_percent: 3}), '3% used');
+});
+
 test('live null-heavy samples retain usage counters without inventing metrics', () => {
   const view = renderModel(live, Date.parse('2026-11-30T21:06:26Z'));
   const codex = view.lanes.find(lane => lane.id === 'codex-cli');
   assert.equal(codex.tok, 'unknown'); assert.equal(codex.model, 'unknown');
   assert.equal(codex.usage, '3 runs/24h · 3% used'); assert.match(codex.rate, /^ok 3% \(resets/);
+  assert.equal(view.lanes.find(lane => lane.id === 'claude-code').usage, '2 sessions');
   assert.equal(codex.state, 'up');
   assert.equal(view.lanes.find(lane => lane.id === 'jev').age, '22m');
   assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').state, 'up');

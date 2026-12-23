@@ -15,7 +15,7 @@ from typing import Any
 
 from . import buildinfo
 from .jsonutil import loads_strict
-from .probes_common import IS_WINDOWS, PEER_FUTURE_SKEW, _number, _source, _string, read_json
+from .probes_common import IS_WINDOWS, PEER_FUTURE_SKEW, _number, _source, _string, read_json, short_host
 from .probes_publish import _handle_is_reparse, _platform_directory_symlink, is_link_or_junction
 from .probes_status import STATUS_LOADED_STATES, pc_status
 
@@ -369,6 +369,22 @@ def _peer_presence_summary(peers, scan_complete, truncated, refused, refusals, r
     }
 
 
+def _fresh_mac_replaces_legacy(peers: list[dict[str, Any]], share_root: Path) -> bool:
+    """Whether a fresh report already stands in for mac-status.json.
+
+    With no configured name, any fresh macOS report does. Otherwise only the
+    configured Mac's own report does, compared the same way as the machine row.
+    """
+    fresh = [peer for peer in peers if peer.get("platform") == "macos" and peer.get("fresh") is True]
+    if not fresh:
+        return False
+    name, reason = configured_mac_identity(share_root)
+    want = short_host(name) if reason == "configured" else None
+    if want is None:
+        return True
+    return any(short_host(peer.get("host")) == want for peer in fresh)
+
+
 def read_peers(share_root: Path, self_host: str, now: float) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Every other AGIW instance that has published presence, newest first, plus the Mac's status file."""
     peers: list[dict[str, Any]] = []
@@ -415,11 +431,16 @@ def read_peers(share_root: Path, self_host: str, now: float) -> tuple[list[dict[
             seen_hosts.add(peer["host"].lower())
             peer["verified"] = False  # unsigned share report; authenticated peers arrive with the pairing protocol
             peers.append(peer)
-    if not any(p["platform"] == "macos" and p["fresh"] for p in peers):
+    if not _fresh_mac_replaces_legacy(peers, share_root):
         legacy = _legacy_mac_status(share_root, now, on_refusal=refused)
         if legacy:
-            # Every candidate is stale here; show whichever report for that host is newest.
-            same = [peer for peer in peers if peer["host"].lower() == legacy["host"].lower()]
+            # Show whichever report with this file's host label is newest. A fresh Mac here is another Mac.
+            same = [
+                peer
+                for peer in peers
+                if peer["host"].lower() == legacy["host"].lower()
+                and not (peer["fresh"] and peer["platform"] == "macos")
+            ]
             if all(legacy["ageSeconds"] <= peer["ageSeconds"] for peer in same):
                 peers = [peer for peer in peers if peer not in same]
                 peers.append(legacy)
