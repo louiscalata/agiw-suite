@@ -1664,12 +1664,44 @@ _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][
 _WORD_BREAK = set(" \t\r\n;&|()<>")
 
 
-def _shell_text(command: str) -> str:
+def _input_substitutions(text: str) -> Iterator[str]:
+    """Only substitutions run inside expanding input. Literal lines are data."""
+    end = quote = ""
+    escaped = False
+    level = start = 0
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif not end:
+            if ch == "`":
+                end, start = ch, i + 1
+            elif ch == "$" and text.startswith("$(", i):
+                end, start = ")", i + 2
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch == end:
+            if level:
+                level -= 1
+            if not level:
+                yield text[start:i]
+                end = ""
+        elif end == ")" and ch == "(":
+            level += 1
+        elif end == ")" and ch in "'\"":
+            quote = ch
+
+
+def _shell_text(command: str, *, expand: bool = False) -> str:
     """The command without what bash never runs: comments (a '#' that starts an unquoted word, to
     the end of its line), heredoc bodies (up to the delimiter line) and backslash-newline line
     continuations. Quotes are kept for shlex; newlines still separate commands."""
     out: list[str] = []
-    pending: list[tuple[str, bool]] = []  # heredoc delimiters whose bodies start after this line
+    pending: list[tuple[str, bool, bool]] = []
+    substitutions = []
+    quote_start = 0
     quote = ""  # "'", '"' or "$'"
     word_start = True
     i, n = 0, len(command)
@@ -1690,6 +1722,8 @@ def _shell_text(command: str) -> str:
             out.append(ch)
             i += 1
             if ch == quote[-1]:
+                if expand and quote == '"':
+                    substitutions.extend(_input_substitutions(command[quote_start : i - 1]))
                 quote, word_start = "", False
             continue
         if ch == "\\" and i + 1 < n:
@@ -1702,11 +1736,21 @@ def _shell_text(command: str) -> str:
             end = command.find("\n", i)
             i = n if end < 0 else end
             continue
+        if expand and command.startswith("<<<", i):
+            out.append(" <<< ")
+            i += 3
+            word_start = True
+            continue
         if ch == "<" and command.startswith("<<", i) and not command.startswith("<<<", i):
             match = _HEREDOC.match(command, i)
             if match:
                 word = next(group for group in match.groups()[1:] if group is not None)
-                pending.append((word, match.group(1) == "-"))
+                unquoted = (
+                    match.group(4) is not None
+                    and "\\" not in match.group()
+                    and (match.end() == n or command[match.end()] in _WORD_BREAK)
+                )
+                pending.append((word, match.group(1) == "-", unquoted))
                 out.append(" ; ")
                 i = match.end()
                 word_start = True
@@ -1715,16 +1759,20 @@ def _shell_text(command: str) -> str:
             out.append(ch)
             i += 1
             word_start = True
-            for word, strip_tabs in pending:
+            for word, strip_tabs, unquoted in pending:
+                start = i
                 while i < n:
                     end = command.find("\n", i)
                     line = command[i:] if end < 0 else command[i:end]
                     i = n if end < 0 else end + 1
                     if (line.lstrip("\t") if strip_tabs else line) == word:
                         break
+                if expand and unquoted:
+                    substitutions.extend(_input_substitutions(command[start:i]))
             pending = []
             continue
         if ch in "'\"":
+            quote_start = i + 1
             quote = "$'" if ch == "'" and out and out[-1].endswith("$") else ch
             out.append(ch)
             i += 1
@@ -1733,11 +1781,11 @@ def _shell_text(command: str) -> str:
         out.append(ch)
         i += 1
         word_start = ch in _WORD_BREAK
-    return "".join(out)
+    return "\n".join(["".join(out), *substitutions])
 
 
-def _simple_commands(command: str) -> Iterator[list[str]]:
-    text = _shell_text(command).replace("\n", " ; ")
+def _simple_commands(command: str, *, expand: bool = False) -> Iterator[list[str]]:
+    text = _shell_text(command, expand=expand).replace("\n", " ; ")
     lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""  # comments were removed above, the way bash reads them
@@ -1747,8 +1795,19 @@ def _simple_commands(command: str) -> Iterator[list[str]]:
         if len(tokens) > 4096:
             raise ValueError("hook command exceeds token limit")
     current: list[str] = []
+    redirect = False
     for token in tokens:
-        if token and all(ch in _OPERATOR_CHARS for ch in token):
+        operator = token and all(ch in _OPERATOR_CHARS for ch in token)
+        if redirect:
+            redirect = False
+            if not operator:
+                continue
+        if expand and token in ("<", ">", ">>", "<<<", "<>", ">|", ">&", "<&", "&>", "&>>"):
+            if current and current[-1].isascii() and current[-1].isdigit():
+                current.pop()
+            redirect = True
+            continue
+        if operator:
             if current:
                 yield current
             current = []
@@ -1861,7 +1920,7 @@ def _docker_match(base: str, args: list[str]) -> Optional[tuple[str, str]]:
     return None
 
 
-def _match_simple(tokens: list[str], depth: int) -> Optional[tuple[str, str]]:
+def _match_simple(tokens: list[str], depth: int, expand: bool) -> Optional[tuple[str, str]]:
     i = 0
     while i < len(tokens):
         word = tokens[i].lstrip("`$")
@@ -1877,6 +1936,22 @@ def _match_simple(tokens: list[str], depth: int) -> Optional[tuple[str, str]]:
                 i += 1
                 if option == "--":
                     break
+                if (
+                    expand
+                    and base == "env"
+                    and (option.startswith("-S") or option.startswith("--split-string=") or option == "--split-string")
+                ):
+                    if option in ("-S", "--split-string"):
+                        if i == len(tokens):
+                            return None
+                        operand = tokens[i]
+                        i += 1
+                    else:
+                        operand = option[2:] if option.startswith("-S") else option.split("=", 1)[1]
+                    words = shlex.split(operand)
+                    if depth >= 3 or len(words) + len(tokens) - i > 4096:
+                        raise ValueError("hook command exceeds split-string limit")
+                    return _match_simple(["env", *words, *tokens[i:]], depth + 1, expand)
                 if option in takes_value:
                     i += 1  # `nice -n 10`, `timeout -s KILL`, `sudo -u NAME`
             if base in ("timeout", "gtimeout") and i < len(tokens):
@@ -1894,7 +1969,7 @@ def _match_simple(tokens: list[str], depth: int) -> Optional[tuple[str, str]]:
             if arg.startswith("-") and not arg.startswith("--") and "c" in arg:
                 if depth >= 3:
                     raise ValueError("hook command exceeds shell depth limit")
-                return _match_command(args[index + 1], depth + 1)
+                return _match_pass(args[index + 1], depth + 1, expand)
         return None
     # eval re-reads its joined operands as shell text; xargs runs its operands as a command.
     # Both nest like `sh -c` and share its depth limit.
@@ -1908,8 +1983,8 @@ def _match_simple(tokens: list[str], depth: int) -> Optional[tuple[str, str]]:
         if depth >= 3:
             raise ValueError("hook command exceeds shell depth limit")
         if base == "eval":
-            return _match_command(" ".join(nested), depth + 1)
-        return _match_simple(nested, depth + 1)
+            return _match_pass(" ".join(nested), depth + 1, expand)
+        return _match_simple(nested, depth + 1, expand)
     if base in ("docker", "docker-compose"):
         return _docker_match(base, args)
     # Other supported clients use help only to print information and exit.
@@ -1947,11 +2022,27 @@ def _match_simple(tokens: list[str], depth: int) -> Optional[tuple[str, str]]:
 def _match_command(command: Any, depth: int = 0) -> Optional[tuple[str, str]]:
     if not isinstance(command, str):
         return None
+    original = _match_pass(command, depth, False)
+    if not any(marker in command for marker in ("<", ">", "-S", "--split-string")):
+        return original
+    # Keep all original matches, including commands exposed by splitting on redirects.
+    try:
+        extra = _match_pass(command, depth, True)
+    except ValueError:
+        if original is None:
+            raise
+        return original
+    if extra and (not original or HOOK_NEEDS[extra[1]][0] > HOOK_NEEDS[original[1]][0]):
+        return extra
+    return original
+
+
+def _match_pass(command: str, depth: int, expand: bool) -> Optional[tuple[str, str]]:
     if len(command) > 64 << 10:
         raise ValueError("hook command exceeds size limit")
     strongest = None
-    for tokens in _simple_commands(command):
-        found = _match_simple(tokens, depth)
+    for tokens in _simple_commands(command, expand=expand):
+        found = _match_simple(tokens, depth, expand)
         if found is not None and (strongest is None or HOOK_NEEDS[found[1]][0] > HOOK_NEEDS[strongest[1]][0]):
             strongest = found
     return strongest
