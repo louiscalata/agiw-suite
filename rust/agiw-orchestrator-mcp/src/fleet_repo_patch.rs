@@ -2367,7 +2367,11 @@ pub fn execute_job(
         PatchSource::Custom(patcher) => run(payload, patcher, execution)?,
         PatchSource::Chat(mut chat) => {
             let spec = validate_spec_detailed(payload, execution.allow_local_source)?;
-            chat.timeout = integer(field(&spec, "timeout_seconds")).expect("timeout");
+            if chat.timeout == 0 {
+                chat.timeout = integer(field(&spec, "timeout_seconds")).expect("timeout");
+            } else if chat.timeout > pilot::MAX_MODEL_TIMEOUT_S as usize {
+                return Err(refusal("TIMEOUT_REFUSED"));
+            }
             run(payload, &mut chat_patcher(chat)?, execution)?
         }
     };

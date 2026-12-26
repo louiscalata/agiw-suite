@@ -257,6 +257,7 @@ pub struct Worker {
     receipt_dir: PathBuf,
     report_store: Value,
     timeout: Value,
+    use_patch_timeout: bool,
     disable_thinking: Value,
     tokens: Value,
     format: Value,
@@ -313,7 +314,18 @@ impl Worker {
         let id = id.as_str().ok_or_else(|| refused("UNKNOWN_WORKER_ID"))?;
         pilot::check_worker_id(root, id)?;
         let base_url = pilot::endpoint(model_endpoint)?;
-        let timeout = pilot::model_timeout_s(root, id, non_null(options, "model_timeout_s"))?;
+        let configured = match non_null(options, "model_timeout_s") {
+            Some(t) => Some(t.clone()),
+            None => pilot::lane_defaults(root, id, None)?
+                .get("model_timeout_s")
+                .cloned(),
+        };
+        let default_timeout = Value::integer(pilot::DEFAULT_MODEL_TIMEOUT_S.into());
+        let timeout = pilot::model_timeout_s(
+            root,
+            id,
+            Some(configured.as_ref().unwrap_or(&default_timeout)),
+        )?;
         let tokens = pilot::max_tokens(root, id, non_null(options, "max_tokens"))?;
         let format = pilot::response_format(root, id, non_null(options, "response_format"))?;
         let mode = pilot::request_mode(root, id, non_null(options, "request_mode"))?;
@@ -344,6 +356,7 @@ impl Worker {
             receipt_dir: paths.receipt_dir.to_owned(),
             report_store: field(options, "report_store"),
             timeout: Value::integer(timeout.into()),
+            use_patch_timeout: configured.is_none(),
             disable_thinking: Value::Bool(
                 options.get("disable_thinking") == Some(&Value::Bool(true)),
             ),
@@ -461,21 +474,27 @@ impl Worker {
         }
         let _slot = BusySlot(&self.busy);
         let started = self.services.time();
-        let timeout = pilot::model_timeout_s(
-            &self.root,
-            &self.worker_id,
-            job.get("model_timeout_s")
-                .or(Some(&self.timeout))
-                .filter(|v| **v != Value::Null),
-        )?;
+        let program = text(job.get("program")).ok_or_else(|| refused("PROGRAM_REFUSED"))?;
+        let repo = program == patch::PROGRAM;
+        let patch_default = Value::integer(600);
+        let selected = if repo && non_null(job, "model_timeout_s").is_none() {
+            if self.use_patch_timeout {
+                job.get("payload")
+                    .and_then(|p| p.get("timeout_seconds"))
+                    .unwrap_or(&patch_default)
+            } else {
+                &self.timeout
+            }
+        } else {
+            job.get("model_timeout_s").unwrap_or(&self.timeout)
+        };
+        let timeout = pilot::model_timeout_s(&self.root, &self.worker_id, Some(selected))?;
         let timeout = Value::integer(timeout.into());
         let chosen = |key: &str, default: &Value| non_null(job, key).unwrap_or(default).clone();
         let disable = chosen("disable_thinking", &self.disable_thinking);
         let tokens = chosen("max_tokens", &self.tokens);
         let format = chosen("response_format", &self.format);
         let mode = chosen("request_mode", &self.mode);
-        let program = text(job.get("program")).ok_or_else(|| refused("PROGRAM_REFUSED"))?;
-        let repo = program == patch::PROGRAM;
         let mut kwargs = Value::object(vec![
             ("model_endpoint", Value::string(&self.endpoint)),
             ("model", Value::string(&self.model)),
@@ -484,6 +503,7 @@ impl Worker {
         ]);
         let reply = if repo {
             kwargs.set("allow_local_source", Value::Bool(self.allow_local_source));
+            kwargs.set("model_timeout_s", timeout.clone());
             kwargs.set("max_tokens", tokens.clone());
             self.services.repo_patch(
                 job.get("payload")

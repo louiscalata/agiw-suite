@@ -25,6 +25,7 @@ const ID: &str = fleet::WORKERS[1];
 struct Fake {
     case: J,
     nested: OnceLock<Weak<Handler>>,
+    patch_timeout: OnceLock<J>,
 }
 
 // windows_worker.py: def _validate_job(self, job)
@@ -62,6 +63,7 @@ impl Fake {
         Self {
             case: case.clone(),
             nested: OnceLock::new(),
+            patch_timeout: OnceLock::new(),
         }
     }
 }
@@ -130,6 +132,9 @@ impl Services for Fake {
     fn repo_patch(&self, payload: &J, kwargs: &J, analysis: Option<&Analysis>) -> JobResult {
         assert!(payload.contains_key("repo"));
         assert!(kwargs.contains_key("max_tokens"));
+        self.patch_timeout
+            .set(kwargs.get("model_timeout_s").unwrap().clone())
+            .unwrap();
         assert_eq!(
             analysis.is_some(),
             self.case.get("options").unwrap().contains_key("jev_task")
@@ -403,6 +408,9 @@ fn job(case: &J) -> Result<J, FleetError> {
             .unwrap_or_else(raised),
         worker.run_job(request).unwrap_or_else(raised),
     ];
+    if let Some(timeout) = services.patch_timeout.get() {
+        assert_eq!(results.last().unwrap().get("modelTimeoutS"), Some(timeout));
+    }
     if let Some(J::String(path)) = results.last().unwrap().get("receiptPath") {
         let path = path.as_str().expect("UTF-8 fixture path");
         let bytes = fs::read_to_string(path).expect("published");
@@ -663,6 +671,50 @@ fn jev_route() -> J {
 }
 
 #[test]
+fn repo_patch_timeout_precedence() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-timeout-").unwrap());
+    let lane = "monterey-mac-pro";
+    for (id, configured, job_timeout, payload_timeout, expected) in [
+        ("m5-macbook-pro", None, None, None, 600),
+        ("dual-gpu-pc", None, None, Some(120), 120),
+        (lane, None, None, Some(120), 840),
+        (lane, Some(30), None, Some(120), 30),
+        (lane, Some(20), Some(10), Some(120), 10),
+    ] {
+        let mut case = fixture(&temp.0);
+        case.set("id", J::string(id));
+        let mut request = sample_job();
+        let mut route = request.get("route").unwrap().clone();
+        route.set("worker", J::string(id));
+        request.set("route", route);
+        request.set("program", J::string("repo-patch"));
+        let mut payload = repo_payload();
+        if let Some(t) = payload_timeout {
+            payload.set("timeout_seconds", J::integer(t));
+        }
+        request.set("payload", payload);
+        if let Some(t) = configured {
+            case.set(
+                "options",
+                J::object(vec![("model_timeout_s", J::integer(t))]),
+            );
+        }
+        if let Some(t) = job_timeout {
+            request.set("model_timeout_s", J::integer(t));
+        }
+        case.set("job", request);
+        let J::Array(ref results) = job(&case).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            results[5].get("modelTimeoutS"),
+            Some(&J::integer(expected)),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 // windows_worker.py: def run_job(self, job)
 fn execution() {
     let temp = l18::Temp(urandom::mkdtemp("worker-job-").expect("mkdtemp"));
@@ -696,6 +748,9 @@ fn execution() {
                 job.set("program", J::string("repo-patch"));
                 if which != 7 {
                     job.set("payload", repo_payload());
+                }
+                if which == 8 {
+                    job.set("model_timeout_s", J::integer(10));
                 }
                 reply.set("artifact", J::string("diff"));
                 reply.set("git_stderr", J::string("fixture"));

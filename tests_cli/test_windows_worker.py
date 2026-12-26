@@ -468,6 +468,7 @@ class WorkerTests(unittest.TestCase):
         receipt = self.worker(execute=self.fake_success()).run_job(self.job())
         self.assertEqual(receipt["outcome"], "COMPLETED")
         self.assertNotIn("jevPost", receipt)
+        self.assertEqual(receipt["modelTimeoutS"], 30)
 
     def test_preview_jev_post_uses_jev_task_cli(self):
         script = self.root / "fake_jev_task.py"
@@ -526,7 +527,7 @@ class WorkerTests(unittest.TestCase):
             raise RuntimeError("analyzer exploded")
 
         worker = self.worker(execute=self.fake_success())
-        worker._jev_analyzers = (lambda _t: {"status": "ok", "plan": "direct"}, boom)
+        worker._jev_analyzers = lambda: (lambda _t: {"status": "ok", "plan": "direct"}, boom)
         receipt = worker.run_job(self.job(program="tiny-arithmetic.mjs"))
         self.assertEqual(receipt["outcome"], "COMPLETED")
         self.assertEqual(receipt["jevPost"]["status"], "unavailable")
@@ -538,7 +539,7 @@ class WorkerTests(unittest.TestCase):
             raise TimeoutError("jev-task post timed out")
 
         worker = self.worker(execute=self.fake_success())
-        worker._jev_analyzers = (lambda _t: {"status": "ok", "plan": "direct"}, timeout)
+        worker._jev_analyzers = lambda: (lambda _t: {"status": "ok", "plan": "direct"}, timeout)
         receipt = worker.run_job(self.job(program="tiny-extraction.mjs"))
         self.assertEqual(receipt["outcome"], "COMPLETED")
         self.assertEqual(receipt["jevPost"]["status"], "unavailable")
@@ -549,7 +550,7 @@ class WorkerTests(unittest.TestCase):
             raise RuntimeError("fixture failure")
 
         worker = self.worker(execute=failing)
-        worker._jev_analyzers = (
+        worker._jev_analyzers = lambda: (
             lambda _t: {"status": "ok", "plan": "direct"},
             lambda _t: {"status": "ok", "verdict": "READY"},
         )
@@ -581,7 +582,7 @@ class WorkerTests(unittest.TestCase):
                 },
             )
         )
-        worker._jev_analyzers = (
+        worker._jev_analyzers = lambda: (
             lambda _t: {"status": "ok", "plan": "direct"},
             lambda _t: {"status": "ok", "verdict": "OK"},
         )
@@ -589,6 +590,82 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(receipt["outcome"], "FAILED")
         self.assertEqual(receipt["jevPost"]["status"], "ok")
         self.assertEqual(receipt["jevPost"]["verdict"], "FLAGGED")
+
+
+class RepoPatchJobTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = temp.name
+        self.route = {"worker": "m5-macbook-pro", "preanalysis": "local", "reason": "strict-local"}
+        self.job = {
+            "job_id": "patch",
+            "route": self.route,
+            "program": "repo-patch",
+            "payload": {
+                "repo": "github.com/example/project",
+                "commit": COMMIT,
+                "allowlist": ["README.md"],
+                "task": "Fix typo",
+                "max_diff_bytes": 1024,
+            },
+        }
+
+    def worker(self, **kwargs):
+        return ww.Worker("m5-macbook-pro", "fixture", ENDPOINT, self.directory, commit=lambda: COMMIT, **kwargs)
+
+    def test_model_timeout_matches_patcher_and_receipt(self):
+        mac = "m5-macbook-pro"
+        lane = "monterey-mac-pro"
+        for worker_id, override, job_timeout, payload_timeout, timeout in (
+            (mac, None, None, None, 600),
+            ("dual-gpu-pc", None, None, 120, 120),
+            (lane, None, None, 120, 840),
+            (lane, 30, None, 120, 30),
+            (mac, 20, None, None, 20),
+            (lane, 20, 10, 120, 10),
+        ):
+            worker = ww.Worker(
+                worker_id, "fixture", ENDPOINT, self.directory, model_timeout_s=override, commit=lambda: COMMIT
+            )
+            payload = self.job["payload"].copy()
+            if payload_timeout is not None:
+                payload["timeout_seconds"] = payload_timeout
+            job = dict(self.job, route=dict(self.route, worker=worker_id), payload=payload)
+            if job_timeout is not None:
+                job["model_timeout_s"] = job_timeout
+            with (
+                self.subTest(worker=worker_id, timeout=timeout),
+                patch.object(ww.fleet_repo_patch, "chat_patcher") as patcher,
+                patch.object(ww.fleet_repo_patch, "run", side_effect=RuntimeError("stop before checkout")),
+            ):
+                receipt = worker.run_job(job)
+                self.assertEqual(receipt["modelTimeoutS"], timeout)
+                self.assertEqual(patcher.call_args.args[2], timeout)
+
+    @patch.object(ww.fleet_repo_patch, "run", side_effect=AssertionError("unexpected checkout"))
+    def test_direct_patch_timeout_is_bounded(self, _run):
+        for timeout in (True, 0, 901):
+            with self.subTest(timeout=timeout), self.assertRaisesRegex(ww.fleet_repo_patch.Refused, "TIMEOUT_REFUSED"):
+                ww.fleet_repo_patch.execute_job(
+                    self.job["payload"], model_endpoint=ENDPOINT, model="fixture", model_timeout_s=timeout
+                )
+
+    def test_preview_post_links_to_itself_after_repo_patch(self):
+        def repo_patch(payload, *, jev_pre, jev_post, **kwargs):
+            jev_pre("plan")
+            jev_post("review")
+            return {}
+
+        worker = self.worker(jev_task=__file__, repo_patch=repo_patch, execute=lambda *a, **kw: {})
+        with patch.object(
+            ww.fleet_jev_task.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+        ) as run:
+            worker.run_job(self.job)
+            worker.run_job({"job_id": "preview", "route": self.route, "program": "nisi-smoke.mjs"})
+        pre, post, preview = [c.args[0] for c in run.call_args_list]
+        self.assertEqual(post[post.index("--pre-id") + 1], pre[pre.index("--id") + 1])
+        self.assertEqual(preview[preview.index("--pre-id") + 1], preview[preview.index("--id") + 1])
 
 
 class PreviewPostTextTests(unittest.TestCase):

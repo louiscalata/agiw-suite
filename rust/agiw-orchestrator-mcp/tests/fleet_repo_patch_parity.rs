@@ -874,7 +874,7 @@ fn stored_reports_and_callbacks() {
         let chat = patch::Chat {
             endpoint: "http://127.0.0.1:1/v1/chat/completions",
             model: "fixture",
-            timeout: 0,
+            timeout: if mode == "ok" { 10 } else { 0 },
             max_tokens: tokens,
             disable_thinking: thinking,
             opener: &mut opener,

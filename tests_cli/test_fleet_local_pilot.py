@@ -36,6 +36,15 @@ class PilotTests(unittest.TestCase):
         e = readiness("http://127.0.0.1:8081/v1/chat/completions", "local", self.getter([{"is_processing": False}]))
         self.assertEqual(route(e)["worker"], "m5-macbook-pro")
 
+    def test_router_requires_explicit_loaded_status_when_present(self):
+        url = "http://127.0.0.1:8081/v1/chat/completions"
+        slots = [{"is_processing": False}]
+        model = {"id": "local", "status": {"value": "loaded"}}
+        self.assertTrue(readiness(url, "local", self.getter(slots, [model])).local_model_ready)
+        for status in ({"value": "unloaded"}, {"value": "loading"}, {}, None):
+            with self.subTest(status=status), self.assertRaisesRegex(Refused, "MODEL_NOT_VERIFIED"):
+                readiness(url, "local", self.getter(slots, [dict(model, status=status)]))
+
     def test_missing_or_busy_slots_refused(self):
         for s in [None, [], {}, [{}], [{"is_processing": True}], [{"is_processing": 0}]]:
             with self.subTest(s=s), self.assertRaises(Refused):

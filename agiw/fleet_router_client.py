@@ -238,6 +238,18 @@ class FleetRouterClient:
         except fleet_jev.JevError as exc:
             reason = "JEV_PREANALYSIS_FAILED:" + exc.code
             return {"outcome": "BLOCKED", "reason": reason, "worker": name, "job_id": job_id}
+        if not evidence[name].eligible(self.now_fn()):
+            evidence, _ = self.probe()
+            decision = routing.plan(
+                "local", workload, evidence, routing.HostedEvidence(), now=self.now_fn(), source="agent"
+            )
+            if decision.worker is None:
+                return {"outcome": "BLOCKED", "reason": decision.reason, "worker": None, "job_id": job_id}
+            route["worker"] = decision.worker
+        return self._dispatch(job_id, program, payload, route)
+
+    def _dispatch(self, job_id, program, payload, route):
+        name = route["worker"]
         body = {
             "job_id": job_id,
             "route": route,

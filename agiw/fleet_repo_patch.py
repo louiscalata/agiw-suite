@@ -1382,9 +1382,13 @@ def execute_job(
     jev_post=None,
     max_tokens=None,
     disable_thinking=False,
+    model_timeout_s=None,
 ):
     if patcher is None:
-        timeout = validate_spec(payload, allow_local_source=allow_local_source)["timeout_seconds"]
+        spec = validate_spec(payload, allow_local_source=allow_local_source)
+        timeout = spec["timeout_seconds"] if model_timeout_s is None else model_timeout_s
+        if type(timeout) is not int or not 1 <= timeout <= pilot.MAX_MODEL_TIMEOUT_S:
+            _ref("TIMEOUT_REFUSED")
         patcher = chat_patcher(model_endpoint, model, timeout, max_tokens=max_tokens, disable_thinking=disable_thinking)
     result = run(
         payload,

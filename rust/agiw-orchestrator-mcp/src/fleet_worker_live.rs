@@ -43,6 +43,12 @@ pub fn repo_patch(checkout: &Path) -> Box<RepoPatch> {
         let config = Config {
             model_endpoint: argument(kwargs, "model_endpoint")?,
             model: argument(kwargs, "model")?,
+            model_timeout_s: crate::mem_guard_common::int_in(
+                kwargs.get("model_timeout_s"),
+                1,
+                pilot::MAX_MODEL_TIMEOUT_S as i128,
+            )
+            .map(|seconds| seconds as usize),
             max_tokens,
             disable_thinking: matches!(kwargs.get("disable_thinking"), Some(Value::Bool(true))),
             allow_local_source: matches!(kwargs.get("allow_local_source"), Some(Value::Bool(true))),

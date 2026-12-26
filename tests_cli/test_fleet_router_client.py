@@ -106,6 +106,48 @@ class RouterClientTests(unittest.TestCase):
                 client.request.assert_called_once_with(worker, "GET", "/v1/ready")
                 judge.assert_not_called()
 
+    def test_refresh_readiness_after_slow_preanalysis(self):
+        worker = "m5-macbook-pro"
+        ready = {"worker_id": worker, "busy": False, "model_ready": True}
+        for delay, busy, methods in (
+            (30, False, ["GET", "POST"]),
+            (31, False, ["GET", "GET", "POST"]),
+            (31, True, ["GET", "GET"]),
+        ):
+            with self.subTest(delay=delay, busy=busy):
+                clock = Mock(side_effect=[100, 100 + delay, 100 + delay, 100 + delay])
+                client = rc.FleetRouterClient({worker: {}}, now_fn=clock)
+                replies = [(200, ready)]
+                if delay > 30:
+                    replies.append((200, dict(ready, busy=busy)))
+                client.request = Mock(side_effect=[*replies, (409, {})])
+                with patch.object(jev, "preanalyze", return_value={"status": "ok"}) as pre:
+                    result = client.run("job")
+                pre.assert_called_once()
+                self.assertEqual([c.args[1] for c in client.request.call_args_list], methods)
+                self.assertEqual(result["reason"], "no-verified-local-worker" if busy else "DISPATCH_REFUSED")
+
+    def test_expired_route_uses_fresh_worker_settings(self):
+        first, second = "m5-macbook-pro", "dual-gpu-pc"
+        workers = {first: {"model_timeout_s": 10}, second: {"model_timeout_s": 20}}
+        clock = Mock(side_effect=[100, 131, 131, 131])
+        client = rc.FleetRouterClient(workers, now_fn=clock)
+        ready = (200, {"worker_id": second, "busy": False, "model_ready": True})
+        client.request = Mock(
+            side_effect=[
+                (200, {"worker_id": first, "busy": False, "model_ready": True}),
+                ready,
+                (503, {}),
+                ready,
+                (409, {}),
+            ]
+        )
+        with patch.object(jev, "preanalyze", return_value={"status": "ok"}) as pre:
+            client.run("job")
+        pre.assert_called_once()
+        name, method, _, body = client.request.call_args.args
+        self.assertEqual((name, method, body["route"]["worker"], body["model_timeout_s"]), (second, "POST", second, 20))
+
     def test_required_jev_preanalysis_controls_dispatch_and_stored_receipt(self):
         worker = "m5-macbook-pro"
         program = "tiny-arithmetic.mjs"

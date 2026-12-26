@@ -128,6 +128,7 @@ fn compare(oracle: &mut Oracle, mode: &str, reply: &str) {
     let config = Config {
         model_endpoint: info.get("endpoint").unwrap().as_str().unwrap(),
         model: "fixture",
+        model_timeout_s: None,
         max_tokens: Some(321),
         disable_thinking: true,
         allow_local_source: false,
