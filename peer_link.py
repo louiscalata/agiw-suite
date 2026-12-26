@@ -927,7 +927,7 @@ class TrustStore:
 
     @property
     def quarantined(self) -> list[str]:
-        """Peers whose records this process quarantined, whether found here or while a folder was tightened."""
+        """Peers quarantined by this process that still need pairing."""
         with _quarantine_lock:
             return list(_quarantined.get(str(self.dir), []))
 
@@ -1062,6 +1062,10 @@ class TrustStore:
             if os.name == "nt" and old and _gen_get(node) != generation:
                 raise PermissionError("this pairing was revoked while it was being saved; pair again")
             _write_private(path, record)
+            with _quarantine_lock:
+                nodes = _quarantined.get(str(self.dir))
+                if nodes:
+                    nodes[:] = [peer for peer in nodes if peer.casefold() != node.casefold()]
 
     def remove(self, node: str) -> bool:
         with _token_lock, self._lock:
