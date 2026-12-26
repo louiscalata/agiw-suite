@@ -127,8 +127,18 @@ PY
     fi
     ;;
   uninstall)
-    if launchctl print "$service" >/dev/null 2>&1; then
-      launchctl bootout "$service"
+    status=0
+    launchctl print "$service" >/dev/null 2>&1 || status=$?
+    if (( status == 0 )); then
+      launchctl bootout "$service" 2>/dev/null || true
+      launchctl print "$service" >/dev/null 2>&1 || status=$?
+    fi
+    if (( status == 0 )); then
+      echo "Login agent is still loaded. Plist kept. Run launchctl bootout $service and retry." >&2
+      exit 1
+    elif (( status != 113 )); then  # Only 113 confirms absence.
+      echo "Could not check the login agent. Plist kept. Check launchctl print $service and retry." >&2
+      exit 1
     fi
     if [[ -L "$agent_path" ]]; then
       echo "Refusing to remove a symlinked login agent." >&2
