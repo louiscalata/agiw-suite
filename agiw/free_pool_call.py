@@ -426,7 +426,8 @@ def _pools(cfg, group):
 
 def _append(path, row):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+    # Windows opens files in text mode by default and would write CRLF line ends.
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
     try:
         info = os.fstat(fd)
         if info.st_size and _modified_day(info) < row.get("utc_day", ""):
