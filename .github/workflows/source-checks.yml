@@ -60,7 +60,12 @@ jobs:
           MONITOR_ALLOW_ROUTER_FIXTURE_SKIP: '1'
         run: python3 -B -m unittest discover -p 'test_*.py' -q
       - name: JavaScript tests
-        run: node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
+        run: >-
+          node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
+          jaryo/mcp-recovery.test.mjs jaryo/demo/*.test.mjs preview-pilot/*.test.mjs
+          wrapper-patch/web-edition/test_adapt_rules.mjs
+          wrapper-patch/web-edition/test_edition_preferences.mjs
+          wrapper-patch/web-edition/test_jaryo_admission.mjs
       - name: Windows edition tests
         working-directory: windows
         env:

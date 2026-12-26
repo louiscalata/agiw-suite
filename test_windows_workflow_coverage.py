@@ -10,6 +10,36 @@ ROOT = Path(__file__).resolve().parent
 
 
 class WindowsWorkflowCoverageTests(unittest.TestCase):
+    def test_cli_and_windows_cover_shared_test_inputs(self):
+        def matches(path, pattern):
+            # GitHub's single star cannot cross a directory boundary.
+            if pattern.endswith("/**"):
+                return path.startswith(pattern[:-2])
+            return path.count("/") == pattern.count("/") and fnmatch.fnmatchcase(path, pattern)
+
+        cli = ["mem_guard*.py", "preview-pilot/*.py", "preview-pilot/fleet-workers.json"]
+        windows = [
+            "model_control.py",
+            "server.py",
+            "checks/*.mjs",
+            "preview-pilot/*.mjs",
+            "preview-pilot/*.json",
+            "test_support/*.mjs",
+            "test_support/*.cjs",
+            "test_support/*.json",
+            "vendor/nisi/package/workflow/contracts.mjs",
+        ]
+        for name, inputs in (("cli.yml", cli), ("windows-edition.yml", windows)):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            filters = re.findall(r"paths: \[(.*?)\]", workflow, re.S)
+            self.assertEqual(len(filters), 2)
+            needed = {p.relative_to(ROOT).as_posix() for pattern in inputs for p in ROOT.glob(pattern)}
+            for event, block in zip(("push", "pull_request"), filters):
+                with self.subTest(workflow=name, event=event):
+                    patterns = re.findall(r"'([^']+)'", block)
+                    missing = {p for p in needed if not any(matches(p, pat) for pat in patterns)}
+                    self.assertFalse(missing, sorted(missing))
+
     def test_windows_workflow_covers_shipped_shared_runtime_files(self):
         installer = (ROOT / "windows/install.ps1").read_text()
         shared = re.search(r"foreach \(\$file in ('usage-format\.mjs'.*?)\) \{", installer).group(1)

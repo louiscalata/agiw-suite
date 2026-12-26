@@ -31,7 +31,11 @@ Stdout is one JSON line, `{"port": 8765, "pid": ...}`. `http://127.0.0.1:8765/` 
 
 ```sh
 MONITOR_ALLOW_ROUTER_FIXTURE_SKIP=1 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -p 'test_*.py' -q
-node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
+node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs \
+  jaryo/mcp-recovery.test.mjs jaryo/demo/*.test.mjs preview-pilot/*.test.mjs \
+  wrapper-patch/web-edition/test_adapt_rules.mjs \
+  wrapper-patch/web-edition/test_edition_preferences.mjs \
+  wrapper-patch/web-edition/test_jaryo_admission.mjs
 (cd windows && PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p 'test_*.py' -q)
 for f in build.sh login-agent.sh package-release.sh; do bash -n "$f" || exit 1; done
 python3 -B bundle_nisi.py --verify
@@ -75,13 +79,14 @@ The CLI workflow runs `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover
 
 ## CI
 
-For the Mac jobs below, pushes to `main` use the configured `mac-m5` runner. Windows jobs in `cli.yml` and `windows-edition.yml` always use GitHub-hosted Windows, so `main` gets a Windows result even when the PC is off. The PC runner `pc-win` is used only by `windows-pc.yml`, which reruns both Windows suites on it. A newer push cancels an older `windows-pc.yml` run that is still waiting for the PC, so a stalled PC never blocks `main`. Every pull request uses GitHub-hosted runners.
+For Mac jobs in `source-checks.yml` and `cli.yml`, pushes to `main` use the configured `mac-m5` runner. Windows jobs in `cli.yml` and `windows-edition.yml` always use GitHub-hosted Windows, so `main` gets a Windows result even when the PC is off. The PC runner `pc-win` is used only by `windows-pc.yml`, which reruns both Windows suites on it. A newer push cancels an older `windows-pc.yml` run that is still waiting for the PC, so a stalled PC never blocks `main`. Every pull request uses GitHub-hosted runners.
 
 | Workflow | When | Where |
 | --- | --- | --- |
 | `.github/workflows/source-checks.yml` | push to `main`, every pull request | Mac jobs use `mac-m5` or GitHub-hosted macOS as described above. Python 3.9/3.14 and Node 22. GitHub-hosted Ubuntu runs forced-colors, overview ink and the kit smoke. The combined required check is `monitor`. |
+| `.github/workflows/rust-orchestrator-mcp.yml` | push to `main`, every pull request | GitHub-hosted Ubuntu and macOS. Rust parity tests use Python 3.13.18. |
 | `.github/workflows/cli.yml` | path-filtered | Mac jobs use `mac-m5` or GitHub-hosted macOS as described above. Windows jobs use GitHub-hosted Windows. Linux fixture jobs use GitHub-hosted Ubuntu 24.04. Python 3.9/3.12. |
-| `.github/workflows/windows-edition.yml` | path-filtered | GitHub-hosted Windows. Python 3.9/3.12 plus the root Node tests. |
+| `.github/workflows/windows-edition.yml` | path-filtered | GitHub-hosted Windows. Python 3.9/3.12 plus root and offline nested Node tests. |
 | `.github/workflows/windows-pc.yml` | push to `main` (both suites' paths), workflow_dispatch | Calls `cli.yml` (Windows rows only) and `windows-edition.yml` on `pc-win`. Not a required check. |
 | `.github/workflows/android.yml` | path-filtered | Hosted Ubuntu unit tests, lint, debug APK and an emulator smoke. |
 | `.github/workflows/nisi-release-pin.yml` | weekly (Monday 16:00 UTC) and workflow_dispatch | Hosted Ubuntu. Compares the manifest SHA-256 and version pinned in `bundle_nisi.py` with the latest Nisi release and fails when the pin is behind. `contents: read` only. No secrets. |
