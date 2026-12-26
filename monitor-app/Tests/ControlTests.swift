@@ -76,6 +76,11 @@ struct ControlTests {
         try ownerActions(snapshot)
         try components(snapshot)
         try automatic(snapshot)
+        let short = input.replacingOccurrences(of: "7200", with: "2")
+        let leased = try Snapshot.decode(Data(short.utf8))
+        expect(ControlAction.headlessAction(snapshot: leased, now: 101.5) == .headless(false), "unexpired lease")
+        expect(ControlAction.headlessAction(snapshot: leased, now: 102) == .headless(true), "expired lease")
+        try unconfirmed(snapshot)
     }
 
     private static func inventory(_ input: String, _ snapshot: Snapshot) throws {
@@ -150,6 +155,28 @@ struct ControlTests {
         expect(scenario.controls.message?.contains("unknown") == true, "never claim another operation")
     }
 
+    private static func unconfirmed(_ snapshot: Snapshot) throws {
+        var scenario = Scenario(snapshot: snapshot)
+        let post = try scenario.post(load, idle, route: .model, json: loadBody)
+        var next = scenario.receive(post, model("running", "pending", status: 202))
+        let failed = model("failed", "unconfirmed")
+        for _ in 0..<150 {
+            guard let poll = next else { break }
+            next = scenario.receive(poll, failed)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "stop polling without claiming settlement")
+        let check = try require(scenario.controls.begin(load, snapshot: snapshot, generation: 1, now: 100), "recheck")
+        expect(scenario.receive(check, failed) == nil && scenario.controls.review == nil, "model still locked")
+        _ = try scenario.review(.autoUnload(true), status: autoOff)
+        scenario.controls.cancel()
+        let second = try scenario.post(load, idle, route: .model, json: loadBody)
+        let poll = try require(scenario.receive(second, model("running", "pending", status: 202)), "accepted")
+        let stuck = reply(#"{"operationId":"op-1","action":"load","modelId":"publisher/model","status":"failed","settlement":"unconfirmed","workerActive":false,"cleanupConfirmed":false}"#)
+        expect(scenario.receive(poll, stuck) == nil && !scenario.controls.busy, "failed cleanup releases controls")
+        expect(scenario.controls.message?.contains("unknown") == true, "failed cleanup has unknown outcome")
+    }
+
     private static func lostReplies(_ snapshot: Snapshot) throws {
         var scenario = Scenario(snapshot: snapshot)
         for lost in [nil, reply("{", status: 202), reply("{}", status: 503)] {
@@ -163,7 +190,7 @@ struct ControlTests {
         let poll = try require(scenario.receive(read, model("running", "pending")), "recovered identity")
         expect(poll.body == nil && scenario.receive(poll, model("succeeded", "confirmed")) == nil, "settled via GET")
         for code in [403, 409, 501] {
-            let unloadBody = #"{"action":"unload","modelId":"alias-1"}"#
+            let unloadBody = #"{"action":"unload","modelId":"alias-1","modelKey":"vendor/model-q4"}"#
             let request = try scenario.post(unload, idle, route: .model, json: unloadBody)
             expect(scenario.receive(request, reply("{}", status: code)) == nil && !scenario.controls.busy, "refused \(code)")
         }

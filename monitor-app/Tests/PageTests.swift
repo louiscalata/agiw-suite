@@ -31,6 +31,9 @@ struct PageTests {
         let components = try decoder.decode(ComponentsPage.self, from: data)
         expect(components.nisi.integrity == "verified" && components.nisi.version == "0.3.3", "Nisi identity")
         expect(components.node.found && components.node.requirement.contains("22"), "Node requirements")
+        let oldNode = changing(data, #""state": "passed""#, #""state": "needs-node""#)
+        let incompatible = try decoder.decode(ComponentsPage.self, from: oldNode)
+        expect(components.nodeReady && incompatible.node.found && !incompatible.nodeReady, "incompatible Node")
         expect(components.check.nodeVersion == "24.18.0" && components.check.modelCalls == 0, "Nisi self-check")
         try reject(ComponentsPage.self, changing(data, "0.3.3", "1.2.3.4"), "Invalid Nisi version")
         try reject(NisiCheck.self, Data(#"{"state":"passed","message":"Passed"}"#.utf8), "Unverified self-check")
@@ -83,7 +86,11 @@ struct PageTests {
         expect(page.lanes.last?.metrics?.queue == nil, "Unmeasured queue")
         expect(page.lanes.last?.rateLimit?.retryAfterSeconds == 60, "Rate limit countdown source")
         expect(page.lanes.last?.recent.first?.durationSeconds == 2, "Recent call")
-        expect(page.pipeline.routes.first?.task == "fixture task", "Route evidence")
+        let older = SuitePage.RouteRecord(at: "2026-11-30T19:00:00Z", task: "old", lane: "fixture-lane",
+                                          tier: 1, outcome: "ok", escalatedFrom: nil)
+        let retained = SuitePage.Pipeline(order: page.pipeline.order, tierLabels: page.pipeline.tierLabels,
+                                          routes: page.pipeline.routes + [older])
+        expect(retained.latestRoute?.task == "fixture task", "newest route first")
         expect(page.errors.first?.error == "fixture collector error", "Collector failure")
         try reject(SuitePage.self, changing(data, "monitor/1", "monitor/2"), "Future Suite schema")
         try reject(SuitePage.self, changing(data, "nisi", "agiw-suite"), "Duplicate lane identifier")
@@ -108,6 +115,13 @@ struct PageTests {
         expect(records.recommendation.routes["general"]?.status == "NOT_COMPUTED", "No recommendation")
         expect(records.policy.origin == "saved" && records.policy.routes["general"]?.runID == "source-run",
                "Separately saved policy")
+        let unreadable = Data(#"{"origin":"unreadable","routes":{},"reason":"Invalid saved policy."}"#.utf8)
+        let policy = try decoder.decode(EvaluationPage.Routing.self, from: unreadable)
+        expect(policy.readFailure == "Invalid saved policy." && records.policy.readFailure == nil, "unreadable policy reason")
+        let numeric = changing(data, #""confidence": "unknown""#, #""confidence": 0.85"#)
+        let saved = try decoder.decode(EvaluationPage.self, from: numeric)
+        expect(saved.records?.policy.routes["general"]?.confidence == "0.85", "numeric confidence")
+        expect(records.policy.routes["general"]?.confidence == "unknown", "text confidence")
         expect(records.runtimeActivation.status == "NOT_APPLIED", "No runtime activation")
         try reject(EvaluationPage.self, changing(data, #""schema_version": 1"#, #""schema_version": 2"#),
                    "Unsupported evaluation schema")

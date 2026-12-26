@@ -230,6 +230,7 @@ private struct EvaluationLayout: View {
     }
 
     private func saved(_ records: EvaluationPage.Records) -> String {
+        if let failure = records.policy.readFailure { return failure }
         guard let origin = records.policy.origin else {
             return records.policy.routes.isEmpty ? "Saved policy is unconfigured." : "Saved policy origin is unknown."
         }
@@ -287,6 +288,7 @@ private struct EvaluationLayout: View {
     }
 
     private func policyTitle(_ records: EvaluationPage.Records) -> String {
+        if records.policy.readFailure != nil { return "Unreadable" }
         guard let origin = records.policy.origin else {
             return records.policy.routes.isEmpty ? "Unconfigured" : "Unknown"
         }
@@ -294,6 +296,7 @@ private struct EvaluationLayout: View {
     }
 
     private func policyDetail(_ records: EvaluationPage.Records) -> String {
+        if let failure = records.policy.readFailure { return failure }
         let recommendation = records.recommendation.routes.isEmpty
             ? "Recommendation routes are empty."
             : records.recommendation.routes.keys.sorted().map { key in

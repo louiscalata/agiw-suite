@@ -78,7 +78,7 @@ struct ObserverClient: Sendable {
         let origin = "http://" + authority
         guard let url = URL(string: origin + route.rawValue) else { throw LinkError.origin }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: route == .snapshot ? 1 : 5)
+                                 timeoutInterval: route == .snapshot ? 1 : (route == .suite ? 10 : 5))
         request.setValue(authority, forHTTPHeaderField: "Host")
         request.setValue("close", forHTTPHeaderField: "Connection")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
