@@ -16,6 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .fleet_resources import pilot_data
 from .fleet_routing_plan import WORKERS, HostedEvidence, WorkerEvidence, plan
 from .windows_worker_receipt_check import valid_route
 
@@ -172,7 +173,7 @@ def readiness(url, model, getter=get):
     return WorkerEvidence(time.time(), True, True, True, False)
 
 
-ROUTER_CONFIG = PILOT / "fleet-workers.json"
+ROUTER_CONFIG = pilot_data(PILOT / "fleet-workers.json")
 # Per-lane model-call timeout (seconds). Monterey generates at ~1 tok/s, so it needs far longer.
 # Lane defaults (max_tokens, model_timeout_s, job_timeout_s) live in fleet-workers.json "lanes".
 DEFAULT_MODEL_TIMEOUT_S = 30
@@ -331,7 +332,7 @@ def _acceptance_criteria(program):
     if not name:
         return []
     try:
-        manifest = json.loads((PILOT / "program-tasks.json").read_bytes())
+        manifest = json.loads(pilot_data(PILOT / "program-tasks.json").read_bytes())
         criteria = manifest["tasks"][name]["acceptanceCriteria"]
     except (OSError, KeyError, TypeError, ValueError):
         return []
