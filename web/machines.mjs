@@ -265,7 +265,7 @@ export function machineCapacity(snapshot, {fresh = false, now = Date.now() / 100
   if (snapshot.host === 'windows') groups.push(...pcLocalGroups(snapshot, live, now, sampledAt));
   else if (snapshot.host === 'mac') {
     groups.push(memoryGroup(snapshot, live, now), macGpuGroup(snapshot, live, now, sampledAt));
-    if (snapshot.windowsWorker !== undefined) groups.push(...pcHeartbeatGroups(snapshot, live, now, sampledAt));
+    if (snapshot.windowsWorker !== undefined) groups.push(...pcHeartbeatGroups(snapshot, live && number(snapshot.sampledAt), now, snapshot.sampledAt));
   }
   return [...groups, fleet];
 }

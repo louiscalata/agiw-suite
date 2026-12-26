@@ -44,6 +44,14 @@ test('memory, the Mac GPU and each PC GPU are separate readings with their sourc
   assert.equal(rows(groups[3])['Dedicated memory'], '0.5 of 8.0 GB');
 });
 
+test('a partial overlay has already aged the worker heartbeat', () => {
+  const snapshot = macSnapshot({fullSampledAt: now, sampledAt: now + 0.8,
+    windowsWorker: {...macSnapshot().windowsWorker, ageSeconds: 59.8}});
+  const gpu = elapsed => rows(machineCapacity(snapshot, {fresh: true, now: now + elapsed})[2]);
+  assert.equal(gpu(0.8)['GPU load · all apps'], '35%');
+  assert.match(gpu(1.1).GPUs, /no fresh worker heartbeat/);
+});
+
 test('GPU assignment and archive capacity read NOT AVAILABLE YET', () => {
   for (const snapshot of [macSnapshot(), null, {}]) {
     const fleet = group(machineCapacity(snapshot, {fresh: true, now}), 'Fleet capacity');

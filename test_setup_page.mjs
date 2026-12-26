@@ -54,6 +54,31 @@ test('a working Mac shows what is done and what is next', () => {
   assert.deepEqual(setupProgress(Object.values(s)), { done: 6, total: 7 });
 });
 
+test('incomplete inventory never means none loaded', () => {
+  for (const extra of [
+    { models: [{ id: 'a', loaded: null, state: 'unknown' }] },
+    { models: [{ id: 'a', loaded: false, inventoryComplete: false }] },
+    { models: [{ id: 'a', loaded: false, ageSeconds: 4 }] },
+    { models: [null] },
+    { sources: [{ id: 'lmstudio-api', state: 'live', modelsComplete: false }] },
+    { machines: [{ host: 'mac', trust: 'local', state: 'up', modelsComplete: false }] },
+  ]) {
+    const { model } = byId(setupSteps({ snapshot: { ...snapshot, ...extra }, fresh: true }));
+    assert.equal(model.status, 'UNKNOWN');
+    assert.doesNotMatch(model.evidence, /none loaded|No model is installed/);
+  }
+});
+
+test('setup counts a local catalog model and its instance alias once', () => {
+  const models = [
+    { host: 'mac', id: 'a', modelKey: 'a', loaded: true, representedByInstances: true },
+    { host: 'mac', id: 'alias', modelKey: 'a', loaded: true, source: 'lms-ps' },
+    { host: 'windows', id: 'other', loaded: true },
+  ];
+  const { model } = byId(setupSteps({ snapshot: { ...snapshot, models }, fresh: true }));
+  assert.equal(model.evidence, '1 model loaded of 1 installed.');
+});
+
 test('no paths from the replies are shown', () => {
   const all = JSON.stringify(setupSteps({ snapshot, fresh: true, components, jev }));
   assert.doesNotMatch(all, /\/Users\/|\/usr\/local/);

@@ -1,5 +1,5 @@
 import { modelControlView } from '/model-control-view.mjs';
-import {getMonitorStore} from '/monitor-store.mjs';
+import {getMonitorStore, localModelCounts} from '/monitor-store.mjs';
 
 const BUS_SEGMENT = 12;
 
@@ -19,8 +19,6 @@ function busSegment(mode, frame) {
  * and only moves while the sample is fresh, the source is live, and motion is allowed.
  */
 export function observationBus({ snapshot, fresh, studioLive, frame = 0, reducedMotion = false, paused = false }) {
-  const rows = Array.isArray(snapshot?.models) && snapshot.models.every(row => row && typeof row === 'object' && !Array.isArray(row))
-    ? snapshot.models : null;
   const demo = snapshot?.demo === true;
   let source = 'UNKNOWN', inventory = 'UNKNOWN', sample = 'NO SAMPLE YET', first = 'unknown', second = 'unknown';
   if (snapshot) {
@@ -38,9 +36,10 @@ export function observationBus({ snapshot, fresh, studioLive, frame = 0, reduced
       source = 'NOT ANSWERING';
       first = 'broken';
     }
-    if (rows && (fresh || demo)) {
-      const loaded = rows.filter(row => row.loaded === true).length;
-      inventory = `${rows.length} MODEL${rows.length === 1 ? '' : 'S'} / ${loaded} LOADED${demo ? ' (SAMPLE)' : ''}`;
+    const counts = (fresh || demo) && localModelCounts(snapshot);
+    if (counts) {
+      const { installed, loaded } = counts;
+      inventory = `${installed} MODEL${installed === 1 ? '' : 'S'} / ${loaded} LOADED${demo ? ' (SAMPLE)' : ''}`;
     }
     second = paused ? 'still' : fresh ? (reducedMotion || demo ? 'still' : 'flow') : 'stale';
   }
@@ -261,12 +260,19 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
     const state = document.createElement('p');
     state.className = 'sv-model-state';
     const inventoryTrusted = fresh && snapshot.demo !== true && studioLive();
-    const confirmedLoaded = rows?.find(row => row.loaded === true && row.state !== 'unknown' && row.state !== 'stale' && typeof row.state === 'string');
-    const confirmedEmpty = Array.isArray(snapshot?.models) && snapshot.models.length === 0;
-    const confirmedNone = Array.isArray(rows) && rows.length > 0 && rows.every(row => row.loaded === false && (row.state === 'unloaded' || row.state === 'idle'));
+    const counts = localModelCounts(snapshot);
+    // Isolated instances can establish activity but cannot identify a control target.
+    const isolated = snapshot.localInstanceObservations;
+    const active = (Number.isSafeInteger(counts?.busy) && counts.busy > 0 && counts.busy <= counts.loaded) ||
+      (Array.isArray(isolated) && snapshot.sources?.some(source => source.id === 'lms-ps' && source.state === 'live')
+        && isolated.some(row => row?.host === 'mac' && row.loaded === true && ['busy', 'generating'].includes(row.state)
+          && Number.isFinite(row.ageSeconds) && row.ageSeconds >= 0 && row.ageSeconds + Math.max(0, readNow() - snapshot.sampledAt) <= 3));
+    const confirmedLoaded = counts?.loaded > 0 && rows?.every(row => !row.loaded || typeof row.state === 'string');
+    const confirmedNone = counts?.loaded === 0 && rows?.every(row => row.loaded === false && (row.state === 'unloaded' || row.state === 'idle'));
     state.textContent = !inventoryTrusted || !rows ? 'Model state unknown'
+      : active ? 'Loaded · active'
       : confirmedLoaded ? 'Loaded'
-      : confirmedEmpty || confirmedNone ? 'No local model'
+      : confirmedNone ? 'No local model'
       : 'Model state unknown';
     models.append(state);
     if (model) {

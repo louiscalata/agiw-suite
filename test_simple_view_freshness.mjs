@@ -204,10 +204,29 @@ test('an empty or schema-invalid control reply does not enable unload', async ()
   }
 });
 
+test('an isolated generating instance counts as activity without selecting its namesake', async () => {
+  const extra = {
+    models: ['a', 'b'].map(id => ({ id, modelKey: id, host: 'mac', loaded: false, state: 'unloaded' })),
+    localInstanceObservations: [{ ...model(), id: 'a', instanceId: 'a', modelKey: 'b', state: 'generating', ageSeconds: 0 }],
+    sources: [{ id: 'lmstudio-api', state: 'live' }, { id: 'lms-ps', state: 'live' }],
+    machines: [{ host: 'mac', trust: 'local', state: 'up', modelsComplete: true, loadedCount: 1, busyCount: 1 }],
+  };
+  for (const data of [extra, { ...extra, machines: [] }, { ...extra, localInstanceObservations: [] }]) {
+    const view = mount(async path => ok(path === '/api/snapshot' ? snapshot('Example', data) : { status: 'idle' }));
+    await flush();
+    const state = view.document.nodes.findLast(node => node.className === 'sv-model-state');
+    assert.match(state.textContent, /Loaded.*active/i);
+    assert.equal(unloadButton(view.document.bodyNode), undefined);
+  }
+});
+
 test('unknown inventory does not claim that no model is loaded', async () => {
   const cases = [
     [{ models: [{ id: 'mystery' }] }, /Model state unknown/],
     [{ models: [{ id: 'mystery', state: 'unknown', loaded: null }] }, /Model state unknown/],
+    [{ models: [{ id: 'mystery', state: 'unknown', loaded: true }] }, /Model state unknown/],
+    [{ models: [{ id: 'mystery', loaded: true }] }, /Model state unknown/],
+    [{ models: [], localInstanceObservations: [{ ...model(), state: 'generating', ageSeconds: 4 }] }, /Model state unknown/],
     [{ models: [{ id: 'mystery', state: 'stale', loaded: true }] }, /Model state unknown/],
     [{ models: null }, /Model state unknown/],
     [{ sampledAt: CLOCK - 30, fullSampledAt: CLOCK - 30, models: [] }, /Model state unknown/],

@@ -12,7 +12,7 @@ test('unknown resident inventory cannot become a quiet PC report', () => {
   assert.equal(vitals.pc.tone, 'ok');
 });
 
-test('headless status needs a current heartbeat and subtracts heartbeat age from expiry', () => {
+test('headless status needs a current heartbeat and subtracts only snapshot age from expiry', () => {
   const old = windowsLaneView({ state: 'advertised', ageSeconds: 7200, headless: { state: 'off' } }, null, { feedFresh: true });
   assert.equal(old.headless.label, 'Headless unknown');
   const fresh = windowsLaneView({ state: 'advertised', ageSeconds: 10, headless: { state: 'on', expiresInSeconds: 300 } }, null, { feedFresh: true, snapshotAge: 5 });

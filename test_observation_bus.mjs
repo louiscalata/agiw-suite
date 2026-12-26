@@ -30,6 +30,12 @@ test('a fresh live sample says so in words and moves the glyph with the frame', 
   assert.equal(line(a, 0).length, line(b, 0).length);
 });
 
+test('the bus uses the local summary when an instance was isolated', () => {
+  const snapshot = { models: [{ id: 'a', loaded: false }, { id: 'b', loaded: false }],
+    machines: [{ host: 'mac', trust: 'local', state: 'up', modelsComplete: true, loadedCount: 1 }] };
+  assert.equal(line(observationBus({ snapshot, fresh: true, studioLive: true }), 2), 'inventory 2 MODELS / 1 LOADED');
+});
+
 test('reduced motion keeps every word and stops the glyph', () => {
   const a = observationBus({ snapshot: live, fresh: true, studioLive: true, frame: 0, reducedMotion: true });
   const b = observationBus({ snapshot: live, fresh: true, studioLive: true, frame: 5, reducedMotion: true });

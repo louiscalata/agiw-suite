@@ -50,6 +50,19 @@ test('tiers follow pipeline order and missing or stale readings are unknown', ()
   assert.equal(renderModel(fixture, now + 20_000, true).lanes.find(item => item.id === 'agiw-suite').state, 'unknown');
 });
 
+test('lane ages include time in transit and a ledger lane outlives the probe interval', () => {
+  const data = {generated_at: 100, pipeline: {order: [['x', 'ledger']]},
+    lanes: [{id: 'x', state: 'idle', observed_at: 97, age_s: 0, metrics: {queue: 0}},
+      {id: 'ledger', state: 'up', observed_at: 100 - 3600, age_s: null}]};
+  const fresh = renderModel(data, 112000);
+  assert.deepEqual(fresh.lanes.map(lane => [lane.state, lane.age]), [['idle', '15s'], ['up', '1h']]);
+  assert.equal(fresh.lanes[0].queue, '0');
+  const late = renderModel(data, 115001);
+  assert.deepEqual(late.lanes.map(lane => [lane.state, lane.queue]), [['unknown', 'unknown'], ['unknown', 'unknown']]);
+  assert.equal(late.tiers[0].lanes[0].state, 'unknown');
+  assert.equal(renderModel({...data, generated_at: null}, 112000).lanes[0].state, 'unknown');
+});
+
 test('routes keep newest-first input order, cap at twenty and show local clock times', () => {
   const malicious = {...fixture, pipeline:{...fixture.pipeline, routes:Array.from({length:24}, (_, i) => ({at:`<img ${i}>`,task:'<script>x</script>',lane:'<b>',tier:1,outcome:'ok'}))}};
   const view = renderModel(malicious, now);
@@ -211,6 +224,43 @@ test('hung suite poll marks the last successful feed stale', async () => {
   app.stop();
 });
 
+test('delayed snapshots stay stale and a hung body cannot block or overwrite the next poll', async () => {
+  let clock = now, calls = 0, signal, finish;
+  const nodes = {}, make = () => ({children: [], append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; }, setAttribute() {}, addEventListener() {}});
+  const doc = {hidden: false, getElementById: id => nodes[id] = make(), createElement: make, addEventListener() {}};
+  const data = at => ({generated_at: at, pipeline: {order: [['x']]},
+    lanes: [{id: 'x', state: 'idle', age_s: 0, observed_at: at}]});
+  const app = mountSuite({document: doc, window: {}, now: () => clock, setInterval: () => 1, clearInterval() {},
+    fetch: async (_, options) => {
+      calls++;
+      if (calls === 2) {
+        signal = options?.signal;
+        return {ok: true, json: () => new Promise(resolve => { finish = resolve; })};
+      }
+      return {ok: true, json: async () => data((clock - (calls === 1 ? 20000 : 0)) / 1000)};
+    }});
+  try {
+    await app.poll();
+    assert.equal(nodes.freshness.textContent, 'Stale · Last update 20s ago');
+    assert.equal(nodes.pipeline.children[0].children[1].textContent, 'x — unknown');
+    assert.equal(nodes.lanes.children[1].children.at(-1).textContent, '20s');
+    const pending = app.poll();
+    await new Promise(resolve => setImmediate(resolve));
+    clock += 40000;
+    app.render();
+    const retry = app.poll();
+    assert.notEqual(retry, pending);
+    assert.equal(signal.aborted, true);
+    await Promise.all([pending, retry]);
+    assert.equal(calls, 3);
+    finish(data(now / 1000));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nodes.freshness.textContent, 'Last update 0s ago');
+    assert.equal(nodes.pipeline.children[0].children[1].textContent, 'x — idle');
+  } finally { app.stop(); }
+});
+
 test('initial pending suite poll is unknown without claiming stale history', async () => {
   let resolvePoll;
   const callbacks=[];
@@ -224,7 +274,7 @@ test('initial pending suite poll is unknown without claiming stale history', asy
   assert.equal(map.pipeline.children.length,0);
   resolvePoll({ok:true,json:async()=>fixture});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(map.freshness.textContent,'Last update 0s ago');
+  assert.equal(map.freshness.textContent,'Last update 5s ago');
   assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — up');
   app.stop();
 });
@@ -235,12 +285,14 @@ test('late successful suite poll clears the stale state', async () => {
   const makeNode=()=>({textContent:'',children:[],append(...items){this.children.push(...items);},replaceChildren(...items){this.children=[...items];},setAttribute(){},addEventListener(){}});
   const map=Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id=>[id,makeNode()]));
   const doc={hidden:false,getElementById:id=>map[id],createElement:tag=>({...makeNode(),tag}),addEventListener(){}};
-  const next={...fixture,lanes:fixture.lanes.map(lane=>lane.id==='agiw-suite'?{...lane,state:'degraded'}:lane)};
   const app=mountSuite({document:doc,window:{},fetch:()=>++calls===1?Promise.resolve({ok:true,json:async()=>fixture}):new Promise(resolve=>{resolveLate=resolve}),now:()=>clock,setInterval:(fn,delay)=>(callbacks[delay]=fn,delay),clearInterval(){}});
   await app.poll();
   const pending=app.poll(); await Promise.resolve();
-  clock+=20_000; callbacks[1000]();
+  clock+=11_000; callbacks[1000]();
   assert.match(map.freshness.textContent,/^Stale ·/);
+  const stamp = new Date(clock).toISOString();
+  const next = {...fixture, generated_at: stamp, lanes: fixture.lanes.map(lane =>
+    lane.id === 'agiw-suite' ? {...lane, state: 'degraded', observed_at: stamp} : lane)};
   resolveLate({ok:true,json:async()=>next});
   await pending;
   assert.equal(map.freshness.textContent,'Last update 0s ago');
@@ -261,9 +313,9 @@ test('resuming the suite page renders age before a hung poll settles', async () 
   clock+=20_000;
   doc.hidden=false; listeners.visibilitychange();
   await Promise.resolve();
-  assert.equal(calls,2);
+  assert.equal(calls,3, 'resume starts a new request after cancelling the hidden one');
   assert.match(map.freshness.textContent,/^Stale ·/);
   assert.equal(map.pipeline.children[0].children[1].textContent,'AGIW Suite — unknown');
-  resolveHang({ok:false}); await pending;
+  resolveHang({ok:false}); await Promise.all([pending, app.poll()]);
   app.stop();
 });
