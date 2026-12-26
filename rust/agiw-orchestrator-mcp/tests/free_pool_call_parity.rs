@@ -636,6 +636,135 @@ fn unpack_price_pair() {
     ]);
 }
 
+#[test]
+fn unavailable_ledger_blocks_planning_and_reports_unknown() {
+    let tmp = Temp(urandom::mkdtemp("pool-unreadable-").unwrap());
+    let mut cases = Vec::new();
+    for args in [&["--dry-run", "--model", "a"][..], &["--budget-only"]] {
+        let mut case = fixture(&tmp, cases.len(), "cli", args);
+        let mut machine = parse(MACHINE);
+        machine.set("extra_ledgers", strings(&["."]));
+        case.set("machine", s(f::write(&machine)));
+        cases.push(case);
+    }
+    compare(cases, cli);
+    let machine = Json::object(vec![
+        ("receipts_dir", s(tmp.0.to_str().unwrap())),
+        ("machine_id", s("fixture")),
+        ("share", Float(0.8)),
+    ]);
+    let cfg = parse(CONFIG);
+    fs::create_dir(tmp.0.join(f::LEDGER_NAME)).unwrap();
+    assert_eq!(
+        f::usage_today(&cfg, &machine, DAY).unwrap_err().code,
+        "BUDGET_UNAVAILABLE"
+    );
+    let report = f::budget_report(&cfg, &machine, DAY).unwrap();
+    assert_eq!(at(&report, "error"), &s("BUDGET_UNAVAILABLE"));
+    for (_, group) in pairs(at(&report, "groups")) {
+        assert_eq!(at(group, "used"), &Null);
+        assert_eq!(at(group, "billed_models_today"), &Null);
+    }
+}
+
+#[test]
+fn stale_lock_cleanup_respects_deadline() {
+    let tmp = Temp(urandom::mkdtemp("pool-stale-").unwrap());
+    let path = tmp.0.join(".free-pool-plan.lock");
+    fs::File::create(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let busy = || {
+        f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::ZERO)
+            .map(drop)
+            .unwrap_err()
+    };
+    assert_eq!(busy().code, "LEDGER_LOCK_BUSY");
+    fs::create_dir(&path).unwrap();
+    assert_eq!(busy().code, "LEDGER_LOCK_BUSY");
+}
+
+#[test]
+fn damaged_ledger_expires_and_append_preserves_line_boundaries() {
+    let tmp = Temp(urandom::mkdtemp("pool-torn-").unwrap());
+    let path = tmp.0.join(f::LEDGER_NAME);
+    let machine = Json::object(vec![("receipts_dir", s(tmp.0.to_str().unwrap()))]);
+    let cfg = parse(CONFIG);
+    fs::write(&path, "{broken").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_704_067_200))
+        .unwrap();
+    assert_eq!(
+        f::usage_today(&cfg, &machine, DAY).unwrap_err().code,
+        "BUDGET_UNAVAILABLE"
+    );
+    assert!(f::usage_today(&cfg, &machine, "2024-01-02").is_ok());
+    let mut row = parse(r#"{"model":"a","tokens":9,"utc_day":"2024-01-02"}"#);
+    f::append(&path, &row).unwrap();
+    row.set("prior_damage_line", int(1));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{{broken\n{}", f::write(&row))
+    );
+    let (used, _) = f::usage_today(&cfg, &machine, "2024-01-02").unwrap();
+    assert_eq!(at(&used, "official_1M"), &int(9));
+    fs::write(&path, format!("{{broken\n{}{{new", f::write(&row))).unwrap();
+    assert_eq!(
+        f::usage_today(&cfg, &machine, "2024-01-02")
+            .unwrap_err()
+            .code,
+        "BUDGET_UNAVAILABLE"
+    );
+}
+
+#[test]
+fn incomplete_response_keeps_usage_and_text() {
+    let tmp = Temp(urandom::mkdtemp("pool-partial-").unwrap());
+    let mut case = fixture(
+        &tmp,
+        0,
+        "call",
+        &[
+            "--model", "a", "--prompt", "test", "--source", "code", "--lane", "test",
+        ],
+    );
+    let mut response = parse(REPLIES[0]);
+    response.set("status", s("incomplete"));
+    case.set("response", response.clone());
+    case.set("answer", s(f::write(&response)));
+    compare(vec![case], direct);
+    let machine = Json::object(vec![
+        ("receipts_dir", s(tmp.0.to_str().unwrap())),
+        ("machine_id", s("fixture")),
+    ]);
+    let req = parse(
+        r#"{"source":"spec","lane":"test","kind":null,"project":"nisi","prompt_sha256":"fixture"}"#,
+    );
+    let reservation = f::Reservation {
+        key: "a".into(),
+        route: Null,
+        id: "test".into(),
+    };
+    let (code, result) = f::record_response(
+        &parse(CONFIG),
+        &machine,
+        &req,
+        reservation,
+        &response,
+        || NOW,
+    )
+    .unwrap();
+    assert_ne!(code, 0);
+    assert_eq!(at(&result, "status"), &s("incomplete"));
+    assert_eq!(at(&result, "output_text"), &s("result"));
+    assert_eq!(at(at(&result, "receipt"), "outcome"), &s("INCOMPLETE"));
+    assert_eq!(at(at(&result, "receipt"), "total_tokens"), &int(42));
+}
+
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 fn check_usage(count: &str) {
     let tmp = Temp(urandom::mkdtemp("pool-usage-").unwrap());
@@ -1649,8 +1778,7 @@ fn ledgers_and_configuration() {
             ],
         );
         let mut files = at(&c, "files").clone();
-        files.set("legacy",s(concat!(
-            "bad\n[]\n",
+        let legacy = concat!(
             "{\"utc_day\":\"2024-01-01\",\"kind\":\"reservation\",\"reservation_id\":\"old\",\"est_tokens\":2000,\"model\":\"a\"}\n",
             "{\"utc_day\":\"2024-01-01\",\"kind\":\"reservation\",\"reservation_id\":\"open\",\"est_tokens\":47,\"model\":\"b\"}\n",
             "{\"utc_day\":\"2024-01-01\",\"kind\":\"usage\",\"reservation_id\":\"old\",\"total_tokens\":5,\"model\":\"a\"}\n",
@@ -1658,7 +1786,15 @@ fn ledgers_and_configuration() {
             "{\"utc_day\":\"2024-01-01\",\"response_id\":\"id\",\"tokens\":40,\"model\":\"c\",\"payer\":\"developer\"}\n",
             "{\"at\":\"2024-01-01T23:50:00Z\",\"tokens\":98,\"bucket\":\"x\",\"group\":\"large\"}\n",
             "{\"time\":\"2024-01-01T00:50:00+0200\",\"tokens\":900,\"model\":\"a\"}\n"
-        )));
+        );
+        files.set(
+            "legacy",
+            if ix == 0 {
+                s(legacy)
+            } else {
+                s(format!("bad\n[]\n{legacy}"))
+            },
+        );
         files.set("free-pool-disabled.json",s(r#"{"expired":{"utc_day":"2023-12-31"},"d-2024-01-01":{"utc_day":"2024-01-01"},"other":true}"#));
         c.set("files", files);
         c.set("cfg", parse(CONFIG));

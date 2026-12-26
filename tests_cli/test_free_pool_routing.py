@@ -197,6 +197,72 @@ class ConfigTests(RoutingBase):
 
 
 class GuardTests(RoutingBase):
+    def test_unreadable_ledger_blocks_planning_and_reports_unknown(self):
+        self.seed(model="gpt-5.4-mini", total_tokens=9_000_000)
+        with patch.object(fpc, "open", side_effect=PermissionError):
+            code, out = self.run_cli("--dry-run", "--kind", "docs_text")
+            self.assertEqual((code, out.get("refused")), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+            code, report = self.run_cli("--budget-only")
+        self.assertEqual((code, report["error"]), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+        for group in report["groups"].values():
+            self.assertIsNone(group["used"])
+            self.assertIsNone(group["billed_models_today"])
+
+    def test_stale_lock_retries_back_off_and_time_out(self):
+        lock = fpc._Lock(self.root, wait_s=1, stale_s=0)
+        Path(lock.path).touch()
+        os.utime(lock.path, (1, 1))
+        for removal in (PermissionError, None):
+            attempts = [removal, removal, AssertionError("spinning")]
+            with patch("os.remove", side_effect=attempts), patch("time.monotonic", side_effect=[0, 0.5, 2]):
+                with patch("time.sleep") as sleep, self.assertRaises(fpc.Refused) as ctx, lock:
+                    self.fail("lock acquired")
+            self.assertEqual(ctx.exception.code, "LEDGER_LOCK_BUSY")
+            sleep.assert_called_once_with(0.1)
+
+    def test_append_retries_short_writes_and_separates_a_torn_line(self):
+        path = self.root / fpc.LEDGER_NAME
+        path.write_bytes(b'{"torn":')
+        write = os.write
+        with patch("os.write", side_effect=lambda fd, data: write(fd, data[:3])):
+            fpc._append(path, {"tokens": 123})
+        self.assertEqual(path.read_bytes(), b'{"torn":\n{"tokens": 123}\n')
+
+    def test_append_rejects_no_progress(self):
+        with patch("os.write", return_value=0), self.assertRaises(OSError):
+            fpc._append(self.root / fpc.LEDGER_NAME, {"tokens": 123})
+
+    def test_damaged_ledger_blocks_today_and_expires(self):
+        path = self.root / "receipts" / fpc.LEDGER_NAME
+        path.parent.mkdir()
+        path.write_text("{broken", encoding="utf-8")
+        code, out = self.run_cli("--dry-run", "--kind", "docs_text")
+        self.assertEqual((code, out.get("refused")), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+        os.utime(path, (1, 1))
+        self.assertEqual(self.run_cli("--dry-run", "--kind", "docs_text")[0], 0)
+        self.assertEqual(self.run_cli("--record", "gpt-5.4-mini", "9")[0], 0)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 9)
+        with path.open("ab") as handle:
+            handle.write(b"\xff\n")
+        self.assertEqual(self.run_cli("--budget-only")[0], fpc.EXIT_BUDGET)
+
+    def test_incomplete_response_keeps_text_and_charges_usage(self):
+        response = api_payload(text="partial")
+        response.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+        with self.opener(response):
+            code, out = self.run_cli(*self.real("--kind", "docs_text"))
+        self.assertNotEqual(code, 0)
+        self.assertEqual((out["status"], out["output_text"]), ("incomplete", "partial"))
+        self.assertEqual(out["usage"], response["usage"])
+        self.assertEqual(self.ledger_rows()[-1]["outcome"], "INCOMPLETE")
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used[out["receipt"]["group"]], 120)
+        response["billing"]["payer"] = "developer"
+        with self.opener(response):
+            code, out = self.run_cli(*self.real("--kind", "docs_text"))
+        self.assertEqual((code, out["status"]), (fpc.EXIT_PAYER, "payer_refused"))
+
     def test_near_cap_fails_over_within_the_same_kind(self):
         allowed = int(9_000_000 * 0.6 * 0.95)
         self.seed(model="gpt-5.4-mini", group="official_10M", total_tokens=allowed - 100, response_id="r1")

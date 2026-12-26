@@ -22,7 +22,7 @@ Guards, all fail closed:
   paid key and is never used; with no free-pool key it is refused as PAID_KEY_REFUSED (exit 2).
 Blocked models fail over to the next model in the same task kind's ordered list.
 
-Exit codes: 0 ok, 2 usage, 4 API error, 5 empty, 6 model refused, 7 payer not openai (model disabled for
+Exit codes: 0 ok, 2 usage, 4 API error, 5 empty or incomplete, 6 model refused, 7 payer not openai (model disabled for
 the UTC day), 8 content gate refused, 9 credit exhausted, 10 budget or size guard refused, 11 client timeout.
 """
 
@@ -339,20 +339,39 @@ def _row_day(row):
     return None
 
 
-def _read_rows(path):
-    try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except OSError:
-        return []
-    rows = []
-    for line in lines:
+def _ledger_rows(data):
+    rows, damaged = [], 0
+    for number, line in enumerate(filter(bytes.strip, data.splitlines()), 1):
         try:
-            row = json.loads(line)
-        except ValueError:
+            row = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            row = None
+        if not isinstance(row, dict):
+            damaged = number
             continue
-        if isinstance(row, dict):
-            rows.append(row)
+        marker = row.get("prior_damage_line")
+        if damaged and type(marker) is int and marker == damaged:
+            damaged = 0
+        rows.append(row)
+    return rows, damaged
+
+
+def _modified_day(info):
+    return utc_day(datetime.datetime.fromtimestamp(info.st_mtime, datetime.timezone.utc))
+
+
+def _read_rows(path, day=None):
+    try:
+        try:
+            handle = open(path, "rb")
+        except FileNotFoundError:
+            return []
+        with handle:
+            rows, damaged = _ledger_rows(handle.read())
+            if damaged and _modified_day(os.fstat(handle.fileno())) >= (day or utc_day()):
+                raise Refused("BUDGET_UNAVAILABLE", EXIT_BUDGET)
+    except (OSError, ValueError):
+        raise Refused("BUDGET_UNAVAILABLE", EXIT_BUDGET) from None
     return rows
 
 
@@ -375,7 +394,7 @@ def usage_today(cfg, machine, day=None):
     day = day or utc_day()
     best, finished = {}, set()
     for path in dict.fromkeys(ledger_paths(machine)):
-        for row in _read_rows(path):
+        for row in _read_rows(path, day):
             if _row_day(row) != day:
                 continue
             if row.get("kind") != "reservation" and row.get("reservation_id"):
@@ -407,10 +426,26 @@ def _pools(cfg, group):
 
 def _append(path, row):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.write(fd, data)
+        info = os.fstat(fd)
+        if info.st_size and _modified_day(info) < row.get("utc_day", ""):
+            # Preserve the age of old damage before this append changes the file time.
+            os.lseek(fd, 0, os.SEEK_SET)
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                _, damaged = _ledger_rows(handle.read(info.st_size))
+            if damaged:
+                row = dict(row, prior_damage_line=damaged)
+        data = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
+        if info.st_size:
+            os.lseek(fd, -1, os.SEEK_END)
+            if os.read(fd, 1) != b"\n":
+                data = b"\n" + data
+        while data:
+            written = os.write(fd, data)
+            if written <= 0:
+                raise OSError("ledger write made no progress")
+            data = data[written:]
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -434,10 +469,9 @@ class _Lock:
                 try:
                     if time.time() - os.path.getmtime(self.path) > self.stale_s:
                         os.remove(self.path)
-                        continue
                 except OSError:
-                    continue
-                if time.monotonic() > deadline:
+                    pass
+                if time.monotonic() >= deadline:
                     raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
                 time.sleep(0.1)
 
@@ -849,6 +883,7 @@ def call(cfg, machine, req):
 
 
 def _record_response(cfg, machine, req, key, reservation_id, route, data):
+    incomplete = data.get("status") == "incomplete"
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
     billing = data.get("billing") if isinstance(data.get("billing"), dict) else {}
     payer = billing.get("payer")
@@ -869,7 +904,7 @@ def _record_response(cfg, machine, req, key, reservation_id, route, data):
         payer=payer,
         service_tier=data.get("service_tier"),
         served_model_ok=_served_ok(cfg["models"][key], data.get("model")),
-        outcome="COMPLETED",
+        outcome="INCOMPLETE" if incomplete else "COMPLETED",
     )
     text = output_text(data)
     result = {
@@ -894,8 +929,8 @@ def _record_response(cfg, machine, req, key, reservation_id, route, data):
         result["status"] = "payer_refused"
         result["guard"] = f"billing.payer={payer}: {key} disabled until 00:00 UTC; stop this run"
         return EXIT_PAYER, result
-    if not text.strip():
-        result["status"] = "empty"
+    if incomplete or not text.strip():
+        result["status"] = "incomplete" if incomplete else "empty"
         return EXIT_EMPTY, result
     return 0, result
 
@@ -995,17 +1030,25 @@ def _read_prompt(args):
 
 
 def _budget_report(cfg, machine):
-    used, billed = usage_today(cfg, machine)
+    day = utc_day()
+    report = {"utc_day": day, "machine_id": machine["machine_id"], "share": machine["share"]}
+    try:
+        used, billed = usage_today(cfg, machine, day)
+    except Refused as exc:
+        if exc.code != "BUDGET_UNAVAILABLE":
+            raise
+        report["error"] = exc.code
+        used = billed = None
     margin = float(cfg.get("limits", {}).get("near_cap_margin", 0.05))
-    groups = {
+    report["groups"] = {
         name: {
-            "used": used.get(name, 0),
+            "used": used.get(name, 0) if used is not None else None,
             "allowed": int(g["fleet_ceiling"] * machine["share"] * (1 - margin)),
-            "billed_models_today": sorted(set(billed.get(name, []))),
+            "billed_models_today": sorted(set(billed.get(name, []))) if billed is not None else None,
         }
         for name, g in cfg["groups"].items()
     }
-    return {"utc_day": utc_day(), "machine_id": machine["machine_id"], "share": machine["share"], "groups": groups}
+    return report
 
 
 def _record_external(cfg, machine, args):
@@ -1077,8 +1120,9 @@ def run(argv=None):
     cfg = load_routing(args.routing)
     machine = load_machine(cfg, args.machine_config)
     if args.budget_only:
-        _write(_budget_report(cfg, machine))
-        return 0
+        report = _budget_report(cfg, machine)
+        _write(report)
+        return EXIT_BUDGET if "error" in report else 0
     if args.record:
         _record_external(cfg, machine, args)
         return 0

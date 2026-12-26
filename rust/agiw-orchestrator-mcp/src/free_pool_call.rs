@@ -18,7 +18,7 @@ use crate::{civil_time, client_models::fromisoformat, json_bytes, posix_path, sh
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -792,18 +792,52 @@ pub fn row_day(row: &Json) -> Outcome<Json> {
 
 // free_pool_call.py: def _read_rows(path)
 pub fn read_rows(path: &Path) -> Outcome<Vec<Json>> {
-    let t = match read_text(path) {
-        Err(e) if e.class == "UNICODEDECODEERROR" => return Err(e),
-        Err(_) => return Ok(Vec::new()),
-        Ok(t) => t,
+    read_rows_for_day(path, &utc_day(utc_now()))
+}
+
+fn read_rows_for_day(path: &Path, day: &str) -> Outcome<Vec<Json>> {
+    let unavailable = |_| Refused::new("BUDGET_UNAVAILABLE", EXIT_BUDGET);
+    let mut file = match fs::File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unavailable(e)),
+        Ok(file) => file,
     };
-    Ok(splitlines(&t)
-        .into_iter()
-        .filter_map(|line| match json::loads(line, json::LOADS) {
-            json::Parsed::Value(row @ Json::Object(_)) => Some(row),
-            _ => None,
-        })
-        .collect())
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).map_err(unavailable)?;
+    let (rows, damaged) = ledger_rows(&data);
+    if damaged != 0 {
+        let modified = file
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(unavailable)?;
+        if utc_day(utc_at(modified)).as_str() >= day {
+            return Err(Refused::new("BUDGET_UNAVAILABLE", EXIT_BUDGET));
+        }
+    }
+    Ok(rows)
+}
+
+fn ledger_rows(data: &[u8]) -> (Vec<Json>, usize) {
+    let mut rows = Vec::new();
+    let mut damaged = 0;
+    for (index, line) in data
+        .split(|b| matches!(b, b'\r' | b'\n'))
+        .filter(|line| !line.trim_ascii().is_empty())
+        .enumerate()
+    {
+        let Some(json::Parsed::Value(row @ Json::Object(_))) = std::str::from_utf8(line)
+            .ok()
+            .map(|t| json::loads(t, json::LOADS))
+        else {
+            damaged = index + 1;
+            continue;
+        };
+        if damaged != 0 && get(&row, "prior_damage_line") == &Json::integer(damaged as i128) {
+            damaged = 0;
+        }
+        rows.push(row);
+    }
+    (rows, damaged)
 }
 
 // free_pool_call.py: def _row_tokens(row)
@@ -864,7 +898,7 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
             continue;
         }
         entries.extend(
-            read_rows(&path_of(path)?)?
+            read_rows_for_day(&path_of(path)?, day)?
                 .into_iter()
                 .map(|row| (Null, row)),
         );
@@ -959,14 +993,45 @@ pub fn append(path: &Path, row: &Json) -> Outcome<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir).map_err(|e| Refused::file(dir, e))?;
     let mut f = OpenOptions::new()
+        .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
         .open(path)
         .map_err(|e| Refused::file(path, e))?;
-    f.write_all(write(row).as_bytes())
+    let error = |e| Refused::file(path, e);
+    let info = f.metadata().map_err(error)?;
+    let mut data = write(row);
+    if info.len() > 0 {
+        let modified = utc_day(utc_at(info.modified().map_err(error)?));
+        if get(row, "utc_day")
+            .as_str()
+            .is_some_and(|day| day > modified.as_str())
+        {
+            // Keep old damage from becoming current when the file time changes.
+            let mut prior = Vec::new();
+            (&mut f)
+                .take(info.len())
+                .read_to_end(&mut prior)
+                .map_err(error)?;
+            let (_, damaged) = ledger_rows(&prior);
+            if damaged != 0 {
+                let mut marked = row.clone();
+                marked.set("prior_damage_line", Json::integer(damaged as i128));
+                data = write(&marked);
+            }
+        }
+        let mut last = [0];
+        f.seek(SeekFrom::End(-1))
+            .and_then(|_| f.read_exact(&mut last))
+            .map_err(error)?;
+        if last[0] != b'\n' {
+            data.insert(0, '\n');
+        }
+    }
+    f.write_all(data.as_bytes())
         .and_then(|_| f.sync_all())
-        .map_err(|e| Refused::file(path, e))
+        .map_err(error)
 }
 
 pub struct Lock(PathBuf);
@@ -990,11 +1055,10 @@ impl Lock {
                         .ok()
                         .and_then(|t| t.elapsed().ok())
                         .is_some_and(|age| age > stale)
-                        && fs::remove_file(&path).is_ok()
                     {
-                        continue;
+                        let _ = fs::remove_file(&path);
                     }
-                    if Instant::now() > deadline {
+                    if Instant::now() >= deadline {
                         return Err(Refused::new("LEDGER_LOCK_BUSY", EXIT_BUDGET));
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -1935,6 +1999,7 @@ pub fn record_response(
         _ => Json::integer(total(req)?),
     };
     let served = served_ok(entry, field(data, "model"));
+    let incomplete = field(data, "status") == "incomplete";
     let fields = Json::object(vec![
         ("resolved", get(data, "model").clone()),
         ("response_id", get(data, "id").clone()),
@@ -1944,7 +2009,14 @@ pub fn record_response(
         ("payer", payer.clone()),
         ("service_tier", get(data, "service_tier").clone()),
         ("served_model_ok", Bool(served)),
-        ("outcome", s("COMPLETED")),
+        (
+            "outcome",
+            s(if incomplete {
+                "INCOMPLETE"
+            } else {
+                "COMPLETED"
+            }),
+        ),
     ]);
     let row = finish(cfg, machine, req, &reservation, &fields, now())?;
     let output = output_text(data);
@@ -1996,8 +2068,8 @@ pub fn record_response(
         );
         return Ok((EXIT_PAYER, result));
     }
-    if output.strip().is_empty() {
-        result.set("status", s("empty"));
+    if incomplete || output.strip().is_empty() {
+        result.set("status", s(if incomplete { "incomplete" } else { "empty" }));
         return Ok((EXIT_EMPTY, result));
     }
     Ok((0, result))
@@ -2308,37 +2380,47 @@ pub fn read_prompt(args: &Json) -> Outcome<(Vec<&PyStr>, PyStr)> {
 
 // free_pool_call.py: def _budget_report(cfg, machine)
 pub fn budget_report(cfg: &Json, machine: &Json, day: &str) -> Outcome<Json> {
-    let (used, billed) = usage_today(cfg, machine, day)?;
+    let (used, billed) = match usage_today(cfg, machine, day) {
+        Ok(usage) => usage,
+        Err(e) if e.code == "BUDGET_UNAVAILABLE" => (Null, Null),
+        Err(e) => return Err(e),
+    };
     let margin = get(cfg, "limits")
         .get("near_cap_margin")
         .map_or(Ok(0.05), parsed_float)?;
     let mut groups = Json::object(vec![]);
     for (name, _) in pairs(at(cfg, "groups")) {
-        let charged: BTreeSet<_> = items(get(&billed, name)).iter().map(pytext).collect();
+        let (count, models) = if used == Null {
+            (Null, Null)
+        } else {
+            let charged: BTreeSet<_> = items(get(&billed, name)).iter().map(pytext).collect();
+            (
+                used.get(name).cloned().unwrap_or_else(|| Json::integer(0)),
+                Array(charged.into_iter().map(s).collect()),
+            )
+        };
         groups.set(
             name,
             Json::object(vec![
-                (
-                    "used",
-                    used.get(name).cloned().unwrap_or_else(|| Json::integer(0)),
-                ),
+                ("used", count),
                 (
                     "allowed",
                     Json::integer(allowed(cfg, name, machine, margin)?),
                 ),
-                (
-                    "billed_models_today",
-                    Array(charged.into_iter().map(s).collect()),
-                ),
+                ("billed_models_today", models),
             ]),
         );
     }
-    Ok(Json::object(vec![
+    let mut report = Json::object(vec![
         ("utc_day", s(day)),
         ("machine_id", at(machine, "machine_id").clone()),
         ("share", at(machine, "share").clone()),
         ("groups", groups),
-    ]))
+    ]);
+    if used == Null {
+        report.set("error", s("BUDGET_UNAVAILABLE"));
+    }
+    Ok(report)
 }
 
 // free_pool_call.py: def _record_external(cfg, machine, args)
@@ -2527,11 +2609,12 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
         stderr: String::new(),
     };
     if get(&args, "budget_only").truthy() {
-        return Ok(ok(write(&budget_report(
-            &cfg,
-            &machine,
-            &utc_day(runtime.now()),
-        )?)));
+        let report = budget_report(&cfg, &machine, &utc_day(runtime.now()))?;
+        let mut exit = ok(write(&report));
+        if report.contains_key("error") {
+            exit.code = EXIT_BUDGET;
+        }
+        return Ok(exit);
     }
     if get(&args, "record").truthy() {
         return Ok(ok(write(&record_external(
