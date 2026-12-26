@@ -27,6 +27,7 @@ PREFERRED_MODEL = "gpt-6.3-astra"
 AVAILABLE_MODEL = "gpt-6.2-astra"
 SPEND_CAP_USD = 1.00
 TIMEOUT_SECONDS = 300
+STREAM_TIMEOUT_SECONDS = 1800
 USAGE_READS = 10
 LONG_CONTEXT_TOKENS = 272_000
 STANDARD_USD_PER_MILLION = (8.00, 0.40, 40.00)
@@ -91,6 +92,8 @@ def require_public_repository(repository: str) -> None:
 def select_model(headers: dict[str, str]) -> str:
     """Return the preferred model when the key lists it, otherwise the available one."""
     listed = {model["id"] for model in openai(headers, "GET", "models")["data"]}
+    if PREFERRED_MODEL not in listed and AVAILABLE_MODEL not in listed:
+        sys.exit("agiw-helper: neither preferred nor available model found in list")
     return PREFERRED_MODEL if PREFERRED_MODEL in listed else AVAILABLE_MODEL
 
 
@@ -103,10 +106,17 @@ def estimate_usd(usage: dict) -> float:
     return (uncached * rate_input + cached * rate_cached + usage["output_tokens"] * rate_output) / 1_000_000
 
 
+class StreamDeadlineError(Exception):
+    """The overall stream deadline expired."""
+
+
 def server_sent_events(lines: Iterable[bytes]) -> Iterator[dict]:
     """Yield the JSON payload of each server-sent event."""
+    deadline = time.monotonic() + STREAM_TIMEOUT_SECONDS
     data = []
     for line in lines:
+        if time.monotonic() >= deadline:
+            raise StreamDeadlineError
         text = line.decode("utf-8").rstrip("\r\n")
         if text.startswith("data:"):
             data.append(text[5:].lstrip())
@@ -121,17 +131,26 @@ def server_sent_events(lines: Iterable[bytes]) -> Iterator[dict]:
 def consume(events: Iterable[dict], cancel: Callable[[str], None]) -> tuple[str, str | None, str | None]:
     """Return the text, session ID and final event, cancelling once when reported spend reaches the cap."""
     text, session_id, cancelled = [], None, False
-    for event in events:
-        kind, turn, session = event["type"], event.get("turn") or {}, event.get("session") or {}
-        session_id = session_id or event.get("session_id") or session.get("id")
-        if kind.endswith("output_text.delta"):
-            text.append(event["delta"])
-        usage = event.get("usage") or turn.get("usage") or session.get("usage")
-        if usage and not cancelled and estimate_usd(usage) >= SPEND_CAP_USD:
-            cancel(session_id)
-            cancelled = True
-        if kind in FINAL_EVENTS and not turn.get("subagent_id"):
-            return "".join(text), session_id, kind
+    try:
+        for event in events:
+            kind, turn, session = event["type"], event.get("turn") or {}, event.get("session") or {}
+            session_id = session_id or event.get("session_id") or session.get("id")
+            if kind.endswith("output_text.delta"):
+                text.append(event["delta"])
+            if kind in FINAL_EVENTS and not turn.get("subagent_id"):
+                return "".join(text), session_id, kind
+            usage = event.get("usage") or turn.get("usage") or session.get("usage")
+            if usage and not cancelled and estimate_usd(usage) >= SPEND_CAP_USD:
+                cancel(session_id)
+                cancelled = True
+    except StreamDeadlineError:
+        message = f"agiw-helper: stream timed out after {STREAM_TIMEOUT_SECONDS} seconds"
+        if session_id and not cancelled:
+            try:
+                cancel(session_id)
+            except (SystemExit, OSError, http.client.HTTPException) as error:
+                sys.exit(f"{message}; cancellation failed: {error}")
+        sys.exit(message)
     return "".join(text), session_id, None
 
 
