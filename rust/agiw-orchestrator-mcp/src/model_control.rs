@@ -514,7 +514,8 @@ impl ModelControl {
                 ));
             }
             let generation = state.generation.expect("admitted generation");
-            let sampled = number(snapshot.get("sampledAt")).expect("fresh sample");
+            let stamp = inventory_stamp(&snapshot);
+            let sampled = number(Some(stamp)).expect("fresh sample");
             let saved = journal.read().and_then(|record| {
                 DurableModelJournal::match_operation(&record, op.identity(), generation)?;
                 Ok(record)
@@ -532,7 +533,7 @@ impl ModelControl {
                     journal.confirm_recovered(
                         op.identity(),
                         generation,
-                        get(&snapshot, "sampledAt"),
+                        stamp,
                         state.recovery_started_at,
                     )
                 }
@@ -764,7 +765,7 @@ impl ModelControl {
             };
             if positive {
                 op.check()?;
-                return Ok(get(&current, "sampledAt").clone());
+                return Ok(inventory_stamp(&current).clone());
             }
             thread::park_timeout(Duration::from_millis(250));
         }

@@ -141,26 +141,33 @@ class LocalCallers:
             raise ValueError("lsof output incomplete")
         pid = None
         named = False
+        socket_complete = None
         for line in output.splitlines():
             if not line.strip():
                 continue
             tag, value = line[0], line[1:]
             if tag == "p":
-                if pid is not None and not named:
+                if pid is not None and not socket_complete:
                     raise ValueError("lsof process incomplete")
                 if not re.fullmatch(r"[0-9]{1,10}", value) or not 0 < int(value) < 2**31:
                     raise ValueError("lsof PID invalid")
                 pid, named = int(value), False
+                socket_complete = None
             elif tag == "c":
                 if pid is None or named or not value:
                     raise ValueError("lsof command without process")
                 named = True
+            elif tag == "f":
+                if not named or not value or socket_complete is False:
+                    raise ValueError("lsof file incomplete")
+                socket_complete = False
             elif tag == "n":
                 if pid is None or not named or not value:
                     raise ValueError("lsof socket without process")
                 if state == "LISTEN" and value != f"*:{port}" and _endpoint(value) is None:
                     raise ValueError("lsof listener endpoint malformed")
-        if pid is not None and not named:
+                socket_complete = True
+        if pid is not None and not socket_complete:
             raise ValueError("lsof process incomplete")
         return output
 

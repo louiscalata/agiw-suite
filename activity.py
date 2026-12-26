@@ -797,7 +797,7 @@ def _project_archive(record: dict[str, Any], now: float) -> dict[str, Any] | Non
     # Individual stage metrics do not prove every attempted invocation is
     # represented. Without an independent manifest, whole-run usage is unknown.
     stage = record.get("stage")
-    completion_bound = _completion_owner_bound(record, result, run_id, status)
+    completion_bound = not contradictory and _completion_owner_bound(record, result, run_id, status)
     completion = _completion_evidence(result.get("completionEvidence")) if completion_bound else None
     if contradictory:
         calls, digest = [], None

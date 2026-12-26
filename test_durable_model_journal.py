@@ -231,12 +231,15 @@ class DurableJournalTests(unittest.TestCase):
             control.reconcile("a" * 32)  # stale observation is insufficient
         time.sleep(0.012)
         store.snapshot = inventory(loaded=False)
+        store.snapshot["fullSampledAt"] = store.snapshot["sampledAt"]
+        store.snapshot["sampledAt"] += 0.1
         reconciled = control.reconcile("a" * 32)
         self.assertEqual(reconciled["settlement"], "confirmed")
         saved = self.journal.read()
         self.assertEqual(saved["phase"], "confirmed")
         self.assertEqual(saved["operation"]["operationId"], "a" * 32)
         self.assertGreater(saved["operation"]["observedAt"], saved["operation"]["finishedAt"])
+        self.assertEqual(saved["operation"]["observedAt"], store.snapshot["fullSampledAt"])
         after_restart = ModelControl(Store(), runner=lambda *_: None, journal_path=self.path)
         self.assertEqual(after_restart.read()["status"], "idle")
 
@@ -244,6 +247,8 @@ class DurableJournalTests(unittest.TestCase):
         self.pending(cleanup=True)
         before_restart = inventory(loaded=False)
         control = ModelControl(Store(before_restart), runner=lambda *_: None, journal_path=self.path)
+        before_restart["fullSampledAt"] = before_restart["sampledAt"]
+        before_restart["sampledAt"] = time.time() + 0.1
         self.assertLess(time.time() - before_restart["sampledAt"], 3)
         with self.assertRaisesRegex(ControlError, "post-restart"):
             control.reconcile("a" * 32)
@@ -432,10 +437,12 @@ class DurableJournalTests(unittest.TestCase):
                 time.sleep(0.005)
             self.assertIn("waiting for fresh inventory", control.read()["message"])
             time.sleep(0.012)
-            store.snapshot = inventory(loaded=False)
+            observed = inventory(loaded=False)
+            store.snapshot = dict(observed, fullSampledAt=observed["sampledAt"], sampledAt=observed["sampledAt"] + 0.1)
             self.assertTrue(control.join(1))
         self.assertEqual(control.read()["settlement"], "confirmed")
         self.assertEqual(self.journal.read()["phase"], "confirmed")
+        self.assertEqual(self.journal.read()["operation"]["observedAt"], observed["sampledAt"])
         restarted = ModelControl(Store(), runner=lambda *_: None, journal_path=self.path)
         self.assertEqual(restarted.read()["status"], "idle")
 

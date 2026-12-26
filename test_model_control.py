@@ -16,7 +16,8 @@ import mem_guard
 import online_code_repair
 import telemetry
 from durable_model_journal import DurableModelJournal, JournalError
-from model_control import ControlError, ModelControl, _find_lms, _observed, _run_cli, _target
+from live_feed import LiveFeed
+from model_control import ControlError, ModelControl, _find_lms, _observed, _positive_settlement, _run_cli, _target
 from server import MonitorServer, SnapshotStore
 
 
@@ -99,6 +100,38 @@ class SelectionTest(unittest.TestCase):
         data = inventory()
         data["models"][0]["ageSeconds"] = 4
         with self.assertRaises(ControlError):
+            _target(data, "unload", "publisher/model")
+
+    def test_overlay_cannot_confirm_a_later_command(self):
+        model = "publisher/model"
+        data = inventory(sampled=100)
+        data["windowsWorker"] = {}
+        with patch("telemetry._windows_headless", return_value={}):
+            overlay = LiveFeed().overlay(data, ["headless"], now=100.8)
+            overlay = LiveFeed().overlay(overlay, ["headless"], now=100.9)
+        with patch("model_control.time.time", return_value=101):
+            self.assertFalse(_observed(overlay, "load", model, model, 100.5))
+            self.assertFalse(_positive_settlement(overlay, "load", model, model, 100.5))
+            self.assertTrue(_positive_settlement(overlay, "load", model, model, 99))
+        with patch("model_control.time.time", return_value=103):
+            self.assertEqual(_target(overlay, "unload", model)["id"], model)
+        with patch("model_control.time.time", return_value=103.5), self.assertRaises(ControlError):
+            _target(overlay, "unload", model)
+
+    def test_overlay_requires_a_valid_original_time(self):
+        data = inventory(sampled=100)
+        data["liveGroups"] = ["headless"]
+        with patch("model_control.time.time", return_value=100):
+            for fields in ({}, {"fullSampledAt": None}, {"fullSampledAt": 100.1}):
+                with self.subTest(fields=fields), self.assertRaises(ControlError):
+                    _target({**data, **fields}, "unload", "publisher/model")
+
+    def test_control_counts_elapsed_time_since_row_was_aged(self):
+        data = inventory(sampled=100)
+        data["models"][0]["ageSeconds"] = 0.75
+        with patch("model_control.time.time", return_value=102.25):
+            _target(data, "unload", "publisher/model")
+        with patch("model_control.time.time", return_value=102.5), self.assertRaises(ControlError):
             _target(data, "unload", "publisher/model")
 
     def test_invalid_input_types_fail_without_starting_a_worker(self):

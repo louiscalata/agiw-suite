@@ -4,7 +4,7 @@ mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::local_callers::{
-    endpoint, listeners, parse, CallerError, CommandOutput, LocalCallers,
+    endpoint, listeners, parse, validate_output, CallerError, CommandOutput, LocalCallers,
 };
 use agiw_orchestrator_mcp::{
     ip_address, mem_guard_common, process, py_int, python_str, telemetry_records,
@@ -418,6 +418,11 @@ fn pids_case(cases: &mut Cases, state: &str, text: &str, code: i32, err: &str, d
 }
 
 #[test]
+fn incomplete_socket_is_not_an_empty_listing() {
+    assert!(validate_output("p10\ncStudio\nf4\n", "ESTABLISHED", 5200).is_err());
+}
+
+#[test]
 // local_callers.py: def _pids(self, state: str, port: int, deadline: float) -> str
 fn process_envelopes_and_diagnostics_match_python() {
     python_version::require_python();
@@ -430,6 +435,9 @@ fn process_envelopes_and_diagnostics_match_python() {
         "p4",
         "p4\n",
         "p4\ncX\n",
+        "p4\ncX\nf4\n",
+        "p4\ncX\nf4\nf5\nn*:4321\n",
+        "p4\ncX\nf4\np5\ncY\nn*:4321\n",
         "cX\n",
         "p7\np8\ncY\n",
         "p3\nc\n",

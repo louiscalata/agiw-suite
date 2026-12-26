@@ -608,6 +608,7 @@ impl Engine {
         self.candidates = if self.route_pair.is_some() {
             self.observe(snapshot, mono, threshold, normal)?
         } else {
+            self.interrupt_idle(snapshot, mono);
             Vec::new()
         };
         Ok(if let Some(error) = &self.config_error {
