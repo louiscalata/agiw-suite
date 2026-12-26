@@ -144,7 +144,7 @@ fn sample(
     std::fs::write(&calls, "")?;
     let mut unread = None;
     if let (Some(_), Some(bytes)) = (std::env::var_os(INFO), pointer) {
-        // Prove the read actually happened even though its value loses to os.environ.
+        // The override still wins and the pipe must stay unread.
         let (reader, mut writer) = std::io::pipe()?;
         writer.write_all(bytes)?;
         drop(writer);
@@ -231,7 +231,7 @@ fn sample(
     if let Some(mut reader) = unread {
         let mut left = Vec::new();
         reader.read_to_end(&mut left)?;
-        assert!(left.is_empty(), "inherited path bypassed the pointer read");
+        assert_eq!(Some(left.as_slice()), pointer, "read a non-regular pointer");
     }
     let recorded = std::fs::read(calls)?;
     if fixture == Fixture::Blocked {
@@ -479,4 +479,34 @@ fn subprocess_error_is_chained() -> std::io::Result<()> {
 // telemetry.py: def _require_lmstudio_running()
 fn invalid_process_utf8_is_chained() -> std::io::Result<()> {
     blocked("", "UNICODEDECODEERROR")
+}
+
+#[test]
+fn fifo_pointer_regression() {
+    let scratch = Scratch::new();
+    let (home, _) = scratch.script("owner", CLI);
+    assert!(Command::new("mkfifo")
+        .arg(home.join(".lmstudio-home-pointer"))
+        .status()
+        .unwrap()
+        .success());
+    let roots = roots(home, scratch.path().join("router"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut runner =
+            |spec: &CommandSpec| running_lmstudio(spec).unwrap_or_else(|| fake_outcome("ok", "[]"));
+        let result = bounded_lms_json(
+            &mut runner,
+            &roots,
+            Some(OsStr::new("")),
+            &["ps".into()],
+            4096,
+            Duration::from_millis(50),
+        );
+        tx.send(result).unwrap();
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(),
+        Value::Array(vec![])
+    );
 }

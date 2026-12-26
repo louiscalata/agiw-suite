@@ -177,7 +177,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     if not files:
         files += [path for path in _files(root / "logs", "**/*") if path.is_file()]
     runs_started = 0
-    counts_complete = True
+    counts_complete = bool(files)
     session_seen = False
     latest_rl = None
     routes = []
@@ -313,7 +313,14 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             retry = max(0, int(min(secs)))
             resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at else None
         limited = bool(used >= 100 and resets_at is not None and _iso(resets_at) > now) if used is not None else None
-    state = "rate_limited" if limited else "up" if session_seen else "idle" if files else "unknown"
+    if limited:
+        state, reason = "rate_limited", "Rate limit observed"
+    elif session_seen:
+        state, reason = "up", "Session activity observed"
+    elif counts_complete:
+        state, reason = "idle", "No recent session activity"
+    else:
+        state, reason = "unknown", "incomplete session ledger" if files else "no session ledger found"
     if used is not None:
         usage["used_percent"] = used
     return _lane(
@@ -322,13 +329,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         2,
         "Codex CLI",
         state,
-        "Rate limit observed"
-        if limited
-        else "Session activity observed"
-        if session_seen
-        else "No recent session activity"
-        if files
-        else "no session ledger found",
+        reason,
         _stamp(latest_rl[0]) if latest_rl else None,
         rate={
             "limited": limited,
@@ -600,7 +601,7 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
         state,
         reason,
         _stamp(max(starts)) if starts else None,
-        usage={"active_sessions": active},
+        usage={"active_sessions": active if checked else None},
         recent=[
             {"at": _stamp(t), "task": "Claude session", "outcome": "unknown", "duration_s": None}
             for t in sorted(recent_at, reverse=True)[:8]

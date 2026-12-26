@@ -330,3 +330,17 @@ fn windows_probe_parity() {
         compare(&mut oracle, fuzz(&mut rng));
     }
 }
+
+#[test]
+fn negative_answer_regression() {
+    let mut oracle = Oracle::new(include_str!("windows_probe.pyfragment"));
+    for answer in [
+        "NOT-READY",
+        "Not yet ready.",
+        "READY, but not quite ready",
+        "NOT: READY",
+    ] {
+        assert!(!probe::probe_answered(&s(answer)), "{answer}");
+        compare(&mut oracle, case(s(answer)));
+    }
+}

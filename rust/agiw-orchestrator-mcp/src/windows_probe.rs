@@ -1,6 +1,6 @@
 use crate::inference_stats::{record, StatsError};
 use crate::json::{self, PyStr, Value};
-use crate::python_str::{int_from_str, is_word, isprintable, isspace, lstrip};
+use crate::python_str::{int_from_str, is_word, isprintable};
 use std::io::Write;
 
 pub const PROMPT: &str = "Reply with exactly the word READY and nothing else.";
@@ -100,20 +100,20 @@ pub fn probe_answered(output: &Value) -> bool {
         return false;
     };
     let text = probe_uppercase(text);
-    for (index, _) in text.match_indices("NOT") {
-        let after = &text[index + 3..];
-        if !text[..index].ends_with(is_word)
-            && after.starts_with(isspace)
-            && lstrip(after)
-                .strip_prefix("READY")
-                .is_some_and(|rest| !rest.starts_with(is_word))
-        {
-            return false;
+    let mut previous = "";
+    let mut before_previous = "";
+    let mut ready = false;
+    for word in text.split(|c| !is_word(c)).filter(|word| !word.is_empty()) {
+        if word == "READY" {
+            if previous == "NOT" || before_previous == "NOT" {
+                return false;
+            }
+            ready = true;
         }
+        before_previous = previous;
+        previous = word;
     }
-    text.match_indices("READY").any(|(index, word)| {
-        !text[..index].ends_with(is_word) && !text[index + word.len()..].starts_with(is_word)
-    })
+    ready
 }
 
 // windows_probe.py: def main(argv: list[str]) -> int

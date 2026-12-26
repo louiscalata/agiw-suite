@@ -1019,7 +1019,7 @@ where
 }
 
 // telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
-fn shell_words(text: &str) -> Option<Vec<String>> {
+pub(crate) fn shell_words(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut started = false;
@@ -1680,8 +1680,16 @@ pub(crate) fn lms_environment(
 ) -> Result<Vec<(String, OsString)>, TelemetryError> {
     const INFO: &str = "LMS_API_SERVER_INFO_PATH";
     let pointer = current_dir.join(home).join(".lmstudio-home-pointer");
-    let named = std::fs::File::open(pointer).and_then(read_lms_pointer);
-    // Only open/read errors and strict decoding failures select the default.
+    let named = std::fs::File::options()
+        .read(true)
+        .custom_flags(agiw_posix_sys::O_NONBLOCK)
+        .open(pointer)
+        .and_then(|file| {
+            if !file.metadata()?.is_file() {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            read_lms_pointer(file)
+        });
     // Only the observer honors an explicitly empty override.
     let info = match std::env::var_os(INFO).filter(|v| !automatic_unload || !v.is_empty()) {
         Some(value) => value,

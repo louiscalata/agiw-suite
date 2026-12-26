@@ -607,10 +607,11 @@ pub fn codex_from_files(
     let mut activity = Vec::new();
     let cutoff = now - DAY;
     // Discovery sorts newest first. Check the first file outside the scan.
-    let mut counts_complete = sources.get(500).is_none_or(|path| {
-        path.metadata()
-            .is_ok_and(|meta| modified_before(&meta, cutoff))
-    });
+    let mut counts_complete = !sources.is_empty()
+        && sources.get(500).is_none_or(|path| {
+            path.metadata()
+                .is_ok_and(|meta| modified_before(&meta, cutoff))
+        });
     'files: for source in sources.iter().take(500) {
         let mut times = Vec::new();
         let mut session_start = None;
@@ -733,8 +734,10 @@ pub fn codex_from_files(
         ("rate_limited", "Rate limit observed")
     } else if session_seen {
         ("up", "Session activity observed")
-    } else if !sources.is_empty() {
+    } else if counts_complete {
         ("idle", "No recent session activity")
+    } else if !sources.is_empty() {
+        ("unknown", "incomplete session ledger")
     } else {
         ("unknown", "no session ledger found")
     };
@@ -1104,7 +1107,10 @@ pub fn claude_from_files(
     result.set("observed_at", stamp(starts.into_iter().max()));
     result.set(
         "usage",
-        Value::object(vec![("active_sessions", num(active))]),
+        Value::object(vec![(
+            "active_sessions",
+            if checked > 0 { num(active) } else { Null },
+        )]),
     );
     result.set(
         "recent",
