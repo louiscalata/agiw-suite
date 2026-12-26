@@ -60,6 +60,7 @@ impl Handler {
                 &s(instance),
                 model_control::RequestSource::AutoUnload(guard),
                 None,
+                None,
                 || {
                     Ok(self
                         .store

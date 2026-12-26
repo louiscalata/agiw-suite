@@ -53,7 +53,7 @@ from machine_state import (
     platform_name,
 )
 from mem_guard import Guard, LevelFile, unknown_block
-from model_control import ControlError, ModelControl
+from model_control import MODEL_ID, ControlError, ModelControl
 from model_control import capability as model_control_capability
 from online_code_repair import (
     FULL_SAMPLE_MAX_AGE,
@@ -905,9 +905,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.control_error(503, 'Could not save the auto-unload setting.')
                 return self.reply(200, json.dumps(state).encode(), 'application/json')
             else:
-                if not isinstance(data, dict) or set(data) != {'action', 'modelId'}:
+                if (isinstance(data, dict) and data.get('action') == 'unload'
+                        and set(data) == {'action', 'modelId', 'modelKey'}):
+                    key = data['modelKey']
+                    if not isinstance(key, str) or not MODEL_ID.fullmatch(key):
+                        return self.control_error(400, 'A valid exact model key is required.')
+                    accepted = self.server.model_control.request('unload', data['modelId'], reviewed_key=key)
+                elif not isinstance(data, dict) or set(data) != {'action', 'modelId'}:
                     return self.control_error(400, 'Body must contain only action and modelId.')
-                accepted = self.server.model_control.request(data['action'], data['modelId'])
+                else:
+                    accepted = self.server.model_control.request(data['action'], data['modelId'])
         except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
             return self.control_error(400, 'Request body must be valid JSON with unique fields.')
         except ControlError as error:

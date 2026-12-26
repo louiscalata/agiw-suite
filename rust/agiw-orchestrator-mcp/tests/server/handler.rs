@@ -326,6 +326,64 @@ fn post(mode: &str, path: &str, body: &[u8]) -> Value {
     ])
 }
 
+#[test]
+// server.py: def do_POST(self)
+fn reviewed_unload_rechecks_alias() {
+    use agiw_orchestrator_mcp::model_control::{self, ModelControl, Runner};
+    let root = Temp::new();
+    let snapshot = r#"{"sampledAt":1000,"host":"mac","sources":[
+        {"id":"lms-ps","state":"live","ageSeconds":0},
+        {"id":"lmstudio-api","state":"live","ageSeconds":0,"modelsComplete":true}],
+        "models":[{"id":"alias","instanceId":"alias","modelKey":"vendor/model",
+        "host":"mac","state":"idle","ageSeconds":0,"source":"lms-ps",
+        "loadedInstanceIds":["alias"],"queued":0,"loaded":true}]}"#;
+    let store = Arc::new(SnapshotStore::with_clock(|| 1000.));
+    store.publish(&super::decode(snapshot), false).unwrap();
+    let mut handler = Handler::new(0, store, options(&root.0, "on"));
+    let rebound = super::decode(&snapshot.replace("vendor/model", "other/model"));
+    let called = Arc::new(AtomicBool::new(false));
+    let ran = called.clone();
+    let mut config = model_control::Options::new(
+        move || Ok(rebound.clone()),
+        Runner::Injected(Box::new(move |_, _| {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        })),
+    );
+    config.now = Box::new(|| 1000.);
+    handler.model_control = ModelControl::new(config).unwrap();
+    let send = |body: &[u8]| {
+        handler
+            .dispatch("POST", CONTROL, &standard_headers(body.len()), |_| {
+                Some(body.to_vec())
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        send(br#"{"action":"unload","modelId":"alias","modelKey":null}"#).status,
+        400
+    );
+    assert_eq!(
+        send(br#"{"action":"load","modelId":"alias","modelKey":"vendor/model"}"#).status,
+        400
+    );
+    let refused = send(br#"{"action":"unload","modelId":"alias","modelKey":"old/model"}"#);
+    assert_eq!(
+        refused.status,
+        409,
+        "{}",
+        String::from_utf8_lossy(&refused.payload)
+    );
+    assert!(String::from_utf8_lossy(&refused.payload).contains("changed"));
+    assert_eq!(
+        send(br#"{"action":"unload","modelId":"alias","modelKey":"vendor/model"}"#).status,
+        202
+    );
+    assert!(handler.model_control.join(&num(2), None).unwrap());
+    assert!(text(handler.model_control.read().get("message").unwrap()).contains("changed"));
+    assert!(!called.load(Ordering::SeqCst));
+}
+
 // server.py: def do_GET(self)
 fn get_cases() -> Vec<Value> {
     let mut cases = Vec::new();
@@ -451,6 +509,23 @@ fn post_cases() -> Vec<Value> {
     for (path, body) in [
         (CONTROL, "{}"),
         (CONTROL, r#"{"action":"load","modelId":"a"}"#),
+        (CONTROL, r#"{"action":"unload","modelId":"alias"}"#),
+        (
+            CONTROL,
+            r#"{"action":"unload","modelId":"alias","modelKey":"vendor/model"}"#,
+        ),
+        (
+            CONTROL,
+            r#"{"action":"unload","modelId":"alias","modelKey":null}"#,
+        ),
+        (
+            CONTROL,
+            r#"{"action":"unload","modelId":"alias","modelKey":"bad key"}"#,
+        ),
+        (
+            CONTROL,
+            r#"{"action":"load","modelId":"alias","modelKey":"vendor/model"}"#,
+        ),
         (CONTROL, r#"{"action":42,"modelId":"x"}"#),
         (CONTROL, r#"{"action":"load","modelId":""}"#),
         (CONTROL, r#"{"action":"load","modelId":"a","modelId":"b"}"#),
@@ -649,7 +724,7 @@ fn handler_matches_python() {
     ];
     let gets = get_cases();
     let posts = post_cases();
-    assert_eq!((gets.len(), posts.len()), (96, 77));
+    assert_eq!((gets.len(), posts.len()), (96, 82));
     cases.extend(gets);
     cases.extend(posts);
     for _ in 0..count {

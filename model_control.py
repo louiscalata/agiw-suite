@@ -703,7 +703,14 @@ class ModelControl:
         return self.read()
 
     def request(
-        self, action: str, model_id: str, *, action_guard=None, speculative=None, automatic: bool = False
+        self,
+        action: str,
+        model_id: str,
+        *,
+        action_guard=None,
+        speculative=None,
+        automatic: bool = False,
+        reviewed_key: str | None = None,
     ) -> dict:
         """Accept a model action; an optional internal guard spans the worker's action and
         confirmation. The guard is entered in the worker before its fresh target check.
@@ -716,6 +723,8 @@ class ModelControl:
         if action == "load":  # unload frees memory and is never gated
             _memory_gate(snapshot, selected, self.memory_config)
         model_key = selected["modelKey"]
+        if reviewed_key is not None and model_key != reviewed_key:
+            raise ControlError(409, "The model on this instance changed. Review the current model before unloading.")
         with self.lock:
             self._check_available()
             started = time.time()
