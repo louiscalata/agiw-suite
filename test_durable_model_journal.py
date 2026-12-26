@@ -131,6 +131,18 @@ class DurableJournalTests(unittest.TestCase):
         with self.assertRaises(ControlError):
             control.request("unload", MODEL)
 
+    def test_failed_provision_can_retry_with_the_same_lock(self):
+        with patch("durable_model_journal.os.replace", side_effect=OSError("disk fault")):
+            with self.assertRaisesRegex(JournalError, "Durable journal write failed"):
+                self.provision()
+        self.assertFalse(self.path.exists())
+        lock = self.journal.lock_path.stat()
+
+        restarted = DurableModelJournal(self.path)
+        restarted.provision_new()
+        self.assertTrue(os.path.samestat(lock, restarted.lock_path.stat()))
+        self.assertEqual(restarted.read()["phase"], "ready")
+
     def test_rejected_provision_does_not_recreate_a_missing_lock(self):
         self.provision()
         self.journal.lock_path.unlink()
