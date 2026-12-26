@@ -38,10 +38,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 TIMEOUT = 3
 # A dispatched job may run up to the pilot's 25s child wall timeout plus store/receipt time.
 JOB_TIMEOUT = 45
-# Ready probes stay at the historical metadata read. A job receipt embeds the
-# staged diff (max 262144 bytes) and json.dump escapes non-ASCII.
 METADATA_BODY_LIMIT = 65537
-RECEIPT_BODY_LIMIT = 262144 * 12 + 256 * 1024
+RECEIPT_BODY_LIMIT = receipts.RECEIPT_BODY_LIMIT
 
 
 class _ReceiptUnreadError(Exception):
