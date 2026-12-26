@@ -291,8 +291,8 @@ class Orchestrator:
                         {
                             "worker": name,
                             "reachable": item is not None,
-                            "model_ready": bool(getattr(item, "local_model_ready", False)),
-                            "busy": bool(getattr(item, "busy", False)),
+                            "model_ready": getattr(item, "local_model_ready", None),
+                            "busy": getattr(item, "busy", None),
                         }
                     )
             except Exception as exc:  # noqa: BLE001 - report a code, never a URL, token or traceback
@@ -318,12 +318,12 @@ class Orchestrator:
                 continue
             conclusion = str(item.get("conclusion") or "").upper()
             state = str(item.get("status") or item.get("state") or "").upper()
-            # A StatusContext row has no "status"; a failed one reports it in "state".
-            if conclusion in failures or (not item.get("status") and state in {"FAILURE", "ERROR"}):
+            context = not item.get("status")
+            if conclusion in failures or (context and state in {"FAILURE", "ERROR"}):
                 return "failure"
-            if state in {"PENDING", "EXPECTED"} or (state and state != "COMPLETED"):
+            if state and state != "COMPLETED" and not (context and state == "SUCCESS"):
                 pending = True
-            if conclusion and conclusion not in success:
+            if (state == "COMPLETED" or conclusion) and conclusion not in success:
                 pending = True
         return "pending" if pending else "success"
 
@@ -610,12 +610,20 @@ class Orchestrator:
             "note": "Queued only. agiw-orchestrator never executes tasks.",
         }
         path = self.inbox / (identifier + ".json")
+        fd, tmp = tempfile.mkstemp(prefix=".queue-", dir=self.inbox)
         try:
-            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(record, handle, separators=(",", ":"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(tmp, path)
         except FileExistsError as exc:
             raise PoolRefused("QUEUE_COLLISION") from exc
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return {"id": identifier, "path": str(path)}
 
     def _safe_result_path(self, identifier: str, suffix: str) -> Path | None:

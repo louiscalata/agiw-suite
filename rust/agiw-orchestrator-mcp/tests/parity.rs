@@ -522,6 +522,17 @@ fn corpus(seed: u64, per_kind: usize) -> Vec<(&'static str, PyStr)> {
 }
 
 #[test]
+fn ci_status_distinguishes_context_from_incomplete_check() {
+    for (row, expected) in [
+        (r#"[{"state":"SUCCESS"}]"#, "success"),
+        (r#"[{"status":"COMPLETED"}]"#, "pending"),
+        (r#"[{"status":"COMPLETED","conclusion":null}]"#, "pending"),
+    ] {
+        assert_eq!(ci_status(Some(&parse(row))), Ok(expected), "{row}");
+    }
+}
+
+#[test]
 // CPython 3.13, Lib/json/__init__.py: def loads(s, **kw)
 fn rust_matches_python_on_fuzzed_inputs() {
     python_version::require_python();
