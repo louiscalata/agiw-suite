@@ -59,7 +59,7 @@ pub fn forwards(value: &Value) -> Result<Value, &'static str> {
     if !(1..=8).contains(&items.len()) {
         return Err("VALUEERROR");
     }
-    let mut rows = Vec::with_capacity(items.len());
+    let mut rows: Vec<Value> = Vec::with_capacity(items.len());
     for item in items {
         let Some(label) = item.get("name").and_then(Value::as_str) else {
             return Err("VALUEERROR");
@@ -67,6 +67,12 @@ pub fn forwards(value: &Value) -> Result<Value, &'static str> {
         let local = item.get("localPort").ok_or("VALUEERROR")?;
         let remote = item.get("remotePort").ok_or("VALUEERROR")?;
         if !name(label) || !port(local) || !port(remote) {
+            return Err("VALUEERROR");
+        }
+        if rows
+            .iter()
+            .any(|row| row.get("localPort") == Some(local) || row.get("name") == item.get("name"))
+        {
             return Err("VALUEERROR");
         }
         let lane = match item.get("id") {
@@ -99,7 +105,11 @@ pub fn blank() -> Value {
 // pc_tunnel.py: def _apply(config, parsed)
 fn field(key: &'static str, value: &Value) -> Result<Value, &'static str> {
     match (key, value) {
-        ("user", Value::String(user)) if user.as_str().is_some_and(name) => Ok(value.clone()),
+        ("user", Value::String(user))
+            if !user.starts_with("-") && user.as_str().is_some_and(name) =>
+        {
+            Ok(value.clone())
+        }
         ("host", Value::String(host))
             if (1..=253).contains(&host.len())
                 && host.as_str().is_some_and(|host| {
@@ -276,7 +286,9 @@ pub fn load_config(path: Option<&str>, environ: Option<&Value>) -> Value {
 // pc_tunnel.py: def supervise(config, stop, spawn=subprocess.Popen, pause=2.0)
 fn refusal(config: &Value) -> Option<(&'static str, &'static str)> {
     let present = |key| config.get(key).is_some_and(Value::truthy);
-    if present("error") {
+    if present("error")
+        || matches!(config.get("user"), Some(Value::String(user)) if user.starts_with("-"))
+    {
         Some(("config_invalid", "PC tunnel config is invalid."))
     } else if !present("user") || !present("host") {
         Some((
@@ -602,8 +614,10 @@ fn supervise_loop<P: ForwardProcess, E>(
         return Ok(result("down", "identity_missing"));
     }
     let argv = ssh_command(config).expect("runnable");
+    let mut delay = pause;
     while !wait(None) {
         let mut proc = spawn(&argv)?;
+        let started = Instant::now();
         while !wait(None) && proc.running() {
             wait(Some(Duration::from_millis(500)));
         }
@@ -616,7 +630,11 @@ fn supervise_loop<P: ForwardProcess, E>(
             }
             break;
         }
-        wait(Some(pause));
+        if started.elapsed() >= Duration::from_secs(60) {
+            delay = pause;
+        }
+        wait(Some(delay));
+        delay = delay.saturating_mul(2).min(Duration::from_secs(60));
     }
     Ok(result("stopped", "supervisor_stopped"))
 }
