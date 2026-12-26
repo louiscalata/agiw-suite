@@ -773,6 +773,7 @@ fn lifecycle() {
         ("mac", "service install --name hello", ""),
         ("windows", "service install", ""),
         ("mac", "service status", "running"),
+        ("mac", "service status --json", "runner_timeout"),
         ("mac", "service status --json", ""),
         ("mac", "service uninstall", ""),
         ("mac", "service uninstall", "running"),

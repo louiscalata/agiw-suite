@@ -155,6 +155,7 @@ def cmd_pair(args, out) -> int:
 
 
 def cmd_accept(args, out, read_pin: Callable[[str], str]) -> int:
+    control(args.state_dir, args.status_port, "GET", "/control/peers")
     pin = read_pin("PIN shown on the other machine: ").strip()
     doc = control(args.state_dir, args.status_port, "POST", "/control/accept", {"peer": args.name or "", "pin": pin})
     out(f"paired with {doc['peer']}")
@@ -169,7 +170,11 @@ def cmd_unpair(args, out) -> int:
 
 def cmd_restore_identity(args, out) -> int:
     with hold_state_lock(args.state_dir, busy_code=EXIT_TEMPFAIL):
-        out(f"this machine keeps node {pl.restore_identity(args.state_dir)}; its pairings stay valid")
+        try:
+            node = pl.restore_identity(args.state_dir)
+        except pl.IdentityDamaged as exc:
+            raise CliError(str(exc)) from exc
+        out(f"this machine keeps node {node}; its pairings stay valid")
     return 0
 
 

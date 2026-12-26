@@ -17,6 +17,15 @@ class ControlFailures(unittest.TestCase):
     def setUp(self):
         forbid_real_commands(self)
 
+    def test_accept_checks_service_before_prompting(self):
+        prompt = mock.Mock(return_value="123456")
+        with mock.patch.object(pl, "control_request", side_effect=ConnectionRefusedError) as request:
+            with mock.patch("sys.stderr", io.StringIO()):
+                code = cli.main(["--state-dir", "unused", "accept"], kind="mac", read_pin=prompt)
+        self.assertEqual(code, cli.EXIT_NOT_RUNNING)
+        prompt.assert_not_called()
+        request.assert_called_once_with(Path("unused"), pl.STATUS_PORT, "GET", "/control/peers", None)
+
     def invoke(self, error, mode):
         lines, stderr = [], io.StringIO()
         argv = ["--state-dir", "unused", "status"]

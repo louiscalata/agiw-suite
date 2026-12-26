@@ -92,7 +92,9 @@ def run():
     if op == "restore":
         return pl.restore_identity(home)
     if op == "restore_command":
-        return cli.main(["--state-dir", str(home / "state"), "restore-identity"], kind="mac", home=home, env={})
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = cli.main(["--state-dir", str(home / "state"), "restore-identity"], kind="mac", home=home, env={})
+        return [code, err.getvalue()]
     if op == "acl":
         return pl._only_me(home / args[0], args[1])
     if op == "control":

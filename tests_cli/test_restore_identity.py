@@ -49,12 +49,15 @@ class RestoreIdentity(unittest.TestCase):
         self.assertIn(self.node, output)
         self.assertEqual(pl.load_identity(self.state), self.node)
 
-    def test_both_copies_damaged_crashes_and_changes_nothing(self):
+    def test_both_copies_damaged_refuses_and_changes_nothing(self):
         self.primary.write_bytes(b"{")
         (self.state / pl.IDENTITY_BACKUP).write_bytes(b"")
-        with self.assertRaisesRegex(pl.IdentityDamaged, "nothing was changed"):
-            self.invoke("restore-identity")
+        code, output, error = self.invoke("restore-identity")
+        self.assertEqual((code, output), (cli.EXIT_FAILED, ""))
+        self.assertIn("agiw: neither", error)
+        self.assertIn("nothing was changed", error)
         self.assertEqual(self.primary.read_bytes(), b"{")
+        self.assertEqual((self.state / pl.IDENTITY_BACKUP).read_bytes(), b"")
 
     def test_purge_plan_deletes_the_backup(self):
         delete, _folders, keep = cli.purge_plan(self.state)
