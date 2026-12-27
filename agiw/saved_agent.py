@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -143,8 +144,9 @@ def consume(events: Iterable[dict], cancel: Callable[[str], None]) -> tuple[str,
             if usage and not cancelled and estimate_usd(usage) >= SPEND_CAP_USD:
                 cancel(session_id)
                 cancelled = True
-    except StreamDeadlineError:
-        message = f"agiw-helper: stream timed out after {STREAM_TIMEOUT_SECONDS} seconds"
+    except (StreamDeadlineError, socket.timeout) as error:
+        limit = STREAM_TIMEOUT_SECONDS if isinstance(error, StreamDeadlineError) else TIMEOUT_SECONDS
+        message = f"agiw-helper: stream timed out after {limit} seconds"
         if session_id and not cancelled:
             try:
                 cancel(session_id)

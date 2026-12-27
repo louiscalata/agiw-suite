@@ -1,6 +1,7 @@
 import io
 import json
 import random
+import socket
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -222,6 +223,18 @@ class SavedAgentTests(unittest.TestCase):
                 self.assertEqual(send.call_count, 2 if events else 1)
                 if events:
                     self.assertEqual(send.call_args.args[2], "/v1/agents/sessions/sess_1/events")
+
+    def test_a_silent_stream_cancels_the_session(self):
+        def lines():
+            yield from io.BytesIO(stream({"type": "agent.session.created", "session": {"id": "sess_1"}}))
+            raise socket.timeout("timed out")
+
+        with (
+            patch.object(sa, "send", side_effect=[lines(), Response({})]) as send,
+            self.assertRaisesRegex(SystemExit, "timed out after 300 seconds"),
+        ):
+            sa.ask({}, "agent_fixture", "Is this public?")
+        self.assertEqual(send.call_args.args[2], "/v1/agents/sessions/sess_1/events")
 
     def test_rejected_cancel_preserves_the_timeout_message(self):
         created = {"type": "agent.session.created", "session": {"id": "sess_1"}}
