@@ -35,6 +35,7 @@ to a private, bounded monitor journal.
 from __future__ import annotations
 
 import copy
+import ctypes
 import errno
 import ipaddress
 import json
@@ -46,6 +47,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -412,38 +414,86 @@ class _Cancelled(Exception):
     """The monitor is closing; no more owner actions may begin."""
 
 
+# Popen.returncode is the reaped flag. Keep its update atomic with respect
+# to cancellation, since reaping releases the private group ID for reuse.
+_GROUP_LOCK = threading.Lock()
+_DARWIN_LIBC = ctypes.CDLL(None, use_errno=True) if sys.platform == "darwin" else None
+
+
+def _exited(pid: int) -> bool:
+    if _DARWIN_LIBC is None or hasattr(os, "waitid"):
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
+    # Older macOS Python lacks waitid. Darwin siginfo_t starts with three
+    # ints and si_pid. Leave room for the rest of the structure.
+    info = (ctypes.c_int * 32)()
+    if _DARWIN_LIBC.waitid(1, pid, info, 0x04 | 0x20 | 0x01) != 0:  # P_PID, WEXITED | WNOWAIT | WNOHANG
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    return info[3] == pid
+
+
+def _wait_child(child: subprocess.Popen, timeout: float, *, reap: bool) -> int | None:
+    deadline = time.monotonic() + timeout
+    delay = 0.001
+    while True:
+        if reap:
+            with _GROUP_LOCK:
+                code = child.poll()
+            if code is not None:
+                return code
+        elif _exited(child.pid):
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(child.args, timeout)
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.05)
+
+
+def _only_group_member(pid: int) -> bool:
+    # macOS denies SIGKILL even for a lone zombie. A second slot lets us
+    # distinguish that case from a surviving descendant or a failed lookup.
+    members = (ctypes.c_int * 2)()
+    count = _DARWIN_LIBC.proc_listpgrppids(pid, members, ctypes.sizeof(members))
+    return count == 1 and members[0] == pid
+
+
 def _kill_private_group(child: subprocess.Popen) -> bool:
-    # Every tracked command creates a new session, with its PID as the group ID.
-    try:
-        os.killpg(child.pid, signal.SIGKILL)
-        return True
-    except ProcessLookupError:
-        if child.poll() is not None:
+    with _GROUP_LOCK:
+        if child.returncode is not None:
             return True
-    except PermissionError:
-        # macOS returns EPERM for a group whose only member is the already
-        # killed, unreaped leader. Reap it (bounded), then recheck the group.
         try:
-            child.wait(timeout=0.2)
-        except subprocess.TimeoutExpired:
-            pass
-        if child.poll() is not None:
-            try:
+            os.killpg(child.pid, signal.SIGKILL)
+            return True
+        except OSError as err:
+            failure = err.errno
+
+    # A previous SIGKILL may still be taking effect. Observe the exit without
+    # holding up the worker, then recheck ownership before touching the group.
+    if failure in (errno.EPERM, errno.ESRCH):
+        try:
+            _wait_child(child, 0.2, reap=False)
+            with _GROUP_LOCK:
+                if child.returncode is not None:
+                    return True  # its worker reaped it and reports that cleanup itself
+                if failure == errno.ESRCH:
+                    return True
+                if _DARWIN_LIBC is not None:
+                    return _only_group_member(child.pid)
                 os.killpg(child.pid, signal.SIGKILL)
                 return True
-            except ProcessLookupError:
-                return True
-            except OSError:
-                pass
-    except OSError:
-        pass
-    # An unexpected group-signal failure must not abort SIGTERM handling.
-    # Try the direct child, but retain the uncertain descendant outcome.
-    try:
-        child.kill()
-    except OSError:
-        pass
-    return False
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    with _GROUP_LOCK:
+        if child.returncode is not None:
+            return True
+        # Popen.kill() can reap. Keep the leader reserved for worker cleanup
+        # and retain the uncertain descendant outcome.
+        try:
+            os.kill(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        return False
 
 
 class _OwnerChildren:
@@ -458,9 +508,14 @@ class _OwnerChildren:
     def register(self, child: subprocess.Popen) -> None:
         with self._lock:
             self._children[child.pid] = child
-            # Cancellation can win between Popen returning and registration.
-            # In that case the new child must be killed before its caller runs.
-            if self.cancelled.is_set() and not _kill_private_group(child):
+            cancelled = self.cancelled.is_set()
+        # Cancellation can win between Popen returning and registration.
+        if cancelled:
+            self._stop(child)
+
+    def _stop(self, child: subprocess.Popen) -> None:
+        if not _kill_private_group(child):
+            with self._lock:
                 self.signal_failed = True
 
     def unregister(self, child: subprocess.Popen, *, cleanup_ok: bool = True) -> None:
@@ -470,13 +525,12 @@ class _OwnerChildren:
             self._children.pop(child.pid, None)
 
     def cancel(self) -> bool:
-        self.cancelled.set()
         with self._lock:
-            # Keep registration/unregistration ordered with each signal so a
-            # completed child cannot leave the registry before killpg runs.
-            for child in self._children.values():
-                if not _kill_private_group(child):
-                    self.signal_failed = True
+            self.cancelled.set()
+            children = list(self._children.values())
+        for child in children:
+            self._stop(child)
+        with self._lock:
             return not self.signal_failed
 
 
@@ -624,7 +678,7 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
                             written += os.write(child.stdin.fileno(), data[written : written + 8192])
                         except BrokenPipeError:
                             input_closed = True
-                        if input_closed or written == len(data) or child.poll() is not None:
+                        if input_closed or written == len(data) or _exited(child.pid):
                             selector.unregister(child.stdin)
                             child.stdin.close()
                     else:
@@ -641,9 +695,7 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, timeout)
-        result = CommandResult(child.wait(timeout=remaining), b"".join(chunks))
-        _raise_if_cancelled(owner)
-        return result
+        _wait_child(child, remaining, reap=False)
     finally:
         # Owner commands can finish after an inner SMB timeout while their
         # reader remains blocked. The launcher has a private process group, so
@@ -653,7 +705,7 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
             if child.stdin is not None and not child.stdin.closed:
                 child.stdin.close()
             try:
-                child.wait(timeout=1)
+                _wait_child(child, 1, reap=True)
             except subprocess.TimeoutExpired:
                 pass
             if child.stdout is not None:
@@ -663,6 +715,10 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
                 owner.unregister(child, cleanup_ok=group_stopped)
         if not group_stopped:
             raise OSError("launcher process group could not be confirmed terminated")
+    _raise_if_cancelled(owner)
+    if child.returncode is None:
+        raise subprocess.TimeoutExpired(command, timeout)
+    return CommandResult(child.returncode, b"".join(chunks))
 
 
 def _pipe_json(result: CommandResult, limit: int = 65536) -> dict:
@@ -1116,13 +1172,13 @@ def _start_local_api() -> bool:
     try:
         if owner is not None:
             owner.register(child)
-        result = child.wait(timeout=20) == 0
+        result = _wait_child(child, 20, reap=True) == 0
         _raise_if_cancelled(owner)
         return result
     except subprocess.TimeoutExpired as err:
         group_stopped = _kill_private_group(child)
         try:
-            child.wait(timeout=1)
+            _wait_child(child, 1, reap=True)
         except subprocess.TimeoutExpired:
             pass
         if not group_stopped:
