@@ -1,4 +1,5 @@
 mod fixture_dir;
+mod program_file;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::{checkout::find_checkout, process::ChildGuard};
@@ -93,6 +94,8 @@ fn install(home: &Path, mode: &str) {
     let script = format!("#!{} -IBS\n{SOURCE}", interpreter.display());
     assert!(interpreter.is_file() && interpreter.as_os_str().len() < 120);
     assert!(!interpreter.to_str().unwrap().contains(char::is_whitespace));
+    let source = home.join("tool-source");
+    fs::write(&source, &script).unwrap();
     for tool in PROGRAMS {
         if mode == tool {
             for system in ["/usr/bin", "/bin"] {
@@ -101,7 +104,7 @@ fn install(home: &Path, mode: &str) {
             continue;
         }
         let file = home.join("bin").join(tool);
-        fs::write(&file, &script).unwrap();
+        program_file::copy_program(&source, &file).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(agiw_posix_sys::access_executable(&file));
     }

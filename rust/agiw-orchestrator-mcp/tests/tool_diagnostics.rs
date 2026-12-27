@@ -1,3 +1,4 @@
+mod program_file;
 mod tool_checkout;
 
 use agiw_orchestrator_mcp::{
@@ -51,7 +52,7 @@ fn detached_executables_report_missing_checkout() {
     assert!(checkout::find_checkout(&home).is_none());
     for binary in BINARIES {
         let detached = home.join(Path::new(binary).file_name().unwrap());
-        fs::copy(binary, &detached).unwrap();
+        program_file::copy_program(binary, &detached).unwrap();
         assert_eq!(
             help(&detached, &home),
             Outcome::Exited {
