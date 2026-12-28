@@ -258,6 +258,14 @@ fn partial_builds() {
     ] {
         compare(mode, &[], 0, 1);
     }
+    let failed = run(true, "fail-render", &[], 0);
+    assert_eq!(failed.code, 1, "{}", failed.last);
+    assert!(
+        failed
+            .tree
+            .contains_key(Path::new("wrapper-patch/app-icon/AppIcon.appiconset/stale")),
+        "a failed render must keep the previous catalog"
+    );
     let missing = PROGRAMS
         .into_iter()
         .find(|tool| {

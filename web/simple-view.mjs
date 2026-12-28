@@ -203,6 +203,11 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
   const chosen = () => {
     const rows = inventoryRows();
     if (!rows) return null;
+    // A running operation names its own model; the first loaded row may be a different one.
+    if (control?.status === 'running' && typeof control.modelId === 'string' && control.modelId) {
+      return rows.find(row => [row.id, row.instanceId, row.modelKey].includes(control.modelId))
+        || { id: control.modelId, name: control.modelId };
+    }
     return rows.find(row => row.loaded === true) || rows[0] || null;
   };
   const readNow = () => {

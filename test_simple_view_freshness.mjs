@@ -367,6 +367,27 @@ test('store ageing reaches the simple face during a hung control read, and the d
 });
 
 
+test('a running operation names its own model rather than the first loaded row', async () => {
+  const alpha = { ...model('Alpha'), id: 'alpha', modelKey: 'alpha', instanceId: 'alpha', loadedInstanceIds: ['alpha'] };
+  const beta = { ...model('Beta'), id: 'beta', modelKey: 'beta', instanceId: 'beta', loadedInstanceIds: ['beta'] };
+  const view = mount(async path => path === '/api/snapshot'
+    ? ok(snapshot('Alpha', { models: [alpha, beta] }))
+    : ok({ status: 'running', action: 'unload', modelId: 'beta', settlement: 'pending', message: 'LM Studio unload requested; checking current state.' }));
+  await flush();
+  assert.match(view.document.bodyNode.textContent, /UNLOAD\s+BETA/);
+  assert.doesNotMatch(view.document.bodyNode.textContent, /UNLOAD\s+ALPHA/);
+  const idle = mount(async path => path === '/api/snapshot'
+    ? ok(snapshot('Alpha', { models: [alpha, beta] }))
+    : ok({ status: 'idle' }));
+  await flush();
+  assert.match(idle.document.bodyNode.textContent, /Unload Alpha/);
+  const missing = mount(async path => path === '/api/snapshot'
+    ? ok(snapshot('Alpha', { models: [alpha, beta] }))
+    : ok({ status: 'running', action: 'unload', modelId: 'gamma', settlement: 'pending' }));
+  await flush();
+  assert.match(missing.document.bodyNode.textContent, /UNLOAD\s+GAMMA/);
+});
+
 test('an expired unavailable source is historical rather than a current outage', async () => {
   const view = mount(async path => path === '/api/snapshot'
     ? ok(snapshot('Example', {sampledAt: CLOCK - 4, fullSampledAt: CLOCK - 4, sources: [{id: 'lmstudio-api', state: 'unavailable'}]}))

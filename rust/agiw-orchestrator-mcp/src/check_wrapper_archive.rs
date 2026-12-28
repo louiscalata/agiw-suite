@@ -134,6 +134,20 @@ fn names(entries: &[Member]) -> (HashSet<PyStr>, Vec<&PyStr>) {
     (found, unsafe_names)
 }
 
+// Regular files only. Directories and links keep their names for forbidden checks.
+fn regular_files(entries: &[Member]) -> HashSet<PyStr> {
+    let mut files = HashSet::new();
+    for member in entries {
+        // Match tarfile.TarInfo.isfile(): regular, contiguous, and GNU sparse.
+        if matches!(member.kind, 0 | b'0' | b'7' | b'S') {
+            if let Some(name) = relative_member(&member.name) {
+                files.insert(name);
+            }
+        }
+    }
+    files
+}
+
 // check-wrapper-archive.py: def names_of(archive)
 pub fn names_of(archive: &Path) -> io::Result<(HashSet<PyStr>, Vec<PyStr>)> {
     let (entries, _, _) = members(&fs::read(archive)?)?;
@@ -233,8 +247,9 @@ pub fn check(archive: &Path) -> io::Result<Vec<PyStr>> {
     let bytes = fs::read(archive)?;
     let (entries, compression, policy) = members(&bytes)?;
     let (found, unsafe_names) = names(&entries);
+    let files = regular_files(&entries);
     for path in REQUIRED {
-        if !found.contains(&PyStr::from(path)) {
+        if !files.contains(&PyStr::from(path)) {
             problems.push(format!("missing {path}").into());
         }
     }

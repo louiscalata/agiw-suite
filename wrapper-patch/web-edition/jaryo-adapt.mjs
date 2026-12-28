@@ -195,8 +195,8 @@ function paintEditionComponents(){
   const local=sources.find(item=>item&&(item.id==='lmstudio-api'||item.id==='lms-ps'));
   server.textContent=!local?'No local server is in this snapshot.':!fresh?'The last local server sample is stale.':\`\${local.label||'Local server'} · \${local.state||'unknown'}\`;
   const rows=Array.isArray(snap.models)?snap.models.filter(item=>item&&item.host!=='linux'):[];
-  const loadedKnown=fresh&&rows.every(item=>typeof item.loaded==='boolean');
-  models.textContent=loadedKnown?\`\${rows.length} models in this snapshot · \${rows.filter(item=>item.loaded===true).length} loaded.\`:\`\${rows.length} models in this snapshot · loaded count unknown.\`;
+  const counts=fresh&&typeof localModelCounts==='function'?localModelCounts(snap):null;
+  models.textContent=counts?\`\${counts.installed} models in this snapshot · \${counts.loaded} loaded.\`:\`\${rows.length} models in this snapshot · loaded count unknown.\`;
 }
 {
   const nav=document.querySelector('.j-nav');
@@ -356,6 +356,10 @@ export function adaptEdition(rules, upstream) {
   ensureEdit(app, appMap, 'import:/map-layout.mjs', 'import {constellationLayout,', 'import {factoryLayout,constellationLayout,');
   ensureEdit(app, appMap, 'new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();pollOnlineCodeAction();', '');
   ensureEdit(app, appMap, 'new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();renderMonitorTabs();pollOnlineCodeAction();', '');
+  // The replacement openStream reads streamRetry, which the helpers below declare.
+  ensureEdit(app, appMap, 'new:ResizeObserver', 'openStream();', '');
+  ensureEdit(app, appMap, 'import:/monitor-store.mjs', "import {getMonitorStore} from '/monitor-store.mjs';",
+    "import {getMonitorStore,localModelCounts} from '/monitor-store.mjs';");
   ensureEdit(app, appMap, 'function:localRuntimeCounts', "...(host==='windows'?['lane-inventory']:[])", '');
   ensureEdit(app, appMap, 'function:renderGraph', 'const web=renderWeb();\n', 'const web=null;\n');
   ensureEdit(app, appMap, 'function:renderGraph', "const windowsMatches=snapshot?.host==='windows'&&view==='runtime'&&query?new Set(windowsMapListEntries(graph.nodes,{host:'windows',query,hostname:snapshot.hostId}).flatMap(entry=>entry.clientId?[entry.key,`client:${entry.clientId}`]:[entry.key])):null;\n", '');
@@ -436,6 +440,9 @@ export function adaptEdition(rules, upstream) {
   }
   if (!(app.append || []).some(line => String(line).includes('function streamFailed()'))) {
     app.append = [...(app.append || []), TRANSPORT_HELPERS];
+  }
+  if (!(app.append || []).some(line => String(line).trim() === 'openStream();')) {
+    app.append = [...(app.append || []), 'openStream();'];
   }
   if (!(layout.append || []).some(line => String(line).includes('export function factoryLayout'))) {
     layout.append = [...(layout.append || []), FACTORY];
