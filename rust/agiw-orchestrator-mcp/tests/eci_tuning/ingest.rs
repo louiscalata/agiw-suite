@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn csv_identifiers_stay_text() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("items.csv");
+    fs::write(
+        &path,
+        "run_id,model,benchmark,item_id,inference_id,scorer_id,epoch,correct,machine\n\
+         123,1e3,7,42,true,strict_choice,2,False,null\n",
+    )
+    .unwrap();
+    let paths = std::slice::from_ref(&path);
+    let data = e::ingest(paths, None, false).unwrap();
+    let item = &array(at(&data, "items"))[0];
+    assert_eq!(at(item, "item_id"), &s("42"));
+    assert_eq!(at(item, "correct"), &Value::Bool(false));
+    assert_eq!(at(item, "machine"), &Value::Null);
+    check_ingest(&mut oracle, paths, None, false);
+    oracle.finish(&[("ingest", 1)]);
+}
+
+#[test]
+fn extra_score_run_conditions() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("scores.json");
+    let first = parse(
+        r#"{"run_id":"r","model":"m","benchmark":"A","raw_score":0.8,"host":"Mac","hardware_profile_id":"h","settings":{"temperature":0.1}}"#,
+    );
+    let second = parse(
+        r#"{"run_id":"r","model_id":"m","benchmark":"B","raw_score":0.4,"machine":"mac","temperature":"0.10"}"#,
+    );
+    let unknown = parse(r#"{"run_id":"r","model":"m","benchmark":"C","raw_score":0.5}"#);
+    for (key, value) in [
+        ("machine", s("pc")),
+        ("model_id", s("other")),
+        ("temperature", s("0.7")),
+        ("hardware_profile_id", s("other")),
+        ("machine", s("MAC")),
+    ] {
+        let mut other = second.clone();
+        other.set(key, value.clone());
+        let mut rows = [first.clone(), other];
+        for _ in 0..2 {
+            let doc = Value::Array(vec![unknown.clone(), rows[0].clone(), rows[1].clone()]);
+            let result = e::ingest_documents(&[(&path, &doc)], None, false);
+            assert_eq!(result.is_ok(), value == s("MAC"), "{key}");
+            save(&path, &doc);
+            check_ingest(&mut oracle, std::slice::from_ref(&path), None, false);
+            rows.reverse();
+        }
+    }
+    oracle.finish(&[("ingest", 10)]);
+}
+
+#[test]
 // eci_tuning.py: def decode_cell(value)
 fn csv_cell_recursion() {
     let mut oracle = Oracle::new();

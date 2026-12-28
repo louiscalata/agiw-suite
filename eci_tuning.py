@@ -56,6 +56,21 @@ _DATASET_JOB = None
 METRICS = ("latency_s", "tokens_per_s", "cost_usd", "memory_bytes", "peak_memory_bytes", "gpu_memory_bytes")
 PROTOCOL_ALIASES = ("protocol_id", "protocol")
 PROTOCOL_FIELDS = (*PROTOCOL_ALIASES, "kind")
+CSV_IDENTIFIERS = {
+    *IDENTITY,
+    *COMPARISON_IDS,
+    *PROTOCOL_ALIASES,
+    "run_id",
+    "model",
+    "model_id",
+    "host",
+    "benchmark",
+    "item_id",
+    "inference_id",
+    "split",
+    "scorer_id",
+    "prompt_template_id",
+}
 
 
 class ValidationError(ValueError):
@@ -94,11 +109,13 @@ def text(value, field, required=False):
     return value
 
 
-def decode_cell(value):
+def decode_cell(value, column=None):
     if not isinstance(value, str):
         return value
     if value == "" or value.lower() in ("null", "none"):
         return None
+    if column in CSV_IDENTIFIERS:
+        return value
     if value.lower() in ("true", "false"):
         return value.lower() == "true"
     try:
@@ -114,7 +131,7 @@ def load(path):
             reader = csv.DictReader(stream)
             if reader.fieldnames is not None and len(set(reader.fieldnames)) != len(reader.fieldnames):
                 raise ValidationError("duplicate CSV column")
-            return [{key: decode_cell(value) for key, value in row.items()} for row in reader]
+            return [{key: decode_cell(value, key) for key, value in row.items()} for row in reader]
     if path.suffix == ".jsonl":
         return [
             json.loads(line, object_pairs_hook=fast.unique_object)
@@ -223,6 +240,31 @@ def validate_eci_provenance(value, inherited_protocol=None, dedicated_fast_check
         reject_fast_marker(value)
 
 
+def run_conditions(row):
+    result = {}
+    for key in (*IDENTITY, *COMPARISON_IDS):
+        result[key] = text(row.get(key, row.get("host") if key == "machine" else None), key)
+    if result["machine"] is not None:
+        result["machine"] = result["machine"].lower()
+    source_settings = row.get("settings") or {}
+    result["settings"] = {key: row.get(key, source_settings.get(key)) for key in SETTINGS}
+    scorer = result["settings"]["scorer_id"]
+    if scorer is not None and scorer not in SCORERS:
+        raise ValidationError("unknown scorer_id")
+    for key in ("temperature", "max_tokens", "ctx", "n_gpu_layers", "n_epochs"):
+        value = result["settings"][key]
+        if value is not None:
+            result["settings"][key] = number(value, key, -1 if key == "n_gpu_layers" else 0)
+    for key in ("prompt_template_id", "system_message"):
+        text(result["settings"][key], key)
+    stop = result["settings"]["stop"]
+    if stop is not None and not (
+        isinstance(stop, str) or isinstance(stop, list) and all(isinstance(v, str) for v in stop)
+    ):
+        raise ValidationError("stop must be text, a list of text, or null")
+    return result
+
+
 def normalize_run(row, hint=None, run_id=None):
     if not isinstance(row, dict):
         raise ValidationError("run must be an object")
@@ -247,26 +289,8 @@ def normalize_run(row, hint=None, run_id=None):
     result["admitted_score"] = number(row.get("admitted_score"), "admitted_score", 0, 1)
     if result["status"] not in STATUSES:
         raise ValidationError("unknown run status")
-    for key in (*IDENTITY, *COMPARISON_IDS):
-        result[key] = text(row.get(key, row.get("host") if key == "machine" else None), key)
-    if result["machine"] is not None:
-        result["machine"] = result["machine"].lower()
-    source_settings = row.get("settings") or {}
-    result["settings"] = {key: row.get(key, source_settings.get(key)) for key in SETTINGS}
+    result.update(run_conditions(row))
     scorer = result["settings"]["scorer_id"]
-    if scorer is not None and scorer not in SCORERS:
-        raise ValidationError("unknown scorer_id")
-    for key in ("temperature", "max_tokens", "ctx", "n_gpu_layers", "n_epochs"):
-        value = result["settings"][key]
-        if value is not None:
-            result["settings"][key] = number(value, key, -1 if key == "n_gpu_layers" else 0)
-    for key in ("prompt_template_id", "system_message"):
-        text(result["settings"][key], key)
-    stop = result["settings"]["stop"]
-    if stop is not None and not (
-        isinstance(stop, str) or isinstance(stop, list) and all(isinstance(v, str) for v in stop)
-    ):
-        raise ValidationError("stop must be text, a list of text, or null")
     for key in METRICS:
         alias = {"memory_bytes": "mem_bytes", "gpu_memory_bytes": "gpu_mem_bytes"}.get(key, key)
         result[key] = number(row.get(key, row.get(alias)), key, 0)
@@ -484,7 +508,9 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     component_protocol = eci_protocol(row)
                     model = row.get("model_id") or row.get("model")
                     key = row.get("run_id") or f"{path.stem}::{model}"
-                    target = extras.setdefault(key, dict(row, run_id=key, status="NOT_COMPUTED", components={}))
+                    target, known = extras.setdefault(
+                        key, (dict(row, run_id=key, status="NOT_COMPUTED", components={}), {})
+                    )
                     if model != (target.get("model_id") or target.get("model")) or (
                         row.get("model") and row["model"] != model
                     ):
@@ -504,6 +530,13 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                         if comparability(target, hint) not in ("unclassified", component_class):
                             raise ValidationError("extra-score comparability conflict")
                         target["comparability_class"] = component_class
+                    conditions = run_conditions(row)
+                    conditions["model"] = text(row.get("model") or row.get("model_id"), "model")
+                    conditions.update(conditions.pop("settings"))
+                    # Scorers belong to individual benchmarks. Compare all known shared values.
+                    for field, value in conditions.items():
+                        if field != "scorer_id" and value is not None and known.setdefault(field, value) != value:
+                            raise ValidationError(f"extra-score {field} conflict; use distinct run IDs")
                     if target["components"]:
                         # The run was copied from its first row; these belong to components only.
                         # scorer_id stays: comparability() reads it to keep lenient runs out of baseline.
@@ -518,7 +551,7 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     }
                 else:
                     add_run(row)
-            for row in extras.values():
+            for row, _ in extras.values():
                 add_run(row)
     seen = set()
     for item in items:

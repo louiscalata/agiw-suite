@@ -392,6 +392,19 @@ impl<'a> OpenAIAdapter<'a> {
                 "slot count is missing from /props or disagrees with /slots",
             ));
         }
+        let mut seen = vec![false; entries.len()];
+        for slot in entries {
+            let id = match get(slot, "id") {
+                value @ Integer(_) => count(value),
+                _ => entries.len(),
+            };
+            if id >= entries.len() || seen[id] {
+                return Err(AdapterError::response(
+                    "slot IDs must cover every advertised slot exactly once",
+                ));
+            }
+            seen[id] = true;
+        }
         if entries
             .iter()
             .any(|slot| at(slot, "is_processing").truthy())
@@ -552,10 +565,21 @@ impl<'a> OpenAIAdapter<'a> {
                 .any(|v| get(v, "limit") != &Null)
             || content.strip().is_empty() && matches!(reasoning,Text(r) if !r.strip().is_empty());
         let (value, rule) = parse_answer(content, row, benchmark)?;
+        let parsed_unit = if benchmark == "gsm8k" {
+            number_parts(content).1
+        } else {
+            Null
+        };
+        let units_match = parsed_unit.as_str().is_none_or(|unit| {
+            number_parts(pytext(at(row, "answer")))
+                .1
+                .as_str()
+                .is_none_or(|other| canonical_unit(unit) == canonical_unit(other))
+        });
         let outcome = match &value {
             Null if cut_off => "truncated_empty",
             Null => "unparsed",
-            Text(answer) if answer == expected => "correct",
+            Text(answer) if answer == expected && units_match => "correct",
             _ => "wrong",
         };
         let usage = get(reply, "usage");
@@ -570,14 +594,7 @@ impl<'a> OpenAIAdapter<'a> {
             ("answer_value", value),
             ("parse_rule", rule),
             ("error", Null),
-            (
-                "parsed_unit",
-                if benchmark == "gsm8k" {
-                    number_parts(content).1
-                } else {
-                    Null
-                },
-            ),
+            ("parsed_unit", parsed_unit),
             ("seconds", seconds),
             ("attempts", num(attempts)),
         ]);

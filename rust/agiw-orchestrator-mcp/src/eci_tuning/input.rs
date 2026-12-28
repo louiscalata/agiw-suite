@@ -2,13 +2,17 @@ use super::*;
 use std::collections::{BTreeSet, VecDeque};
 use std::io::Read;
 
-// eci_tuning.py: def decode_cell(value)
 pub fn decode_cell(value: &Value) -> Result<Value> {
+    decode_field("", value)
+}
+
+fn decode_field(name: &str, value: &Value) -> Result<Value> {
     let Value::String(raw) = value else {
         return Ok(value.clone());
     };
     Ok(match raw.as_str().map(str::to_ascii_lowercase).as_deref() {
         Some("" | "null" | "none") => Value::Null,
+        _ if csv_identifier(name) => value.clone(),
         Some("true") => Value::Bool(true),
         Some("false") => Value::Bool(false),
         _ => match json::decode_with_message(raw, json::LOADS, false) {
@@ -151,6 +155,26 @@ fn csv_row(
     Ok(row)
 }
 
+fn csv_identifier(name: &str) -> bool {
+    IDENTITY.contains(&name)
+        || COMPARISON_IDS.contains(&name)
+        || matches!(
+            name,
+            "run_id"
+                | "model"
+                | "model_id"
+                | "protocol"
+                | "protocol_id"
+                | "host"
+                | "benchmark"
+                | "item_id"
+                | "inference_id"
+                | "split"
+                | "scorer_id"
+                | "prompt_template_id"
+        )
+}
+
 // eci_tuning.py: def load(path)
 fn csv(path: &Path) -> Result<Value> {
     let mut input = csv_chars(path)?.peekable();
@@ -166,9 +190,9 @@ fn csv(path: &Path) -> Result<Value> {
         }
         let mut entries = Vec::with_capacity(names.len());
         for name in &names {
-            let value = fields
-                .next()
-                .map_or(Ok(Value::Null), |field| decode_cell(&Value::string(field)))?;
+            let value = fields.next().map_or(Ok(Value::Null), |field| {
+                decode_field(name, &Value::string(field))
+            })?;
             entries.push((name.into(), value));
         }
         if fields.len() > 0 {
