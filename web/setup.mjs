@@ -5,7 +5,7 @@
  * or OPTIONAL, from evidence the monitor already reads. No path or free text from a reply is shown.
  */
 
-import {getMonitorStore} from '/monitor-store.mjs';
+import {getMonitorStore, localModelCounts} from '/monitor-store.mjs';
 
 const text = (value, max = 160) => (typeof value === 'string' && /^[\x20-\x7e]+$/.test(value) ? value.slice(0, max) : null);
 const source = (snapshot, id) => (Array.isArray(snapshot?.sources) ? snapshot.sources.find(row => row?.id === id) : undefined);
@@ -123,14 +123,14 @@ export function setupSteps({snapshot, fresh, components, jev}) {
       : step('activity', 'Model activity is visible', 'NOT YET', 'Activity is unknown: the LM Studio command line is not reporting.',
         "Install LM Studio's command line (lms) in your home folder; model controls need that copy."));
 
-  const models = Array.isArray(snapshot?.models) ? snapshot.models.filter(row => row && typeof row === 'object') : null;
-  const loaded = models ? models.filter(row => row.loaded === true).length : 0;
-  steps.push(!live || api?.state !== 'live' || !models
-    ? step('model', 'A local model is loaded', 'UNKNOWN', 'Needs a fresh, live LM Studio inventory first.')
+  const {installed, loaded} = localModelCounts(snapshot) || {};
+  steps.push(!live || api?.state !== 'live' || loaded == null
+    ? step('model', 'A local model is loaded', 'UNKNOWN', live && api?.state === 'live'
+      ? 'Model load state is unknown. The local inventory is incomplete.' : 'Needs a fresh, live LM Studio inventory first.')
     : loaded
-      ? step('model', 'A local model is loaded', 'DONE', `${loaded} model${loaded === 1 ? '' : 's'} loaded of ${models.length} installed.`)
-      : step('model', 'A local model is loaded', 'NOT YET', models.length ? `${models.length} installed, none loaded.` : 'No model is installed in LM Studio.',
-        models.length ? 'Load a model in LM Studio, or select one in Overview and press Load.' : 'Download a model in LM Studio that fits this computer\'s memory.'));
+      ? step('model', 'A local model is loaded', 'DONE', `${loaded} model${loaded === 1 ? '' : 's'} loaded of ${installed} installed.`)
+      : step('model', 'A local model is loaded', 'NOT YET', installed ? `${installed} installed, none loaded.` : 'No model is installed in LM Studio.',
+        installed ? 'Load a model in LM Studio, or select one in Overview and press Load.' : 'Download a model in LM Studio that fits this computer\'s memory.'));
 
   const nisi = components?.nisi;
   steps.push(!components

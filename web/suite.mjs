@@ -1,9 +1,10 @@
 export const UNKNOWN = 'unknown';
+const FRESH_SECONDS = 15;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const timeMs = stamp => typeof stamp === 'number' ? stamp * 1000 : Date.parse(stamp || '');
 const dateAge = (stamp, now) => {
   const time = timeMs(stamp);
-  return Number.isFinite(time) ? Math.max(0, Math.floor((now - time) / 1000)) : null;
+  return Number.isFinite(time) ? Math.max(0, (now - time) / 1000) : null;
 };
 const humanAge = seconds => seconds == null ? UNKNOWN : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
 const humanDuration = seconds => seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m` : `${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`;
@@ -35,14 +36,12 @@ export function renderModel(json, now = Date.now(), feedStale = false) {
   const lanes = Array.isArray(json?.lanes) ? json.lanes : [];
   const rawOrder = Array.isArray(json?.pipeline?.order) ? json.pipeline.order : [];
   const labels = Array.isArray(json?.pipeline?.tier_labels) ? json.pipeline.tier_labels : [];
-  const tiers = rawOrder.map((ids, tier) => ({tier, label: labels[tier] || `Tier ${tier}`, onlyIfNeeded: tier === 3,
-    lanes: (Array.isArray(ids) ? ids : []).map(id => lanes.find(lane => lane.id === id)).filter(Boolean).map(lane => {
-      const stale = feedStale;
-      return {id: String(lane.id), label: String(lane.label || lane.id), reason: value(lane.reason, false), state: stale ? UNKNOWN : value(lane.state, false)};
-    })}));
+  const elapsed = dateAge(json?.generated_at, now);
   const laneRows = lanes.map(lane => {
-    const age = finite(lane.age_s) ? Math.max(0, Math.floor(lane.age_s)) : dateAge(lane.observed_at, now);
-    const stale = feedStale;
+    const observed = dateAge(lane.observed_at, now);
+    const age = finite(lane.age_s) && lane.age_s >= 0 && elapsed != null ? Math.max(observed ?? 0, lane.age_s + elapsed) : observed;
+    // Each collector already judged its own evidence; a ledger lane stays valid between runs.
+    const stale = feedStale || elapsed == null || elapsed > FRESH_SECONDS;
     const metrics = lane.metrics || {};
     const pair = (a, b) => a == null && b == null ? UNKNOWN : `${value(a, stale)}/${value(b, stale)}`;
     const orderedTier = rawOrder.findIndex(ids => Array.isArray(ids) && ids.includes(lane.id));
@@ -52,9 +51,12 @@ export function renderModel(json, now = Date.now(), feedStale = false) {
       counts: pair(metrics.requests, metrics.errors), p95: value(metrics.p95_latency_s, stale),
       rate: stale ? UNKNOWN : formatRetry(lane.rate_limit, now, lane.observed_at),
       usage: stale || lane.usage == null ? UNKNOWN : [lane.usage.runs_started_24h == null ? null : `${lane.usage.runs_started_24h} runs/24h`, lane.usage.used_percent == null ? null : `${lane.usage.used_percent}% used`].filter(Boolean).join(' · ') || UNKNOWN,
-      age: humanAge(age), stale,
+      age: humanAge(age == null ? null : Math.floor(age)), stale,
       recent: Array.isArray(lane.recent) ? lane.recent : []};
   });
+  const tiers = rawOrder.map((ids, tier) => ({tier, label: labels[tier] || `Tier ${tier}`, onlyIfNeeded: tier === 3,
+    lanes: (Array.isArray(ids) ? ids : []).map(id => laneRows.find(lane => lane.id === id)).filter(Boolean)
+      .map(({id, label, reason, state}) => ({id, label, reason, state}))}));
   const routes = Array.isArray(json?.pipeline?.routes) ? json.pipeline.routes.slice(0, 20).map(route => [localTime(route.at), route.task, route.lane, route.tier, route.outcome, route.escalated_from].map(v => v == null ? UNKNOWN : String(v))) : [];
   const assignedTiers = [...new Set(laneRows.filter(lane => lane.tier !== 'unassigned').map(lane => lane.tier))].sort((a,b) => a-b);
   const laneGroups = assignedTiers.map(tier => ({tier, label:labels[tier] ? labels[tier].replace(/\s*\(only if needed\)\s*/i, '') : `Tier ${tier}`, lanes:laneRows.filter(lane => lane.tier === tier)}));
@@ -68,12 +70,13 @@ function tableRow(doc, values) { const row = doc.createElement('tr'); for (const
 export function mountSuite({document: doc = document, window: win = window, fetch: request = fetch, now = Date.now, setInterval: every = setInterval, clearInterval: clear = clearInterval} = {}) {
   const nodes = Object.fromEntries(['pipeline','lanes','routes','errors','freshness'].map(id => [id, doc.getElementById(id)]));
   const laneButtons = new Map();
-  let data = null, lastSuccess = null, failed = false, expanded = null, timer = null, ageTimer = null, pollTask = null;
+  let data = null, failed = false, expanded = null, timer = null, ageTimer = null, pollTask = null;
   const render = () => {
     const currentTime = now();
-    const age = lastSuccess == null ? null : Math.max(0, Math.floor((currentTime - lastSuccess) / 1000));
-    const stale = failed || (lastSuccess != null && currentTime - lastSuccess > 15_000);
-    nodes.freshness.textContent = `${stale ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${age}s ago`}`;
+    if (pollTask && currentTime - pollTask.started >= FRESH_SECONDS * 1000) cancelPoll();
+    const age = dateAge(data?.generated_at, currentTime);
+    const stale = failed || (data && (age == null || age > FRESH_SECONDS));
+    nodes.freshness.textContent = `${stale ? 'Stale · ' : ''}Last update ${age == null ? UNKNOWN : `${Math.floor(age)}s ago`}`;
     if (!data) return;
     const view = renderModel(data, currentTime, stale); nodes.pipeline.replaceChildren();
     view.tiers.forEach((tier, i) => {
@@ -101,17 +104,43 @@ export function mountSuite({document: doc = document, window: win = window, fetc
     laneButtons.get(focusedLane)?.focus({preventScroll: true});
     nodes.routes.replaceChildren(...view.routes.map(route=>tableRow(doc,route))); nodes.errors.replaceChildren(...view.errors.map(error=>el(doc,'li',error)));
   };
+  const cancelPoll = () => {
+    if (!pollTask) return;
+    const task = pollTask;
+    pollTask = null;
+    task.controller.abort();
+    task.finish();
+  };
   const poll = () => {
     if (doc.hidden) return Promise.resolve();
-    if (pollTask) return pollTask;
-    pollTask = Promise.resolve().then(async () => {
-      try { const reply=await request('/api/suite'); if(!reply.ok)throw new Error('unavailable'); const next=await reply.json(); if(!next||!Array.isArray(next.lanes))throw new Error('invalid feed'); data=next; lastSuccess=now(); failed=false; }
-      catch (_) { failed=true; }
-    }).finally(() => { pollTask=null; render(); });
-    return pollTask;
+    if (pollTask) return pollTask.promise;
+    const task = {started: now(), controller: new AbortController()};
+    task.promise = new Promise(resolve => { task.finish = resolve; });
+    pollTask = task;
+    (async () => {
+      try {
+        const reply = await request('/api/suite', {signal: task.controller.signal});
+        if (pollTask !== task) return;
+        if (!reply.ok) throw new Error('unavailable');
+        const next = await reply.json();
+        if (pollTask !== task) return;
+        if (!Array.isArray(next?.lanes)) throw new Error('invalid feed');
+        data = next;
+        failed = false;
+      } catch (_) {
+        if (pollTask === task) failed = true;
+      } finally {
+        if (pollTask === task) {
+          pollTask = null;
+          task.finish();
+          render();
+        }
+      }
+    })();
+    return task.promise;
   };
   const start = () => { if(!timer)timer=every(poll,3000); if(!ageTimer)ageTimer=every(render,1000); render(); poll(); };
-  const stop = () => { if(timer)clear(timer); if(ageTimer)clear(ageTimer); timer=null; ageTimer=null; };
+  const stop = () => { if(timer)clear(timer); if(ageTimer)clear(ageTimer); timer=null; ageTimer=null; cancelPoll(); };
   doc.addEventListener('visibilitychange',()=>{if(doc.hidden)stop();else start();}); if(!doc.hidden)start();
   return {poll,render,stop};
 }

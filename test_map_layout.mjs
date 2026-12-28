@@ -453,6 +453,15 @@ test('windowsLaneView draws one edge per client and lane, preferring a live job'
   assert.deepEqual(onlyFast.edges, [{ client: 'claude', lane: 'fast', live: true }]);
 });
 
+test('headless lease starts at snapshot time, independently of heartbeat age', () => {
+  const worker = laneWorker({ ageSeconds: 30, headless: { state: 'on', expiresInSeconds: 20 } });
+  const lease = snapshotAge => windowsLaneView(worker, null, { feedFresh: true, snapshotAge }).headless;
+  assert.equal(lease(0).on, true);
+  assert.equal(headlessSwitchView(lease(19.5), { feedFresh: true }).checked, true);
+  assert.equal(lease(20).label, 'Headless off');
+  assert.equal(lease(31).label, 'Headless unknown');
+});
+
 test('windowsLaneView headless label counts down only from a fresh heartbeat and never claims on from stale or expired state', () => {
   assert.deepEqual(windowsLaneView(laneWorker(), null, { feedFresh: true }).headless, { on: true, label: 'Headless on · 3h 25m left' });
   assert.deepEqual(windowsLaneView(laneWorker(), null, { feedFresh: true, snapshotAge: 30 }).headless, { on: true, label: 'Headless on · 3h 25m left' });

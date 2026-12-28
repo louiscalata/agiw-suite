@@ -184,8 +184,8 @@ export function windowsLaneView(worker, jobs, { feedFresh, snapshotAge = 0 } = {
       return { id, label: `${id} · ${lane.model.trim().split('/').pop()}`, up: health === 'up' ? true : health === 'down' ? false : null,
         busy: knownSlots ? busy : null, total: knownSlots ? total : null, ...(healthReason ? { healthReason } : {}) };
     }) : [];
-  const h = worker?.headless, left = Number.isSafeInteger(h?.expiresInSeconds) ? Math.floor(h.expiresInSeconds - (Number.isFinite(worker?.ageSeconds) ? worker.ageSeconds : 0) - extra) : null;
-  const headlessFresh = fresh && beat && worker.ageSeconds + extra <= 60;
+  const h = worker?.headless, left = Number.isSafeInteger(h?.expiresInSeconds) ? h.expiresInSeconds - extra : null;
+  const headlessFresh = fresh && beat;
   const on = headlessFresh && h?.state === 'on' && left !== null && left > 0;
   const label = on ? `Headless on · ${Math.floor(left / 3600)}h ${Math.floor(left % 3600 / 60)}m left`
     : headlessFresh && (h?.state === 'off' || h?.state === 'on' && left !== null && left <= 0) ? 'Headless off' : 'Headless unknown';

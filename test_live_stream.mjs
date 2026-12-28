@@ -198,6 +198,27 @@ test('stream clock skew is bounded and retains accepted collector diagnostics', 
   h.store.destroy();
 });
 
+test('older stream samples cannot take polling ownership or renew the watchdog', async () => {
+  for (const streaming of [false, true]) {
+    const h = harness(); h.store.start({snapshot: true});
+    h.requests[0].resolve(reply(snap(100))); await flush();
+    const stream = h.sources[0];
+    if (streaming) stream.emit('snapshot', snap(100));
+    for (let i = 0; i < 4; i++) {
+      stream.emit('snapshot', snap(99));
+      assert.equal(h.store.getState().transport.streaming, streaming);
+      await h.advance(1000);
+    }
+    assert.equal(stream.closed, true);
+    assert.equal(h.store.getState().transport.polling, true);
+    assert.equal(h.store.getState().snapshot.sampledAt, 100);
+    assert.ok(h.requests.length > 1);
+    h.requests.at(-1).resolve(reply(snap(h.now()))); await flush();
+    assert.equal(h.store.getState().snapshotStatus.fresh, true);
+    h.store.destroy();
+  }
+});
+
 test('a silent stream closes, starts bounded polling and recovers through retry', async () => {
   const h = harness(); h.store.start({snapshot: true});
   assert.equal(h.sources[0].url, '/api/stream');

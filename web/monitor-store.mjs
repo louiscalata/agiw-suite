@@ -29,6 +29,34 @@ export function projectEvidence(data, now) {
   return contract ? {...data, fleetState: contract} : {...data};
 }
 
+// Catalog rows and CLI instances can describe the same installed model.
+export function localModelCounts(snapshot) {
+  if (!Array.isArray(snapshot?.models) || snapshot.inventoryComplete === false) return null;
+  const {localInstanceObservations: isolated = []} = snapshot;
+  if (!Array.isArray(isolated)) return null;
+  const current = row => row.ageSeconds === undefined || (finite(row.ageSeconds) && row.ageSeconds >= 0 && row.ageSeconds <= 3);
+  if (Array.isArray(snapshot.sources) && snapshot.sources.some(source => ['lmstudio-api', 'lms-ps'].includes(source?.id)
+      && (source.modelsComplete === false || (source.state === 'live' && !current(source))))) return null;
+  const facts = snapshot.fleetState?.facts;
+  const fact = Array.isArray(facts) && facts.find(item => item?.scope === 'machine' && item.evidence?.trust === 'local');
+  if (fact && (fact.state !== 'reported' || fact.completeness !== 'complete')) return null;
+  const machines = Array.isArray(snapshot.machines) ? snapshot.machines : [];
+  const local = fact?.evidence ?? machines.find(item => item?.trust === 'local');
+  const installed = new Set(), loaded = new Set();
+  for (const row of [...snapshot.models, ...isolated]) {
+    if (row?.host && row.host !== (snapshot.host || 'mac')) continue;
+    const key = row?.modelKey || row?.id;
+    if (typeof key !== 'string' || !key.trim() || typeof row.loaded !== 'boolean' || !current(row) || ['stale', 'unknown'].includes(row.state)
+        || (row.inventoryComplete === false && row.representedByInstances !== true)) return null;
+    installed.add(key);
+    if (row.loaded) loaded.add(key);
+  }
+  const count = local ? local.loadedCount : loaded.size;
+  if (local && (local.state !== 'up' || !current(local) || local.modelsComplete !== true || !Number.isSafeInteger(count)
+      || count < loaded.size || count > installed.size)) return null;
+  return {installed: installed.size, loaded: count, busy: local?.busyCount};
+}
+
 export function createMonitorStore(options = {}) {
   const fetcher = options.fetch ?? globalThis.fetch?.bind(globalThis);
   const Source = Object.hasOwn(options, 'EventSource') ? options.EventSource : globalThis.EventSource;
@@ -85,15 +113,15 @@ export function createMonitorStore(options = {}) {
     if (at !== null && at > time + FUTURE_CLOCK_TOLERANCE_SECONDS) {
       channel.error = {stage: `${kind}_clock`, code: 'clock_skew', failedAt: time,
         secondsAhead: Math.min(MAX_DIAGNOSTIC_SECONDS_AHEAD, at - time)};
-      return false;
+      return 'clock_skew';
     }
     // A late/older response cannot roll back the accepted evidence clock.
-    if (channel.data && at !== null && before !== null && at < before) return true;
+    if (channel.data && at !== null && before !== null && at < before) return 'older';
     channel.collector = diagnostics(data);
     channel.data = data;
     channel.receivedAt = time;
     channel.error = null;
-    return true;
+    return 'accepted';
   }
   function clearRequest(kind) {
     const request = channels[kind].request;
@@ -185,7 +213,9 @@ export function createMonitorStore(options = {}) {
       let data;
       try { data = JSON.parse(event.data); } catch (_) { streamFailed('malformed'); return; }
       if (!validSnapshot(data)) { streamFailed('malformed'); return; }
-      if (!accept('snapshot', data)) { streamFailed('clock_skew'); return; }
+      const result = accept('snapshot', data);
+      if (result === 'older') return;
+      if (result === 'clock_skew') { streamFailed(result); return; }
       // Keep fallback through the handshake. Only a valid message may take
       // ownership; an open TCP connection alone is not a working snapshot feed.
       streamReady = true;
