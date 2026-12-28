@@ -91,6 +91,9 @@ def machine_summary(host, platform, report=None, *, now, trust="unverified", rea
         row["reasonCode"] = "stale"
     elif trust == "unverified" or (platform != "windows" and trust == "share-reported"):
         row["reasonCode"] = "untrusted"
+    elif report.get("health") == "unknown":
+        # The machine answered, but a lane did not, so health was not judged.
+        row["reasonCode"] = "unavailable"
     elif report.get("health") not in ("ok", "degraded", "down"):
         row["reasonCode"] = "schema_invalid"
     else:

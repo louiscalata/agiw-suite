@@ -204,6 +204,30 @@ class MachineStateTests(unittest.TestCase):
         row = machine_summary("pc", "windows", report(models=[]), now=NOW, trust="share-reported")
         self.assertEqual((row["loadedCount"], row["busyCount"]), (0, 0))
 
+    def test_unknown_health_is_unavailable_on_windows_and_linux(self):
+        observed = _iso(NOW)
+        for platform in ("windows", "linux"):
+            with self.subTest(platform=platform):
+                row = machine_summary(
+                    platform,
+                    platform,
+                    report(
+                        health="unknown",
+                        observedAt=observed,
+                        modelsComplete=True,
+                        models=[{"id": "m", "loadedState": "loaded", "activity": "idle"}],
+                    ),
+                    now=NOW,
+                    trust="authenticated",
+                )
+                self.assertEqual(
+                    (row["state"], row["reasonCode"], row["trust"]), ("unknown", "unavailable", "authenticated")
+                )
+                self.assertEqual(row["observedAt"], observed)
+                self.assertIsNone(row["loadedCount"])
+                self.assertIsNone(row["busyCount"])
+                self.assertFalse(row["modelsComplete"])
+
     def test_unknown_activity_does_not_erase_known_loaded_count(self):
         row = machine_summary(
             "pc",

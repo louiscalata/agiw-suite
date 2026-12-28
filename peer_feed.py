@@ -275,6 +275,19 @@ def _feed_failure(platform: str, host: str, reason: str, age: float | None = Non
     }
 
 
+def _recoverable_unknown_health(doc: dict, platform: str, via: str) -> bool:
+    """Health unknown is a real report (a lane did not answer), not a broken document.
+
+    A Linux share is never health evidence. Callers keep the row feed-less so selection
+    still prefers any known-health source; the fallback below is the only consumer.
+    """
+    if doc.get("health") != "unknown":
+        return False
+    if platform == "windows":
+        return via in ("lan", "ssh", "share")
+    return platform == "linux" and via in ("lan", "ssh")
+
+
 def summarize_document(doc: Any, via: str, now: float, *, platform: str | None = None, host: str | None = None) -> dict:
     """Project one host's report. Transport callers supply trusted identity and provenance, not document fields.
 
@@ -322,7 +335,22 @@ def summarize_document(doc: Any, via: str, now: float, *, platform: str | None =
             result["source"]["observedAt"] = canonical["observedAt"]
             return result
         if doc.get("health") not in ("ok", "degraded", "down"):
-            raise FeedUnavailable("schema_invalid")
+            if not _recoverable_unknown_health(doc, actual, via):
+                raise FeedUnavailable("schema_invalid")
+            # Same public failure as any other rejected health word, plus a private hold
+            # the post-selection fallback can promote. Selection still sees no feed.
+            summary = _summary(canonical, via, now, actual)
+            if doc.get("modelsComplete") is not True and doc.get("loadedListComplete") is not True:
+                # An unstated list must not read as "no model loaded" or "idle".
+                summary["modelsComplete"] = False
+            summary.update(host=identity, platform=actual, health="unknown")
+            hands_off = peer_link.hands_off_flag(doc.get("handsOff"))
+            if hands_off is not None:
+                summary["handsOff"] = hands_off
+            trust = "authenticated" if via in ("lan", "ssh") else "share-reported" if via == "share" else "unverified"
+            held = _feed_failure(actual, identity, "schema_invalid")
+            held["_unknown_health"] = {"summary": summary, "trust": trust}
+            return held
         summary = _summary(canonical, via, now, actual)
         # Only the PC has an accepted share-reported health source. Other platforms
         # retain the unsigned share observation as a diagnostic, never health evidence.
@@ -421,6 +449,9 @@ def from_peer_link_hosts(now: float, state_dir: Path | None = None, port: int | 
                         _paired_hosts[node] = (platform, claimed)
                         host = claimed
                 else:
+                    if known and known[0] != platform:
+                        # The pin also guards a held report, or the fallback would trust the wrong machine.
+                        result.pop("_unknown_health", None)
                     result["source"].update(host=host, label=host)
             else:
                 # Never heard (no hello yet) or heard but never sent a status: nothing about this machine
@@ -510,6 +541,51 @@ def _attach_diagnostic(target: dict, observation: dict, candidate_nodes=()) -> N
             target["source"]["diagnosticsTruncated"] = True
             break
         diagnostics.append(dict(item))
+
+
+def _apply_unknown_health_fallback(rows: list[dict]) -> list[dict]:
+    """After selection: use unknown health only when that platform has no known-health feed.
+
+    A known-health row, including a newer down report, already won. Promoting here cannot
+    replace it or reserve a paired host name.
+    """
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(row["source"].get("platform"), []).append(row)
+    for group in grouped.values():
+        # A paired PC's fresh share report is only a diagnostic here, but it still knows the health.
+        known = any(
+            row.get("feed") or any(item.get("reportedHealth") for item in row["source"].get("diagnostics", ()))
+            for row in group
+        )
+        for row in group:
+            pending = row.pop("_unknown_health", None)
+            if known or not pending:
+                continue
+            summary = dict(pending["summary"])
+            trust = pending["trust"]
+            source = row["source"]
+            node = source.get("node")
+            if isinstance(node, str):
+                reported = summary.get("host") or ""
+                summary["node"] = node
+                summary["host"] = node
+                if reported and reported != node:
+                    summary["reportedHost"] = reported
+                    source.setdefault("reportedHost", reported)
+                    if source.get("label") == node:
+                        source["label"] = f"{reported} (reported)"
+            summary["trust"] = trust
+            summary["reasonCode"] = "unavailable"
+            row["feed"] = summary
+            source.update(
+                state="live" if trust == "authenticated" else "recorded",
+                trust=trust,
+                reasonCode="unavailable",
+                ageSeconds=summary.get("ageSeconds"),
+                detail="unavailable",
+            )
+    return rows
 
 
 def peer_feeds(now: float, *, peer_reader: Callable | None = None, share_reader: Callable | None = None) -> list[dict]:
@@ -604,7 +680,7 @@ def peer_feeds(now: float, *, peer_reader: Callable | None = None, share_reader:
             if unattributed:
                 missing["source"]["detail"] = "Peer document could not be attributed: " + reason.replace("_", " ")
             merged[(platform, platform)] = missing
-    return [merged[key] for key in sorted(merged)]
+    return _apply_unknown_health_fallback([merged[key] for key in sorted(merged)])
 
 
 _checked_dirs: dict[str, tuple] = {}  # state folder -> (inode, ctime_ns) whose access list was read clean
