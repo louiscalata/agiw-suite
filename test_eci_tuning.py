@@ -797,6 +797,56 @@ class TuningTests(unittest.TestCase):
         (run,) = e.ingest([self.file("extra.json", [first, second])])["runs"]
         self.assertEqual(set(run["components"]), {"A", "B"})
 
+    def test_extra_score_setting_encodings(self):
+        first = dict(model="m", benchmark="A", raw_score=0.8)
+        second = dict(model_id="m", benchmark="B", raw_score=0.4)
+        for field, value, equivalent, different in (
+            ("stop", ["END"], "END", ["END", "OTHER"]),
+            ("reasoning_budget", 8, "8", "9"),
+            ("temperature", 0.1, "0.10", 0.2),
+            ("max_tokens", 128, "128", 256),
+            ("ctx", 512, "512", 1024),
+            ("n_gpu_layers", -1, "-1", 0),
+            ("n_epochs", 1, "1", 2),
+            ("system_message", "", "", "message"),
+            ("prompt_template_id", "01", "01", "1"),
+        ):
+            a = dict(first, settings={field: value})
+            b = dict(second, **{field: equivalent})
+            for rows in ([a, b], [b, a]):
+                with self.subTest(field=field, first=rows[0]["benchmark"]):
+                    (run,) = e.ingest([self.file("extra.json", rows)])["runs"]
+                    self.assertEqual(run["settings"][field], value)
+                    self.assertEqual(run["run_id"], "extra::m")
+            b[field] = different
+            for rows in ([a, b], [b, a]):
+                with self.assertRaisesRegex(e.ValidationError, f"extra-score {field} conflict"):
+                    e.ingest([self.file("extra.json", rows)])
+
+    def test_extra_score_join_keeps_known_conditions_in_any_order(self):
+        base = dict(run_id="r", model="m", raw_score=0.5)
+        sparse = dict(base, benchmark="A", machine=None, temperature=None)
+        identity = dict(base, benchmark="B", host="Mac", hardware_profile_id="h", backend="local", quant="q")
+        settings = dict(
+            base,
+            benchmark="C",
+            settings_id="s",
+            settings=dict(temperature="0.2", stop=[], prompt_template_id="t", reasoning_budget=0),
+        )
+        runs = []
+        for rows in ([sparse, identity, settings], [settings, identity, sparse], [identity, sparse, settings]):
+            (run,) = e.ingest([self.file("extra.json", rows)])["runs"]
+            runs.append(run)
+            self.assertEqual((run["machine"], run["hardware_profile_id"], run["settings_id"]), ("mac", "h", "s"))
+            self.assertEqual(run["settings"]["temperature"], 0.2)
+            self.assertEqual(run["settings"]["reasoning_budget"], 0)
+            self.assertEqual(run["settings"]["stop"], [])
+            self.assertIsNone(run["settings"]["ctx"])
+            self.assertIsNone(run["dataset_artifact_id"])
+            self.assertEqual(run["components"]["A"]["prompt_template_id"], "t")
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(runs[0], runs[2])
+
     def test_multi_component_extra_scores_keep_component_fields_off_the_run(self):
         first = dict(model_id="fixture", benchmark="first", raw_score=0.9, stderr=0.01, n_items=10, status="OK")
         second = dict(first, benchmark="second", raw_score=0.8, stderr=0.02, n_items=20)

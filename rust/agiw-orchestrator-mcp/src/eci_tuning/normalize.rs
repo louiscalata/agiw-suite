@@ -319,6 +319,7 @@ fn settings(row: &Value) -> Result<Value> {
         "max_tokens",
         "ctx",
         "n_gpu_layers",
+        "reasoning_budget",
         "n_epochs",
     ] {
         let minimum = if key == "n_gpu_layers" { -1.0 } else { 0.0 };
@@ -328,7 +329,8 @@ fn settings(row: &Value) -> Result<Value> {
         text(get(&settings, key), key, false)?;
     }
     match get(&settings, "stop") {
-        Value::Null | Value::String(_) => {}
+        Value::Null => {}
+        stop @ Value::String(_) => settings.set("stop", Value::Array(vec![stop.clone()])),
         Value::Array(items) if items.iter().all(|v| matches!(v, Value::String(_))) => {}
         _ => {
             return Err(Error::validation(

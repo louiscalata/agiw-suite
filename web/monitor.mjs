@@ -371,7 +371,7 @@ export function fleetMap(map, now = Date.now() / 1000, feedFresh = true) {
         && !targets.get(node.parentId)?.has(node.id))
       edges.push({from: node.parentId, to: node.id, kind: 'hosts'});
   }
-  return {...map, fleetState: contract, nodes, edges};
+  return {...map, fleetState: contract, nodes, edges, feedFresh};
 }
 
 function ageMap(map, unavailable = false) {
@@ -384,7 +384,8 @@ function ageMap(map, unavailable = false) {
 }
 
 function render() {
-  document.querySelector('#tunnel').textContent = feedUnavailable ? 'Monitor feed unavailable' : tunnelLine(current?.tunnel);
+  document.querySelector('#tunnel').textContent = feedUnavailable ? 'Monitor feed unavailable'
+    : current?.feedFresh === false && !current.tunnel ? 'STALE MAP' : tunnelLine(current?.tunnel);
   publishMap();
   if (!current) return;
   draw(current, selected);

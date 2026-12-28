@@ -402,6 +402,7 @@ test('the edition counters name local models and track freshness', async () => {
   assert.match(el('feedFreshness').textContent, /fresh/i);
   expire();
   assert.match(el('feedFreshness').textContent, /stale/i);
+  assert.equal(el('connection').textContent, 'STALE FEED');
 });
 
 test('incomplete inventory and stale sources stay unknown in the edition', async () => {

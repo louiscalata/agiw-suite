@@ -251,16 +251,16 @@ def run_conditions(row):
     scorer = result["settings"]["scorer_id"]
     if scorer is not None and scorer not in SCORERS:
         raise ValidationError("unknown scorer_id")
-    for key in ("temperature", "max_tokens", "ctx", "n_gpu_layers", "n_epochs"):
+    for key in ("temperature", "max_tokens", "ctx", "n_gpu_layers", "reasoning_budget", "n_epochs"):
         value = result["settings"][key]
         if value is not None:
             result["settings"][key] = number(value, key, -1 if key == "n_gpu_layers" else 0)
     for key in ("prompt_template_id", "system_message"):
         text(result["settings"][key], key)
     stop = result["settings"]["stop"]
-    if stop is not None and not (
-        isinstance(stop, str) or isinstance(stop, list) and all(isinstance(v, str) for v in stop)
-    ):
+    if isinstance(stop, str):
+        result["settings"]["stop"] = [stop]
+    elif stop is not None and not (isinstance(stop, list) and all(isinstance(v, str) for v in stop)):
         raise ValidationError("stop must be text, a list of text, or null")
     return result
 
@@ -551,7 +551,8 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     }
                 else:
                     add_run(row)
-            for row, _ in extras.values():
+            for row, known in extras.values():
+                row.update(known)
                 add_run(row)
     seen = set()
     for item in items:

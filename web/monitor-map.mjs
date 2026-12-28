@@ -104,7 +104,9 @@ function paint(detail) {
   previous?.choiceCleanup?.();
   if (!sameMonitor) delete ledger.dataset.selectedStep;
   ledger.dataset.monitor = active;
-  ledger.replaceChildren(el('p', 'j-eyebrow', demo ? 'FICTIONAL MAP' : feedUnavailable ? 'DISCONNECTED' : 'LIVE MAP'));
+  const heading = demo ? 'FICTIONAL MAP' : feedUnavailable ? 'DISCONNECTED'
+    : source.feedFresh === false ? 'STALE MAP' : 'LIVE MAP';
+  ledger.replaceChildren(el('p', 'j-eyebrow', heading));
   ledger.append(el('h2', 'j-board-title', active === 'all' ? 'All inference' : (visible[0]?.label || active)));
   appendEvidence(ledger, mapEvidence(source, {feedUnavailable, fictional: demo}));
   if (!visible.length) ledger.append(el('p', 'j-unavailable j-callout', '○ UNAVAILABLE · no map nodes in this sample'));

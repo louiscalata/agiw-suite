@@ -994,13 +994,16 @@ function withEvidence(snapshot, monitors, options) {
 }
 
 export function mapEvidence(source, {feedUnavailable = false, fictional = false, now} = {}) {
-  const nodes = fleetFacts(source, {now, fresh: !feedUnavailable}).filter(fact => fact.scope === 'lane' && fact.state === 'endpoint answering');
+  const fresh = !feedUnavailable && source?.feedFresh !== false;
+  const nodes = fleetFacts(source, {now, fresh}).filter(fact => fact.scope === 'lane' && fact.state === 'endpoint answering');
   const process = feedUnavailable
     ? {word: 'DISCONNECTED', matrix: 'Untested', detail: 'Monitor feed unavailable.'}
     : !source
     ? {word: 'UNKNOWN', matrix: 'Untested', detail: 'Map feed has no sample.'}
     : fictional
       ? {word: 'FICTIONAL', matrix: 'Observed', detail: 'Fictional map. Not a live process.'}
+      : !fresh
+      ? {word: 'STALE', matrix: 'Untested', detail: 'Map sample is stale. Current process liveness is unknown.'}
       : {word: 'SAMPLE', matrix: 'Observed', detail: 'Map sample is present. Node health is not lane readiness or a run.'};
   const named = nodes.some(node => node && (node.modelId || node.evidence?.modelId));
   const lane = named
@@ -1264,10 +1267,12 @@ export function initialMonitorId(search) {
 }
 
 export function mapMonitors(map, options = {}) {
-  const facts = fleetFacts(map, {now: options.now, fresh: options.feedUnavailable !== true});
-  const summary = fleetSummary(map, {now: options.now, fresh: options.feedUnavailable !== true});
+  const fresh = options.feedUnavailable !== true && map?.feedFresh !== false;
+  const facts = fleetFacts(map, {now: options.now, fresh});
+  const summary = fleetSummary(map, {now: options.now, fresh});
   const allFace = options.feedUnavailable === true || !map
     ? presentation('disconnected', 'Monitor feed unavailable')
+    : !fresh ? presentation('stale', summary.text)
     : {...presentation('unknown', summary.text), word: summary.state === 'coverage' ? summary.headline : 'UNKNOWN', glyph: summary.counts.answering > 0 ? '■' : '?'};
   return [
     {id: 'all', title: 'All inference', eyebrow: 'MAP', ...allFace, fictional: false},
