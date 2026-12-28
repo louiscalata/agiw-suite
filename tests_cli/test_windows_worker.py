@@ -669,7 +669,7 @@ class RepoPatchJobTests(unittest.TestCase):
 
         worker = self.worker(jev_task=__file__, repo_patch=repo_patch, execute=lambda *a, **kw: {})
         with patch.object(
-            ww.fleet_jev_task.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+            ww.fleet_jev_task, "_run_analyzer", return_value=subprocess.CompletedProcess([], 0, "", "")
         ) as run:
             worker.run_job(self.job)
             worker.run_job({"job_id": "preview", "route": self.route, "program": "nisi-smoke.mjs"})
