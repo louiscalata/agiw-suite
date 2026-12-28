@@ -18,6 +18,16 @@ from tests.test_pair_hands_off import gpu
 
 
 class GpuEvidence(unittest.TestCase):
+    def test_partial_counters_match_only_the_named_card(self):
+        cards = [dict(NVIDIA, name="NVIDIA A"), dict(NVIDIA, index=1, name="NVIDIA B")]
+        counter = dict(cards[1], vendor="nvidia", luid="B", utilizationPercent=90)
+        merged = merge_adapters(cards, [counter])
+        self.assertEqual({row["name"]: row.get("luid") for row in merged}, {"NVIDIA A": None, "NVIDIA B": "B"})
+        hands = probes.hands_off(merged, gpu_live=True, lane_pids=frozenset(), notification_state=5)
+        self.assertIn("NVIDIA B at 90%", hands["detail"])
+        unmatched = merge_adapters(cards, [dict(counter, name="NVIDIA C", luid="C")])
+        self.assertEqual([row["name"] for row in unmatched], ["NVIDIA C", "NVIDIA A", "NVIDIA B"])
+
     def test_both_sources_survive_and_either_busy_reading_sets_hands_off(self):
         for smi, pdh in ((3, 92), (92, 3), (None, 92)):
             with self.subTest(smi=smi, pdh=pdh):

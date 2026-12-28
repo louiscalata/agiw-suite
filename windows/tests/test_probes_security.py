@@ -301,6 +301,22 @@ class ProcessEnumerationRegressions(unittest.TestCase):
         self.assertEqual(source["state"], "live")
         api.psapi.EnumProcesses.assert_called_once()
 
+    def test_unreadable_processes_keep_consumers_unknown(self):
+        def enumerate_processes(pids, size, needed):
+            pids._obj[:2] = [111, 222]
+            needed._obj.value = 2 * probes.ctypes.sizeof(probes.ctypes.c_ulong)
+            return True
+
+        api = self.native_api(True)
+        api.psapi.EnumProcesses.side_effect = enumerate_processes
+        api.psapi.GetProcessMemoryInfo.return_value = False
+        for handle in (0, 1):
+            with self.subTest(handle=handle):
+                api.kernel32.OpenProcess.return_value = handle
+                block, source = probes.memory_block(status_fn=self.memory_status)
+                self.assertFalse(block["consumersKnown"])
+                self.assertEqual((block["level"], source["state"]), ("tight", "live"))
+
     def test_successful_empty_enumeration_remains_known(self):
         api = self.native_api(True)
         block, source = probes.memory_block(status_fn=self.memory_status)

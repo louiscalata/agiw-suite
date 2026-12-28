@@ -202,6 +202,18 @@ class MacPeerEvidence(unittest.TestCase):
         self.assertEqual(published["models"], [{"id": "studio-model", "state": "loaded"}])
         self.assertNotEqual(published["detail"], "Mac model inventory unavailable or incomplete")
 
+        self.report("inactive")
+        store.publish(self.collector.collect())
+        mac = store.snapshot["macPeer"]
+        self.assertEqual((mac["state"], mac.get("linkSource"), mac["loadedCount"]), ("linked", "mac-status.json", 1))
+        self.hosts_path.write_text(json.dumps({"mac": {"hostname": "test-mac.local"}}), encoding="utf-8")
+        store.publish(self.collector.collect())
+        mac = store.snapshot["macPeer"]
+        self.assertEqual((mac["state"], mac["linkSource"], mac["loadedCount"]), ("linked", "agiw-peers", 0))
+        status.write_text("bad json", encoding="utf-8")
+        store.publish(self.collector.collect())
+        self.assertEqual(store.snapshot["macPeer"]["state"], "linked")
+
     def test_configured_name_names_the_mac_with_or_without_its_report(self):
         for host, expected, reason in (("test-mac", "linked", None), ("other-mac", "unknown", "no-report")):
             with self.subTest(host=host):
