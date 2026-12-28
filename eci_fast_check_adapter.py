@@ -231,6 +231,32 @@ UNITS = (
     r"people|persons?|items?|apples?|books?|tickets?|cookies?|marbles?|coins?)|%|m|g|l|L)"
 )
 UNIT_SYMBOLS = frozenset("%$£€¥")
+UNIT_ALIASES = {
+    "dollar": "$",
+    "usd": "$",
+    "euro": "€",
+    "eur": "€",
+    "pound": "£",
+    "gbp": "£",
+    "yen": "¥",
+    "percent": "%",
+    "kilometer": "km",
+    "meter": "m",
+    "metre": "m",
+    "centimeter": "cm",
+    "centimetre": "cm",
+    "feet": "foot",
+    "kilogram": "kg",
+    "gram": "g",
+    "liter": "l",
+    "litre": "l",
+    "people": "person",
+}
+
+
+def canonical_unit(unit):
+    singular = unit.removesuffix("s") if unit != "inches" else "inch"
+    return UNIT_ALIASES.get(singular, singular)
 
 
 def unwrap_formatting(text):
@@ -456,7 +482,7 @@ def parse_answer(content, row, benchmark):
         value, unit = number_parts(text)
         _, reference_unit = number_parts(row.get("answer"))
         sensitive = {"cent", "cents"}
-        if (unit in sensitive or reference_unit in sensitive) and unit != reference_unit:
+        if None in (unit, reference_unit) and (unit in sensitive or reference_unit in sensitive):
             return None, None
         return (value, numeric_final(text)[1]) if value is not None else (None, None)
     marked = re.fullmatch(r"Answer:\s*(.+)", text.splitlines()[-1], re.I) if text else None
@@ -745,6 +771,9 @@ class OpenAIAdapter:
         total = served.get("total_slots")
         if type(total) is not int or total != len(slots):
             raise ResponseError("slot count is missing from /props or disagrees with /slots")
+        ids = [slot.get("id") for slot in slots]
+        if any(type(i) is not int or not 0 <= i < total for i in ids) or len(set(ids)) != total:
+            raise ResponseError("slot IDs must cover every advertised slot exactly once")
         if any(slot["is_processing"] for slot in slots):
             raise ResponseError("lane is busy: a slot is processing")
         if reports_available_memory(slots):
@@ -824,10 +853,13 @@ class OpenAIAdapter:
                 or (not content.strip() and bool(reasoning and reasoning.strip()))
             )
             value, parse_rule = parse_answer(content, row, benchmark)
+            parsed_unit = number_parts(content)[1] if benchmark == "gsm8k" else None
+            reference_unit = number_parts(row["answer"])[1] if parsed_unit else None
+            units_match = not reference_unit or canonical_unit(parsed_unit) == canonical_unit(reference_unit)
             outcome = (
                 ("truncated_empty" if cut_off else "unparsed")
                 if value is None
-                else ("correct" if value == expected else "wrong")
+                else ("correct" if value == expected and units_match else "wrong")
             )
             usage = reply.get("usage")
             if usage is None:
@@ -848,7 +880,7 @@ class OpenAIAdapter:
                 answer_value=value,
                 parse_rule=parse_rule,
                 error=None,
-                parsed_unit=number_parts(content)[1] if benchmark == "gsm8k" else None,
+                parsed_unit=parsed_unit,
                 seconds=seconds,
                 attempts=attempts,
                 **counts,

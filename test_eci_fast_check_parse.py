@@ -111,8 +111,33 @@ class NumericScreeningTests(unittest.TestCase):
         ):
             self.assertEqual(adapter.parse_answer(content, row, "gsm8k"), ("12", rule))
 
+    def test_gsm_explicit_units_must_agree(self):
+        for gold, reply, outcome in (
+            ("5 hours", "5 minutes", "wrong"),
+            ("5 kg", "5 g", "wrong"),
+            ("1 cent", "$1", "wrong"),
+            ("5 apples", "5 books", "wrong"),
+            ("$12", "The count is unchanged.\n#### 12 apples", "wrong"),
+            ("1 cent", "1 cents", "correct"),
+            ("5 kg", "5 Kilograms", "correct"),
+            ("5 metres", "5 m", "correct"),
+            ("5 feet", "5 foot", "correct"),
+            ("$5", "5 USD", "correct"),
+            ("5%", "5 percent", "correct"),
+            ("5 hours", "5", "correct"),
+            ("5", "5 minutes", "correct"),
+            ("5 cents", "5", "unparsed"),
+        ):
+            with self.subTest(gold=gold, reply=reply), Stub(replies=[completion(reply)]) as stub:
+                client = adapter.OpenAIAdapter(stub.url, MODEL_ID)
+                result = client.answer(dict(question="Calculate.", answer=gold), benchmark="gsm8k", spec={})
+                self.assertEqual(result["outcome"], outcome)
+                if outcome == "wrong":
+                    self.assertTrue(result["parsed"])
+                    self.assertEqual(result["parsed_unit"], adapter.number_parts(reply)[1])
+
     def test_answer_equal_to_question_number_is_still_scored(self):
-        row = {"id": "same", "question": "There are 12 apples. How many apples are there?", "answer": "$12"}
+        row = {"id": "same", "question": "There are 12 apples. How many apples are there?", "answer": "12 apples"}
         with Stub(replies=[completion("The count is unchanged.\n#### 12 apples")]) as stub:
             evidence = adapter.OpenAIAdapter(stub.url, MODEL_ID).answer(row, benchmark="gsm8k", spec={})
         self.assertEqual(evidence["outcome"], "correct")
