@@ -1271,6 +1271,7 @@ mod tests {
     }
 }
 
+// Optional Kani harness. CI does not run Kani.
 #[cfg(kani)]
 mod verification {
     use super::*;

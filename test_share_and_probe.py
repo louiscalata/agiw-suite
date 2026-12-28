@@ -520,7 +520,6 @@ class ShareControlTests(unittest.TestCase):
             ("127.0.0.1", "suiteuser"),
             ("8.8.8.8", "suiteuser"),
             ("192.0.2.10", "suiteuser"),
-            ("169.254.1.1", "suiteuser"),
         ):
             with mock.patch.dict(os.environ, {"AGIW_SHARE_HOSTS": hosts, "AGIW_SHARE_USERNAME": username}):
                 control = repair.ShareControl()
@@ -537,6 +536,26 @@ class ShareControlTests(unittest.TestCase):
                 bounded.assert_not_called()
                 run.assert_not_called()
                 self.assertEqual(connects, [])
+
+    def test_link_local_share_hosts_are_accepted_and_public_hosts_are_not(self):
+        for hosts, accepted in (
+            ("169.254.1.2", True),
+            ("169.254.0.1,192.168.1.2", True),
+            ("10.0.0.1,169.254.1.2", True),
+            ("192.168.1.2", True),
+            ("8.8.8.8", False),
+            ("127.0.0.1", False),
+            ("192.0.2.10", False),
+            ("169.253.255.255", False),
+        ):
+            with self.subTest(hosts=hosts):
+                with mock.patch.dict(os.environ, {"AGIW_SHARE_HOSTS": hosts, "AGIW_SHARE_USERNAME": "suiteuser"}):
+                    config = repair._share_config_from_env()
+                if accepted:
+                    self.assertIsNotNone(config)
+                    self.assertEqual(config.hosts, tuple(part.strip() for part in hosts.split(",")))
+                else:
+                    self.assertIsNone(config)
 
     def test_hold_owner_ignores_retained_pending_but_respects_a_live_owner(self):
         import fcntl

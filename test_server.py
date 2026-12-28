@@ -318,6 +318,24 @@ class StoreTest(unittest.TestCase):
             self.assertFalse(row_is_live({"host": "linux", "ageSeconds": age}, table))
         self.assertFalse(row_is_live({"host": "unrecognized", "ageSeconds": 0}, table))
 
+    def test_publish_reuses_one_liveness_table_for_every_model(self):
+        import server
+
+        store = SnapshotStore()
+        data = snapshot()
+        data["models"].append({**data["models"][0], "id": "model-b", "name": "Model B"})
+        calls = []
+        real = server.host_liveness
+
+        def counted(machines):
+            calls.append(machines)
+            return real(machines)
+
+        with patch("server.host_liveness", side_effect=counted):
+            store.publish(data)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([row["id"] for row in store.snapshot["models"]], ["model-a", "model-b"])
+
     def test_missing_activity_is_a_gap_not_zero(self):
         store = SnapshotStore()
         data = snapshot("loaded")

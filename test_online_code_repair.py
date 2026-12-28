@@ -2649,12 +2649,16 @@ class FixNisiTests(unittest.TestCase):
             return reply(dict(repair.NISI_RECOVERED))
 
         def same_bytes_new_inode(state):
-            raw = (state / "pending.json").read_bytes()
-            (state / "pending.json").unlink()
-            # Take the freed inode. A following create can otherwise reuse it, and the
-            # recovered file would then look like the measured marker.
-            private_file(state / f"hold-{uuid.uuid4().hex}.json", b"hold")
-            private_file(state / f"recovered-{uuid.uuid4().hex}.json", raw)
+            pending = state / "pending.json"
+            raw = pending.read_bytes()
+            before = pending.stat().st_ino
+            recovered = state / f"recovered-{uuid.uuid4().hex}.json"
+            # Create the recovered file while the marker still exists so the
+            # two names cannot share an inode, then drop the measured marker.
+            private_file(recovered, raw)
+            pending.unlink()
+            if recovered.stat().st_ino == before:
+                raise AssertionError("recovered marker reused the measured inode")
             return reply(dict(repair.NISI_RECOVERED))
 
         def odd_name(state):
