@@ -1057,3 +1057,21 @@ fn worker_without_host_uses_localhost() {
         ])]
     );
 }
+
+#[test]
+fn readiness_deadline_includes_send_and_read() {
+    use agiw_orchestrator_mcp::http_client::get_with;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let fetch = |delay| {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+        get_with(Duration::from_millis(100), 32, |_| {
+            std::thread::sleep(delay);
+            Ok(OwnedFd::from(client).into())
+        })
+    };
+    assert_eq!(fetch(Duration::ZERO).unwrap().body, b"{}");
+    assert!(fetch(Duration::from_millis(120)).is_none());
+}

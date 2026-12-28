@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import os
@@ -59,6 +60,26 @@ def mechanics_config():
     cfg["routes"]["large_change"] = ["gpt-6-astra", "gpt-6.1-sol", "gpt-5.5", "gpt-6-sol", "gpt-6.2-astra"]
     cfg["local_lanes_only"] = []
     return cfg
+
+
+class PoolResponseTests(unittest.TestCase):
+    def test_interim_responses_before_final_status(self):
+        def reply(prefix):
+            stream = io.BytesIO(prefix + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+            def connect(conn):
+                conn.sock = unittest.mock.Mock()
+                conn.sock.makefile.return_value = stream
+
+            with patch.object(http.client.HTTPSConnection, "connect", connect):
+                with fpc._urlopen(fpc.ENDPOINT, timeout=2) as response:
+                    return response.read()
+
+        self.assertEqual(reply(b""), b"{}")
+        hints = b"HTTP/1.1 103 Early Hints\r\nLink: /example\r\n\r\n"
+        self.assertEqual(reply(b"HTTP/1.1 100 Continue\r\n\r\n" + hints * 2), b"{}")
+        with self.assertRaises(urlerror.URLError):
+            reply(hints * 100)
 
 
 class RoutingBase(unittest.TestCase):

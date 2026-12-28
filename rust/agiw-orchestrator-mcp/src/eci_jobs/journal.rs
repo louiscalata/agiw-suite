@@ -2,7 +2,7 @@ use super::*;
 
 const DAMAGED: &str = "The job journal is damaged; no job state is trusted.";
 const UNREADABLE: &str = "The job journal cannot be read.";
-const TOO_LARGE: &str = "The job journal exceeds its size limit.";
+pub(super) const TOO_LARGE: &str = "The job journal exceeds its size limit.";
 
 // eci_jobs.py: def _entry_line(body)
 pub fn entry_line(body: &Value) -> (Vec<u8>, Value) {

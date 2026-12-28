@@ -458,6 +458,26 @@ class RouterClientTests(unittest.TestCase):
         with self.assertRaisesRegex(rc._ReceiptUnreadError, "RECEIPT_INCOMPLETE"):
             rc._read_capped(Reset())
 
+    def test_ready_deadline_includes_read(self):
+        worker = "m5-macbook-pro"
+        body = json.dumps({"worker_id": worker, "busy": False}).encode()
+        client = rc.FleetRouterClient({worker: {"url": "http://fixture", "token": TOKEN}})
+
+        def connect(conn):
+            conn.sock = Mock()
+            conn.sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\n\r\n" + body)
+
+        for elapsed in (2.5, 3.5):
+            with (
+                patch.object(rc.http.client.HTTPConnection, "connect", connect),
+                patch.object(rc, "monotonic", side_effect=[0, 2, elapsed]),
+                patch.object(rc.threading, "Timer") as timer,
+            ):
+                evidence, _ = client.probe()
+                self.assertEqual(worker in evidence, elapsed < rc.TIMEOUT)
+                self.assertEqual(timer.call_args.args[0], rc.TIMEOUT - 2)
+                timer.return_value.cancel.assert_called_once()
+
     def test_ready_probe_rejects_an_oversize_metadata_body(self):
         worker = "m5-macbook-pro"
         ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False, "pad": "y" * 70000}).encode()

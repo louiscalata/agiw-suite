@@ -1,6 +1,7 @@
 mod fixture_dir;
 pub mod fuzz_support;
 mod oracle_batch;
+mod sigint;
 
 use agiw_orchestrator_mcp::{
     json::{self, Parsed, Value},
@@ -232,4 +233,69 @@ fn environment_insertion_order() {
     ] {
         compare(&mut oracle, &["/usr/bin/env"], None, env);
     }
+}
+
+#[test]
+fn analyzer_timeout_stops_descendants() {
+    use agiw_orchestrator_mcp::fleet_jev_task::Invocation;
+    let dir = FixtureDir::new("analyzer-");
+    let result = Invocation {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "(echo started > started; /bin/sleep 0.7; echo done > done) & wait".into(),
+        ],
+        cwd: &dir.0,
+        env: Value::Object(vec![]),
+        timeout: 0.3,
+    }
+    .run();
+    assert_eq!(result, SurrogateOutcome::TimedOut);
+    assert!(dir.0.join("started").exists());
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!dir.0.join("done").exists());
+}
+
+#[test]
+fn worker_forwards_ctrl_c_to_analyzer() {
+    const FIXTURE: &str = "AGIW_ANALYZER_INTERRUPT_FIXTURE";
+    let name = "worker_forwards_ctrl_c_to_analyzer";
+    if let Some(dir) = env::var_os(FIXTURE).filter(|_| env::args().skip(1).eq(["--exact", name])) {
+        agiw_posix_sys::exit_zero_on_sigint();
+        let script = r#"
+import os, signal, time
+def interrupted(*args):
+    open("handled", "w").close()
+    raise SystemExit
+signal.signal(signal.SIGINT, interrupted)
+os.kill(os.getppid(), signal.SIGINT)
+time.sleep(2)
+"#;
+        process::run_surrogateescape(
+            &[
+                oracle_batch::python().into_os_string(),
+                "-IBc".into(),
+                script.into(),
+            ],
+            Some(Path::new(&dir)),
+            &[],
+            TIMEOUT,
+        );
+        panic!("worker ignored Ctrl-C");
+    }
+    let dir = FixtureDir::new("analyzer-interrupt-");
+    let mut worker = Command::new(env::current_exe().unwrap());
+    worker.args(["--exact", name]);
+    let output = sigint::command(worker)
+        .env(FIXTURE, &dir.0)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    for _ in 0..100 {
+        if dir.0.join("handled").exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("analyzer did not receive Ctrl-C");
 }

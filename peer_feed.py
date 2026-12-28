@@ -1565,10 +1565,15 @@ class PresencePublisher:
                 return False
             if self._closed:
                 return False
-            self._pending = snapshot
             if self._thread is None:
-                self._thread = threading.Thread(target=self._run, name="agiw-presence", daemon=True)
-                self._thread.start()
+                try:
+                    worker = threading.Thread(target=self._run, name="agiw-presence", daemon=True)
+                    worker.start()
+                except (RuntimeError, OSError):
+                    self._failure = ("unavailable", "presence worker could not start")
+                    raise
+                self._thread = worker
+            self._pending = snapshot
             self._cond.notify_all()
         return True
 

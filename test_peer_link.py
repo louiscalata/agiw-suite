@@ -1021,6 +1021,18 @@ class LmStudioCap(unittest.TestCase):
 
 
 class LinkResponseTests(unittest.TestCase):
+    def test_response_requires_all_declared_bytes(self):
+        def read(length):
+            conn = pl.http.client.HTTPConnection("fixture")
+            conn.sock = mock.Mock()
+            conn.sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\n" + length + b'\r\n{"peers":[]}')
+            return pl._http("fixture", 0, "GET", "/control/peers", {}, None, 1024, connection=conn)[2]
+
+        for length in (b"", b"Content-Length: 12\r\n"):
+            self.assertEqual(read(length), b'{"peers":[]}')
+        with self.assertRaises(pl.http.client.IncompleteRead):
+            read(b"Content-Length: 25\r\n")
+
     def test_disconnected_client_does_not_log_a_traceback(self):
         for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             with (

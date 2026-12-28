@@ -345,17 +345,21 @@ impl Scanner<'_> {
 
     // CPython 3.13, Modules/_json.c: static PyObject *scan_once_unicode(...)
     fn value(&mut self) -> Option<Value> {
+        use std::collections::HashMap;
+        type KeyIndex = Box<HashMap<PyStr, usize>>;
         enum Frame {
             Array(Vec<Value>),
-            Object(Vec<(PyStr, Value)>, PyStr, bool),
+            Object(Vec<(PyStr, Value)>, PyStr, bool, Option<KeyIndex>),
         }
         let frames = match self.hooks {
             Hooks::Python(frames) => frames,
             _ => 0,
         };
         let mut stack = Vec::new();
+        // Flat objects need no heap stack.
+        let mut active = None;
         'scan: loop {
-            self.depth = frames + stack.len();
+            self.depth = frames + stack.len() + usize::from(active.is_some());
             let current = self.at(self.index)?;
             let mut value = match current {
                 '[' | '{' => {
@@ -369,11 +373,13 @@ impl Scanner<'_> {
                     self.depth += 1;
                     let array = current == '[';
                     if self.at(self.index) != Some(if array { ']' } else { '}' }) {
-                        stack.push(if array {
+                        if let Some(parent) = active.replace(if array {
                             Frame::Array(Vec::new())
                         } else {
-                            Frame::Object(Vec::new(), self.key()?, false)
-                        });
+                            Frame::Object(Vec::with_capacity(4), self.key()?, false, None)
+                        }) {
+                            stack.push(parent);
+                        }
                         continue;
                     }
                     self.index += 1;
@@ -388,33 +394,50 @@ impl Scanner<'_> {
                 }
                 _ => self.scalar(current)?,
             };
-            while let Some(frame) = stack.pop() {
+            while let Some(frame) = active.take() {
                 self.depth = frames + stack.len() + 1;
                 self.skip_whitespace();
                 match frame {
                     Frame::Array(mut items) => {
                         items.push(value);
                         if self.more(']', "Illegal trailing comma before end of array")? {
-                            stack.push(Frame::Array(items));
+                            active = Some(Frame::Array(items));
                             continue 'scan;
                         }
                         value = Value::Array(items);
                     }
-                    Frame::Object(mut pairs, key, mut duplicate) => {
-                        if let Some((_, slot)) = pairs.iter_mut().find(|(k, _)| *k == key) {
+                    Frame::Object(mut pairs, key, mut duplicate, mut index) => {
+                        // Small objects need no index.
+                        let existing = if pairs.len() < 16 {
+                            pairs.iter_mut().find(|(k, _)| *k == key)
+                        } else {
+                            let keys = index.get_or_insert_with(|| {
+                                Box::new(
+                                    pairs
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, (k, _))| (k.clone(), i))
+                                        .collect(),
+                                )
+                            });
+                            let i = *keys.entry(key.clone()).or_insert(pairs.len());
+                            pairs.get_mut(i)
+                        };
+                        if let Some((_, slot)) = existing {
                             *slot = value;
                             duplicate = true;
                         } else {
                             pairs.push((key, value));
                         }
                         if self.more('}', "Illegal trailing comma before end of object")? {
-                            stack.push(Frame::Object(pairs, self.key()?, duplicate));
+                            active = Some(Frame::Object(pairs, self.key()?, duplicate, index));
                             continue 'scan;
                         }
                         self.pairs_hook(duplicate)?;
                         value = Value::Object(pairs);
                     }
                 }
+                active = stack.pop();
             }
             return Some(value);
         }

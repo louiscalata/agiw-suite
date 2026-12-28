@@ -538,12 +538,15 @@ impl PresencePublisher {
         if state.closed {
             return Ok(false);
         }
-        state.pending = snapshot;
         if !state.started {
             let worker = Arc::clone(worker);
+            start("agiw-presence", Box::new(move || worker.run())).map_err(|error| {
+                state.failure = Some(("unavailable", "presence worker could not start".into()));
+                start_error(error)
+            })?;
             state.started = true;
-            start("agiw-presence", Box::new(move || worker.run())).map_err(start_error)?;
         }
+        state.pending = snapshot;
         worker.cond.notify_all();
         Ok(true)
     }

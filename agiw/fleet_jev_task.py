@@ -13,10 +13,12 @@ this module; nothing from its stderr, command line or the input file is returned
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -159,6 +161,32 @@ def _cleanup(workdir):
         shutil.rmtree(workdir, onerror=retry)
 
 
+def _run_analyzer(argv, *, timeout, **kwargs):
+    if os.name != "posix":
+        return subprocess.run(argv, timeout=timeout, capture_output=True, check=False, **kwargs)
+    with subprocess.Popen(
+        argv, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
+    ) as proc:
+
+        def stop(sig=signal.SIGINT):
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    pass
+
+        # The worker can exit on Ctrl-C while a daemon thread is waiting.
+        atexit.register(stop)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:
+            stop(signal.SIGKILL)
+            raise
+        finally:
+            atexit.unregister(stop)
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None):
     workdir = _workdir()
     try:
@@ -177,17 +205,15 @@ def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None):
         if phase == "post":
             args.extend(["--pre-id", pre_id or job_id])
         try:
-            proc = subprocess.run(
+            proc = _run_analyzer(
                 _command(bin_path, args),
                 cwd=workdir,
                 env=_child_env(workdir),
                 stdin=subprocess.DEVNULL,
-                capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="surrogateescape",
                 timeout=timeout,
-                check=False,
             )
         except subprocess.TimeoutExpired:
             return _unavailable("JEV_TIMEOUT", phase)

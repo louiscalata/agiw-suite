@@ -63,3 +63,23 @@ fn header_limit() {
         );
     }
 }
+
+#[test]
+fn declared_body_must_be_complete() {
+    for (status, header, want) in [
+        (200, "", "{}"),
+        (200, "Content-Length: 2\r\n", "{}"),
+        (204, "Content-Length: 5\r\n", ""),
+    ] {
+        let wire = format!("HTTP/1.1 {status} OK\r\n{header}\r\n{{}}");
+        assert_eq!(
+            control_response(wire.as_bytes(), 1024).unwrap().1,
+            want.as_bytes()
+        );
+    }
+    let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\n{\"peers\":[]}";
+    assert_eq!(
+        control_response(wire.as_slice(), 1024).unwrap_err().class,
+        "IncompleteRead"
+    );
+}

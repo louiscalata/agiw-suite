@@ -1896,6 +1896,8 @@ def _http(
             chunks.append(chunk)
         if expired.is_set():
             raise TimeoutError("peer exceeded the deadline")
+        if response.length:
+            raise http.client.IncompleteRead(b"".join(chunks))
         reusable = keep_alive and connection is not None
         return response.status, {k.lower(): v for k, v in response.getheaders()}, b"".join(chunks)
     except OSError as err:

@@ -1339,3 +1339,23 @@ fn utc_clock_uses_aware_seconds() {
     let expected = oracle(SCRIPT, &[case("clock", s(instant.iso()))]);
     assert_eq!(stamp(&|| instant), expected[0]);
 }
+
+#[test]
+fn journal_recovery_must_fit_before_writing() {
+    for remaining in [0, 1, 200, 350] {
+        let dir = Temp::new();
+        let path = dir.0.join("jobs.jsonl");
+        let mut raw = entry_line(&queued()).0;
+        raw.resize(MAX_JOURNAL_BYTES - remaining, b'x');
+        fs::write(&path, &raw).unwrap();
+        let engine = Engine::new(&dir.0, EngineOptions::default()).unwrap();
+        let status = engine.status().unwrap();
+        assert_eq!(status.get("status"), Some(&s("unknown")));
+        assert_eq!(
+            status.get("reason"),
+            Some(&s("The job journal exceeds its size limit."))
+        );
+        assert!(fs::read(&path).unwrap() == raw);
+        engine.close();
+    }
+}

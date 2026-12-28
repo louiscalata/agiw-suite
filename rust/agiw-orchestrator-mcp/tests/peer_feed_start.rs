@@ -49,3 +49,32 @@ fn failed_worker_start() {
     let case = Value::Array(times.map(|t| Value::integer(t.into())).to_vec());
     assert_eq!(Value::Array(trace), oracle.ask(&case));
 }
+
+#[test]
+fn retry_after_failed_worker_start() {
+    let now = Arc::new(AtomicU32::new(0));
+    let clock = now.clone();
+    let publisher = PresencePublisher::with_callbacks(
+        PublisherOptions::new("demo"),
+        move || f64::from(clock.load(Ordering::Relaxed)),
+        |_, _| Ok(()),
+    );
+    let sample = || Ok(Some(Value::object(vec![("sampledAt", Value::Float(1.0))])));
+    assert!(publisher
+        .offer_with_start(sample, |_, _| Err(std::io::ErrorKind::WouldBlock.into()))
+        .is_err());
+    assert!(publisher.wait_idle(0.0));
+    assert_eq!(
+        publisher.sources()[0].get("state"),
+        Some(&Value::string("unavailable"))
+    );
+    assert!(!publisher.offer(sample).unwrap());
+    now.store(11, Ordering::Relaxed);
+    assert!(publisher.offer(sample).unwrap());
+    assert!(publisher.wait_idle(5.0));
+    assert_eq!(
+        publisher.sources()[0].get("state"),
+        Some(&Value::string("live"))
+    );
+    publisher.close();
+}
