@@ -840,6 +840,17 @@ fn ledger_rows(data: &[u8]) -> (Vec<Json>, usize) {
     (rows, damaged)
 }
 
+// free_pool_call.py: def _row_has_tokens(row)
+fn row_has_tokens(row: &Json) -> bool {
+    ["total_tokens", "tokens", "est_tokens"].iter().any(|k| {
+        matches!(
+            get(row, k),
+            Json::Integer(t) if !t.starts_with('-')
+        ) || matches!(get(row, k), Bool(_))
+            || matches!(get(row, k), Float(x) if *x >= 0.0)
+    })
+}
+
 // free_pool_call.py: def _row_tokens(row)
 pub fn row_tokens(row: &Json) -> Outcome<PyInt> {
     for k in ["total_tokens", "tokens", "est_tokens"] {
@@ -888,6 +899,7 @@ fn ledger_key(value: &Json) -> Key<'_> {
 // free_pool_call.py: def usage_today(cfg, machine, day=None)
 pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json)> {
     let mut finished = HashSet::new();
+    let mut reserved_ids = Vec::new();
     let mut locations = HashMap::new();
     let mut best: Vec<(&Json, &Json)> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -902,12 +914,29 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
                 .into_iter()
                 .map(|row| (Null, row)),
         );
+        for (_, row) in entries.iter() {
+            if row_day(row)? != s(day) {
+                continue;
+            }
+            let reservation = get(row, "reservation_id");
+            if field(row, "kind") == "reservation" && reservation.truthy() {
+                reserved_ids.push(reservation.clone());
+            }
+        }
+    }
+    for entries in &mut ledgers {
         for (rid, row) in entries {
             if row_day(row)? != s(day) {
                 continue;
             }
             let reserved = field(row, "kind") == "reservation";
             let reservation = get(row, "reservation_id");
+            if field(row, "kind") == "usage" && !row_has_tokens(row) {
+                if !reservation.truthy() || !reserved_ids.iter().any(|id| id == reservation) {
+                    return Err(Refused::new("BUDGET_UNAVAILABLE", EXIT_BUDGET));
+                }
+                continue;
+            }
             if !reserved && reservation.truthy() {
                 finished.insert(ledger_key(reservation));
             }
@@ -1034,36 +1063,50 @@ pub fn append(path: &Path, row: &Json) -> Outcome<()> {
         .map_err(error)
 }
 
-pub struct Lock(PathBuf);
+pub struct Lock {
+    _file: fs::File,
+}
 impl Lock {
     // free_pool_call.py: def __enter__(self)
-    pub fn acquire(directory: &Path, wait: Duration, stale: Duration) -> Outcome<Self> {
+    pub fn acquire(directory: &Path, wait: Duration, _stale: Duration) -> Outcome<Self> {
         fs::create_dir_all(directory).map_err(|e| Refused::file(directory, e))?;
         let path = directory.join(".free-pool-plan.lock");
         let deadline = Instant::now() + wait;
         loop {
-            match OpenOptions::new()
+            let file = OpenOptions::new()
+                .read(true)
                 .write(true)
-                .create_new(true)
+                .create(true)
+                .truncate(false)
                 .mode(0o600)
                 .open(&path)
-            {
-                Ok(_) => return Ok(Self(path)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    if fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > stale)
-                    {
-                        let _ = fs::remove_file(&path);
+                .map_err(|e| Refused::file(&path, e))?;
+            loop {
+                match file.try_lock() {
+                    Ok(()) => {
+                        let same = match (file.metadata(), fs::metadata(&path)) {
+                            (Ok(held), Ok(current)) => {
+                                held.dev() == current.dev() && held.ino() == current.ino()
+                            }
+                            _ => false,
+                        };
+                        if same {
+                            let _ = file.set_modified(SystemTime::now());
+                            return Ok(Self { _file: file });
+                        }
+                        break;
                     }
-                    if Instant::now() >= deadline {
-                        return Err(Refused::new("LEDGER_LOCK_BUSY", EXIT_BUDGET));
+                    Err(fs::TryLockError::WouldBlock) => {
+                        if Instant::now() >= deadline {
+                            return Err(Refused::new("LEDGER_LOCK_BUSY", EXIT_BUDGET));
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    Err(fs::TryLockError::Error(e)) => return Err(Refused::file(&path, e)),
                 }
-                Err(e) => return Err(Refused::file(&path, e)),
+            }
+            if Instant::now() >= deadline {
+                return Err(Refused::new("LEDGER_LOCK_BUSY", EXIT_BUDGET));
             }
         }
     }
@@ -1071,7 +1114,7 @@ impl Lock {
 impl Drop for Lock {
     // free_pool_call.py: def __exit__(self, *_exc)
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = self._file.set_modified(UNIX_EPOCH);
     }
 }
 
