@@ -825,6 +825,75 @@ class PeerLink(unittest.TestCase):
         self.assertEqual(source["state"], "live")
         self.assertIn("1 reported (example-mbp;", source["detail"])
 
+    def test_only_the_configured_mac_replaces_mac_status(self):
+        import datetime as dt
+
+        now = 2_000_000_000.0
+
+        def write_legacy(root):
+            status = probes.peer_dir(root).parent
+            status.mkdir(parents=True, exist_ok=True)
+            observed = dt.datetime.fromtimestamp(now - 5, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            (status / "mac-status.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "host": "mac",
+                        "observedAt": observed,
+                        "models": [{"id": "legacy-model", "host": "mac", "loadedState": "loaded"}],
+                    }
+                )
+            )
+
+        def configure(root, name):
+            if name is None:
+                return
+            path = root / "llm-lab" / "mac-reach" / "hosts.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"mac": {"hostname": name}}))
+
+        cases = (
+            ("one-mac", "Studio.local", (("STUDIO", 4),), False),
+            ("one-mac-stale", "studio.local", (("studio", 90),), True),
+            ("two-macs", "studio.local", (("other-mac", 4),), True),
+            ("second-mac-called-mac", "studio.local", (("mac", 10),), True),
+            ("newer-second-mac-called-mac", "studio.local", (("mac", 4),), True),
+            ("configured-among-two", "studio.local", (("studio", 4), ("other-mac", 4)), False),
+            ("no-name", None, (("other-mac", 4),), False),
+            ("no-name-without-a-peer", None, (), True),
+        )
+        for label, name, reports, keep_file in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    configure(root, name)
+                    for host, age in reports:
+                        self.write(root, f"{host}.json", self.peer(host, now - age))
+                    write_legacy(root)
+                    peers, _source = probes.read_peers(root, "pc", now)
+                sources = {(peer["host"], peer["source"]) for peer in peers}
+                self.assertEqual(("mac", "mac-status.json") in sources, keep_file)
+                for host, _age in reports:
+                    self.assertIn((host, "agiw-peers"), sources)
+                if keep_file:
+                    legacy_peer = next(peer for peer in peers if peer["source"] == "mac-status.json")
+                    self.assertEqual(legacy_peer["models"][0]["id"], "legacy-model")
+                    self.assertTrue(legacy_peer["fresh"])
+
+    def test_a_newer_report_with_the_file_label_and_no_mac_platform_hides_mac_status(self):
+        import datetime as dt
+
+        now = 2_000_000_000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write(root, "mac.json", self.peer("mac", now - 4, platform="darwin"))
+            observed = dt.datetime.fromtimestamp(now - 20, dt.timezone.utc).isoformat()
+            (probes.peer_dir(root).parent / "mac-status.json").write_text(
+                json.dumps({"schemaVersion": 1, "host": "mac", "observedAt": observed, "models": []})
+            )
+            peers, _source = probes.read_peers(root, "pc", now)
+        self.assertEqual([(peer["host"], peer["source"]) for peer in peers], [("mac", "agiw-peers")])
+
     def test_legacy_mac_status_counts_when_no_fresh_mac_peer(self):
         import datetime as dt
 

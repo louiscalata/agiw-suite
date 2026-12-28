@@ -439,6 +439,81 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(fresh["reason"], "active session files observed")
         missing = lanes._claude({**self.config(), "claude_projects": str(self.home / "missing-claude")}, self.now, [])
         self.assertEqual((missing["state"], missing["reason"]), ("unknown", "no session ledger found"))
+        self.assertIsNone(missing["usage"]["active_sessions"])
+
+    def test_missing_or_unreadable_session_folder_is_null_and_an_empty_folder_is_zero(self):
+        def codex_count(home):
+            lane, _routes = lanes._codex({"home": str(home), "path": ""}, self.now, [])
+            self.assertEqual(lane["state"], "unknown")
+            return lane["usage"]["runs_started_24h"]
+
+        def claude_count(home):
+            lane = lanes._claude({"home": str(home), "path": ""}, self.now, [])
+            self.assertEqual((lane["state"], lane["reason"]), ("unknown", "no session ledger found"))
+            return lane["usage"]["active_sessions"]
+
+        self.assertIsNone(codex_count(self.home))
+        self.assertIsNone(claude_count(self.home))
+
+        (self.home / ".codex" / "sessions").mkdir(parents=True)
+        (self.home / ".claude" / "projects").mkdir(parents=True)
+        self.assertEqual(codex_count(self.home), 0)
+        self.assertEqual(claude_count(self.home), 0)
+
+        logs_home = self.home / "logs-only"
+        (logs_home / ".codex" / "logs").mkdir(parents=True)
+        self.assertEqual(codex_count(logs_home), 0)
+        if hasattr(os, "mkfifo"):
+            # Opening a pipe with no writer would hang the collector.
+            os.mkfifo(logs_home / ".codex" / "logs" / "pipe")
+            self.assertEqual(lanes._session_files(logs_home / ".codex" / "logs"), ([], True))
+
+        blocked = self.home / "blocked"
+        sessions = blocked / ".codex" / "sessions"
+        projects = blocked / ".claude" / "projects"
+        sessions.mkdir(parents=True)
+        projects.mkdir(parents=True)
+        sessions.chmod(0)
+        projects.chmod(0)
+        try:
+            self.assertIsNone(codex_count(blocked))
+            self.assertIsNone(claude_count(blocked))
+        finally:
+            sessions.chmod(0o755)
+            projects.chmod(0o755)
+
+    def test_a_partly_unreadable_ledger_is_null_and_a_dead_link_hides_nothing(self):
+        sessions = self.home / ".codex" / "sessions"
+        projects = self.home / ".claude" / "projects"
+        (self.home / ".codex" / "logs").mkdir(parents=True)
+        config = {"home": str(self.home), "path": ""}
+
+        def counts():
+            codex, _routes = lanes._codex(config, self.now, [])
+            claude = lanes._claude(config, self.now, [])
+            return codex["usage"]["runs_started_24h"], claude["usage"]["active_sessions"]
+
+        stamp = self.now.isoformat()
+        for folder in (sessions, projects):
+            (folder / "today").mkdir(parents=True)
+            path = folder / "today" / "one.jsonl"
+            path.write_text(json.dumps({"timestamp": stamp, "type": "task_started"}) + "\n", encoding="utf-8")
+            os.utime(path, (self.now.timestamp(), self.now.timestamp()))
+        expected = counts()
+        self.assertEqual(expected[1], 1)
+        self.assertIsNotNone(expected[0])
+        for folder in (sessions, projects):
+            (folder / "dead.jsonl").symlink_to(folder / "missing.jsonl")
+        self.assertEqual(counts(), expected)
+        for blocked in ((sessions / "today", projects / "today"), (sessions, projects)):
+            with self.subTest(blocked=blocked[0].name):
+                for folder in blocked:
+                    folder.chmod(0)
+                try:
+                    self.assertEqual(counts(), (None, None))
+                finally:
+                    for folder in blocked:
+                        folder.chmod(0o755)
 
     def test_an_old_file_date_does_not_hide_todays_records(self):
         path = self.home / "ledger.jsonl"
