@@ -43,9 +43,11 @@ impl BackgroundNotifier {
         match thread::Builder::new()
             .name("mem-guard-notify".into())
             .spawn(move || {
-                if let Err(text) = notifier.as_ref()(&title, &body) {
-                    debug.as_ref()("notify-worker", &text);
-                }
+                let _ = crate::catch_panic(|| {
+                    if let Err(text) = notifier.as_ref()(&title, &body) {
+                        debug.as_ref()("notify-worker", &text);
+                    }
+                });
                 let mut free = slots.lock().unwrap_or_else(PoisonError::into_inner);
                 *free += 1;
             }) {

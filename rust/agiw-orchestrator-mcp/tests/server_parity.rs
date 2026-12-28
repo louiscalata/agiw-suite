@@ -628,3 +628,33 @@ fn monitor_overlay_does_not_refresh_models() {
         &Bool(false)
     );
 }
+
+#[test]
+fn liveness_preserves_numeric_kind_and_precision() {
+    for (input, expected) in [
+        (
+            "1000000000000000000000000000000",
+            "1000000000000000000000000000000",
+        ),
+        ("7", "7"),
+        ("7.0", "7.0"),
+        ("0.25", "0.25"),
+        ("true", "30.0"),
+        ("0", "30.0"),
+        ("-1", "30.0"),
+        ("1e400", "30.0"),
+    ] {
+        let mut row = decode(r#"{"platform":"windows","host":"peer"}"#);
+        row.set("freshForSeconds", decode(input));
+        let table = host_liveness(&[row]).unwrap();
+        for key in ["peer", "windows:peer"] {
+            assert_eq!(
+                json::dumps(
+                    get(get(&table, key), "freshForSeconds"),
+                    json::DUMPS_COMPACT
+                ),
+                expected
+            );
+        }
+    }
+}

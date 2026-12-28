@@ -95,6 +95,9 @@ impl Runtime for Sampler<'_> {
     }
     // server.py: def sample(store, stop, feed=None, ...)
     fn collect_snapshot(&mut self) -> Outcome<Value> {
+        if self.failure == "panic" && self.step == 1 {
+            panic!("sample");
+        }
         if self.failure == "malformed" {
             return Ok(Null);
         }
@@ -154,6 +157,7 @@ impl Runtime for Sampler<'_> {
         pair: Option<&Value>,
         live: bool,
     ) -> Option<(Value, Value)> {
+        assert_ne!(self.failure, "panic-guard");
         self.sources.trace.push(Array(vec![
             s("memory"),
             gpu.clone(),
@@ -489,4 +493,60 @@ fn sampler_snapshot_errors() {
     for (input, result) in cases.iter().zip(results) {
         assert_eq!(run(&root.0, input), result, "{input:?}");
     }
+}
+
+#[test]
+fn panic_in_sample_invalidates_and_retries_after_wait() {
+    let home = Temp::new();
+    for steps in [1, 2, 3] {
+        let result = run(
+            &home.0,
+            &Array(vec![
+                s("panic"),
+                num(steps),
+                Float(0.15),
+                Float(0.125),
+                Float(NOW),
+                Bool(false),
+                Bool(false),
+                Null,
+            ]),
+        );
+        assert_eq!(array(&result)[1] == Null, steps == 2);
+        let wait = Array(vec![s("wait"), Float(0.125)]);
+        assert_eq!(
+            array(&array(&result)[3])
+                .iter()
+                .filter(|v| **v == wait)
+                .count(),
+            steps
+        );
+    }
+}
+
+#[test]
+fn panic_in_memory_guard_exits_process() {
+    if let Some(home) = std::env::var_os("AGIW_TEST_GUARD_PANIC") {
+        run(
+            Path::new(&home),
+            &Array(vec![
+                s("panic-guard"),
+                num(1),
+                Float(0.15),
+                Float(1.),
+                Float(NOW),
+                Bool(false),
+                Bool(false),
+                Null,
+            ]),
+        );
+        return;
+    }
+    let home = Temp::new();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sample::panic_in_memory_guard_exits_process"])
+        .env("AGIW_TEST_GUARD_PANIC", &home.0)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
 }

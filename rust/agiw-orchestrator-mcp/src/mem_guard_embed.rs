@@ -136,6 +136,7 @@ impl Guard {
             }
             Err(_) => {
                 if let Some(watchdog) = &self.watchdog {
+                    // On poison only enforce pause deadlines, never report a reading.
                     let mut live = watchdog.lock().unwrap_or_else(PoisonError::into_inner);
                     if !self.closed.load(Ordering::SeqCst) {
                         live.probe_failed();
@@ -184,7 +185,9 @@ impl Guard {
         )?;
         if let Some(watchdog) = &self.watchdog {
             let events = {
-                let mut live = watchdog.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut live = watchdog
+                    .lock()
+                    .map_err(|_| Error::ValueError("RUNTIMEERROR"))?;
                 if self.closed.load(Ordering::SeqCst) {
                     return Ok(block);
                 }

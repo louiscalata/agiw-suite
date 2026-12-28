@@ -543,3 +543,37 @@ fn failed_probes_still_resume_at_pause_limit() {
             .any(|e| e.get("why").and_then(Value::as_str) == Some("limit")));
     }
 }
+
+#[test]
+fn panic_in_watchdog_does_not_reuse_poisoned_state() {
+    use agiw_orchestrator_mcp::{mem_guard_policy, urandom};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FIRST: AtomicBool = AtomicBool::new(true);
+    let root = urandom::mkdtemp("guard-test-").unwrap();
+    let registry = Registry::new(root.clone(), agiw_posix_sys::getuid(), 999999, clock)
+        .with_processes(tree, identities, record_signal);
+    let guard = Guard::new(
+        Some(Box::new(probes(String::new()))),
+        Arc::new(registry),
+        || {
+            assert!(!FIRST.swap(false, Ordering::Relaxed));
+            clock()
+        },
+        mem_guard_policy::default_config(),
+        None,
+        Arc::new(|_, _| Ok(())),
+        true,
+    )
+    .unwrap();
+    let sample = || {
+        STEP.set(parse(r#"{"pressure":1,"available":80}"#));
+        guard.sample(None, None, None, false)
+    };
+    std::thread::scope(|scope| {
+        assert!(scope.spawn(sample).join().is_err());
+    });
+    let (block, source) = sample();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(block.get("level"), Some(&Value::string("unknown")));
+    assert_eq!(source.get("state"), Some(&Value::string("unavailable")));
+}

@@ -7,7 +7,7 @@ use crate::machine_state::{expire_machines, numeric, observed_at};
 use crate::py_int::PyInt;
 use crate::remote_machines::project_snapshot;
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
@@ -363,7 +363,25 @@ impl SnapshotStore {
 
     // server.py: def read(self)
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(|error| {
+            let mut state = error.into_inner();
+            self.reset(&mut state);
+            state
+        })
+    }
+
+    fn reset(&self, state: &mut State) {
+        // Keep stream sequence numbers distinct across a failed sample.
+        *state = State {
+            sequence: state.sequence,
+            ..State::default()
+        };
+        self.state.clear_poison();
+        self.changed.notify_all();
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.reset(&mut self.lock());
     }
 
     // server.py: def diagnostics(self)
@@ -574,7 +592,11 @@ impl SnapshotStore {
             .wait_timeout_while(self.lock(), timeout, |s| {
                 s.snapshot.is_none() || s.sequence == last_sequence
             })
-            .unwrap_or_else(PoisonError::into_inner);
+            .unwrap_or_else(|error| {
+                let (mut state, timeout) = error.into_inner();
+                self.reset(&mut state);
+                (state, timeout)
+            });
         if state.snapshot.as_ref().is_none_or(|snapshot| {
             state.sequence == last_sequence && !get(snapshot, "machines").truthy()
         }) {
