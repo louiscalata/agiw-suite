@@ -254,12 +254,14 @@ fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>,
         .arg(path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = agiw_posix_sys::subprocess::spawn(command, &[PathBuf::from(program)], true)
-        .map_err(|error| Error::io(&error, Path::new(program)))?;
+    let child = crate::process::BoundedChild::spawn(|| {
+        agiw_posix_sys::subprocess::spawn(command, &[PathBuf::from(program)], true)
+    })
+    .map_err(|error| Error::io(&error, Path::new(program)))?;
     let text = program == "/bin/ls";
     let limit = if text { usize::MAX } else { 0 };
     let output = crate::jev_connection::capture_helper(
-        crate::process::ChildGuard(child),
+        child,
         std::time::Duration::from_secs(10),
         limit,
         limit,

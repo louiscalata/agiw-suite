@@ -11,7 +11,7 @@ use std::io::{self, ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -87,7 +87,7 @@ fn execute(
 }
 
 struct GitChild {
-    child: Child,
+    child: process::BoundedChild,
     reaped: bool,
 }
 
@@ -137,7 +137,9 @@ fn git(request: GitRequest<'_>) -> Result<Vec<u8>, GitError> {
     agiw_posix_sys::set_nonblocking(&stderr).map_err(failed)?;
     command.stdout(out).stderr(err);
     let paths = process::executable_list(&command, false);
-    let child = agiw_posix_sys::subprocess::spawn(command, &paths, false).map_err(failed)?;
+    let child =
+        process::BoundedChild::spawn(|| agiw_posix_sys::subprocess::spawn(command, &paths, false))
+            .map_err(failed)?;
     let mut guard = GitChild {
         child,
         reaped: false,

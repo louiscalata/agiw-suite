@@ -21,6 +21,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable
 
+import bounded_child
 import mem_guard
 import speculative_launch
 import telemetry
@@ -272,7 +273,7 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
         env = telemetry._lms_environment(automatic_unload=True)
     if operation is not None:
         operation.check()
-    process = subprocess.Popen(
+    process = bounded_child.start(
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -355,12 +356,13 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
                 operation.cleanup_failed = True
             raise
         finally:
+            if operation is not None:
+                operation.release(process)
+            bounded_child.finish(process)
             if selector is not None:
                 selector.close()
             if process.stdout is not None:
                 process.stdout.close()
-            if operation is not None:
-                operation.release(process)
 
 
 def _observed(snapshot: dict | None, action: str, model_id: str, model_key: str, after: float) -> bool:

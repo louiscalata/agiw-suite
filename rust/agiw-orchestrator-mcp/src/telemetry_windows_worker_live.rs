@@ -46,6 +46,7 @@ pub(crate) fn stuck_readers(
     home: &Path,
     uid: u32,
     cancel: Option<Arc<AtomicBool>>,
+    budget: Duration,
 ) -> Option<usize> {
     let spec = CommandSpec {
         arguments: vec![
@@ -55,7 +56,7 @@ pub(crate) fn stuck_readers(
             "-ww".into(),
         ],
         limit: 512 * 1024,
-        timeout: Duration::from_secs(1),
+        timeout: budget.min(Duration::from_secs(1)),
         cancel,
         ok_codes: vec![0],
         merge_stderr: false,
@@ -123,7 +124,12 @@ impl WindowsWorker {
             Self::new(
                 Box::new(move |cancel| {
                     let uid = agiw_posix_sys::getuid();
-                    let count = stuck_readers(&home, uid, Some(Arc::clone(&cancel)));
+                    let count = stuck_readers(
+                        &home,
+                        uid,
+                        Some(Arc::clone(&cancel)),
+                        Duration::from_secs(1),
+                    );
                     windows_worker_probe_locked(
                         &mut system_run_os,
                         &command,

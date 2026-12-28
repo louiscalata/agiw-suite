@@ -310,7 +310,8 @@ pub fn run_cli(
         );
         op.check()?;
     }
-    let mut child = command.spawn().map_err(|e| failure(e, Some(&executable)))?;
+    let mut child = crate::process::BoundedChild::spawn(|| command.spawn())
+        .map_err(|e| failure(e, Some(&executable)))?;
     let leader = Leader {
         child: &mut child,
         signal: &agiw_posix_sys::kill,

@@ -248,7 +248,7 @@ fn services(home: &Path, plan: Plan, shutdown: Arc<AtomicUsize>) -> LiveServices
         monotonic: Box::new(|| 0.),
         alive: Box::new(|_| false),
         runner: Box::new(|_| CommandOutcome::TimedOut),
-        reader_blocked: Box::new(|| true),
+        reader_blocked: Box::new(|_| true),
     };
     services.notifier = Arc::new(|_, _| Err("disabled".into()));
     services.repair_options = |root| {

@@ -20,6 +20,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import bounded_child
+
 _COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _RUNTIME_ID = re.compile(r"[a-z][a-z0-9_.-]{0,95}\Z")
@@ -400,7 +402,7 @@ def collect_nisi_v02(now: float, *, home: Path | None = None) -> tuple[dict, dic
 
 def _bounded_process(argv: list[str], home: Path, timeout: float, output_limit: int) -> tuple[int, bytes]:
     """Drain one trusted status child without allowing an output or time escape."""
-    process = subprocess.Popen(
+    process = bounded_child.start(
         argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -409,11 +411,12 @@ def _bounded_process(argv: list[str], home: Path, timeout: float, output_limit: 
         env={"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "LANG": "C", "LC_ALL": "C"},
     )
     output = bytearray()
-    selector = selectors.DefaultSelector()
+    selector = None
     deadline = time.monotonic() + timeout
     completed = False
     try:
         assert process.stdout is not None
+        selector = selectors.DefaultSelector()
         selector.register(process.stdout, selectors.EVENT_READ)
         while selector.get_map():
             remaining = deadline - time.monotonic()
@@ -437,22 +440,26 @@ def _bounded_process(argv: list[str], home: Path, timeout: float, output_limit: 
     except subprocess.TimeoutExpired as exc:
         raise _InvalidEvidence("PROBE_TIMEOUT") from exc
     finally:
-        selector.close()
-        # A leader may exit while a descendant keeps the inherited stdout
-        # pipe open. Kill the entire session on every incomplete observation.
-        # Once the leader is reaped its pid can belong to another process, so do not signal it.
-        if not completed and process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except OSError:
-                pass
-        if process.poll() is None:
-            try:
-                process.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                pass
-        if process.stdout is not None:
-            process.stdout.close()
+        try:
+            if selector is not None:
+                selector.close()
+            # A leader may exit while a descendant keeps the inherited stdout
+            # pipe open. Kill the entire session on every incomplete observation.
+            # Once the leader is reaped its pid can belong to another process, so do not signal it.
+            if not completed and process.returncode is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            if process.poll() is None:
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+            if process.stdout is not None:
+                process.stdout.close()
+        finally:
+            bounded_child.finish(process)
 
 
 _NODE_CANDIDATES = (Path("/usr/local/bin/node"), Path("/opt/homebrew/bin/node"), Path("/usr/bin/node"))

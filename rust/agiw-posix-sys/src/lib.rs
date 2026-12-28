@@ -326,9 +326,14 @@ pub fn kill(pid: i32, sig: i32) -> std::io::Result<()> {
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 pub fn peek_exit_code(child: &std::process::Child) -> std::io::Result<Option<i32>> {
+    peek_pid_exit_code(child.id())
+}
+
+/// Inspect one child without consuming its exit status.
+pub fn peek_pid_exit_code(pid: u32) -> std::io::Result<Option<i32>> {
     let mut info = ChildInfo::default();
     let flags = WEXITED | WNOHANG | WNOWAIT;
-    let result = unsafe { ffi::waitid(P_PID, child.id(), &mut info, flags) };
+    let result = unsafe { ffi::waitid(P_PID, pid, &mut info, flags) };
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }

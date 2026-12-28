@@ -5,8 +5,122 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+// Reserve capacity before spawning. A stuck child holds its slot until reaped.
+const CHILD_LIMIT: usize = 32;
+static CHILDREN: AtomicUsize = AtomicUsize::new(0);
+struct Slot;
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        CHILDREN.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct Pending {
+    child: Child,
+    _slot: Slot,
+}
+
+impl Pending {
+    fn reaped(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(status) => status.is_some(),
+            Err(error) => error.raw_os_error() == Some(10), // ECHILD on Darwin and Linux
+        }
+    }
+}
+
+static REAPER: LazyLock<std::io::Result<mpsc::Sender<Pending>>> = LazyLock::new(|| {
+    let (send, receive) = mpsc::channel::<Pending>();
+    std::thread::Builder::new()
+        .name("child-reaper".into())
+        .spawn(move || {
+            while let Ok(first) = receive.recv() {
+                let mut pending = vec![first];
+                while !pending.is_empty() {
+                    pending.extend(receive.try_iter());
+                    pending.retain_mut(|child| !child.reaped());
+                    if !pending.is_empty() {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            }
+        })?;
+    Ok(send)
+});
+
+pub struct BoundedChild {
+    pending: Option<Pending>,
+    reaper: &'static mpsc::Sender<Pending>,
+}
+
+impl BoundedChild {
+    pub fn spawn(start: impl FnOnce() -> std::io::Result<Child>) -> std::io::Result<Self> {
+        let reaper = REAPER
+            .as_ref()
+            .map_err(|e| std::io::Error::from(e.kind()))?;
+        let occupied = CHILDREN.fetch_add(1, Ordering::Relaxed);
+        let slot = Slot;
+        if occupied >= CHILD_LIMIT {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let child = start()?;
+        Ok(Self {
+            pending: Some(Pending { child, _slot: slot }),
+            reaper,
+        })
+    }
+
+    pub fn reap_after_kill(mut self) {
+        self.finish(Duration::from_millis(100));
+    }
+
+    pub(crate) fn defer(mut self) {
+        self.finish(Duration::ZERO);
+    }
+
+    fn finish(&mut self, grace: Duration) {
+        let mut pending = self.pending.take().expect("child owned");
+        let deadline = Instant::now() + grace;
+        while !pending.reaped() {
+            if Instant::now() >= deadline {
+                pending.child.stdin.take();
+                pending.child.stdout.take();
+                pending.child.stderr.take();
+                self.reaper.send(pending).expect("static child reaper");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl std::ops::Deref for BoundedChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.pending.as_ref().expect("child owned").child
+    }
+}
+
+impl std::ops::DerefMut for BoundedChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.pending.as_mut().expect("child owned").child
+    }
+}
+
+impl Drop for BoundedChild {
+    fn drop(&mut self) {
+        if self.pending.is_some() {
+            drop(self.kill());
+            self.finish(Duration::from_millis(100));
+        }
+    }
+}
 
 pub struct ChildGuard(pub Child);
 
@@ -229,14 +343,14 @@ fn capture<T: Default, E: AsRef<OsStr>>(
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let paths = executable_list(&command, env.is_none());
     let keep = env.and_then(crate::free_pool_lane::key_fd_from_env);
-    let child = match env {
+    let child = BoundedChild::spawn(|| match env {
         Some(pairs) => {
             agiw_posix_sys::subprocess::spawn_ordered_keeping(command, &paths, pairs, keep)
         }
         None => agiw_posix_sys::subprocess::spawn(command, &paths, true),
-    };
+    });
     match child {
-        Ok(child) => capture_child(ChildGuard(child), deadline, mode, decode),
+        Ok(child) => capture_child(child, deadline, mode, decode),
         Err(error) => {
             let kind = error.kind();
             *spawn_error = Some(error);
@@ -247,12 +361,12 @@ fn capture<T: Default, E: AsRef<OsStr>>(
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
 fn capture_child<T: Default>(
-    mut guard: ChildGuard,
+    mut guard: BoundedChild,
     deadline: Instant,
     mode: Mode,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
-    let child = &mut guard.0;
+    let child = &mut *guard;
     let analyzer =
         matches!(mode, Mode::Analyzer).then(|| agiw_posix_sys::AnalyzerGroup::track(child));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -370,7 +484,12 @@ mod tests {
             .spawn()
             .unwrap();
         child.stdout = Some(OwnedFd::from(read).into());
-        let result = capture_child(ChildGuard(child), Instant::now(), Mode::Inherited, decode);
+        let result = capture_child(
+            BoundedChild::spawn(|| Ok(child)).unwrap(),
+            Instant::now(),
+            Mode::Inherited,
+            decode,
+        );
         assert_eq!(result, Outcome::TimedOut);
         let observed = match write.write_all(b"x") {
             Ok(()) => "written",

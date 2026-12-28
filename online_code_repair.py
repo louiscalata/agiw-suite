@@ -54,6 +54,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable
 
+import bounded_child
+
 try:
     import fcntl
 except ImportError:
@@ -589,7 +591,7 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
     """
     owner = _current_owner()
     _raise_if_cancelled(owner)
-    child = subprocess.Popen(
+    child = bounded_child.start(
         command,
         stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -650,8 +652,9 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
         # Owner commands can finish after an inner SMB timeout while their
         # reader remains blocked. The launcher has a private process group, so
         # clean that group even when its direct child has already exited.
-        group_stopped = _kill_private_group(child)
+        group_stopped = False
         try:
+            group_stopped = _kill_private_group(child)
             if child.stdin is not None and not child.stdin.closed:
                 child.stdin.close()
             try:
@@ -663,6 +666,7 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
         finally:
             if owner is not None:
                 owner.unregister(child, cleanup_ok=group_stopped)
+            bounded_child.finish(child)
         if not group_stopped:
             raise OSError("launcher process group could not be confirmed terminated")
 
@@ -1106,7 +1110,7 @@ def _start_local_api() -> bool:
     command = [executable, "server", "start", "--port", str(LOCAL_API_PORT), "--bind", LOCAL_API_HOST]
     owner = _current_owner()
     _raise_if_cancelled(owner)
-    child = subprocess.Popen(
+    child = bounded_child.start(
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -1136,6 +1140,7 @@ def _start_local_api() -> bool:
     finally:
         if owner is not None:
             owner.unregister(child, cleanup_ok=group_stopped)
+        bounded_child.finish(child)
 
 
 class _Unsafe(Exception):

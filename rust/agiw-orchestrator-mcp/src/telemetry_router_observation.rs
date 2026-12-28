@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::json::Value;
 use crate::telemetry_live::{
@@ -475,6 +475,16 @@ where
         }
     }
 
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut lookup = |request: &CommandSpec| {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return CommandOutcome::TimedOut;
+        }
+        let mut bounded = request.clone();
+        bounded.timeout = bounded.timeout.min(remaining);
+        (context.runner)(&bounded)
+    };
     for row in &mut rows {
         if !is_str(field(row, "layout")?, "legacy") {
             continue;
@@ -489,7 +499,7 @@ where
             continue;
         }
         let (verdict, evidence) = legacy_liveness(
-            context.runner,
+            &mut lookup,
             row,
             root,
             script,
@@ -508,6 +518,8 @@ where
             "running"
         } else if verdict == "invalid" {
             "unreadable"
+        } else if verdict == "unverified" {
+            "unverified"
         } else if verdict == "unknown" {
             "changing"
         } else if field(row, "archived")?.truthy() {
@@ -548,6 +560,10 @@ where
         };
         let twin = *twin;
         let hide = !field(&rows[index], "live")?.truthy()
+            && !matches!(
+                field(&rows[index], "state")?.as_str(),
+                Some("unverified" | "changing")
+            )
             && field(&rows[twin], "valid")?.truthy()
             && field(&rows[index], "inputSha256")? == field(&rows[twin], "inputSha256")?;
         if hide {
@@ -564,13 +580,7 @@ where
         }
     }
 
-    run_owners(
-        context.runner,
-        root,
-        script,
-        context.reader_blocked,
-        &mut rows,
-    );
+    run_owners(&mut lookup, root, script, context.reader_blocked, &mut rows);
 
     let mut keys = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -581,11 +591,16 @@ where
         keys.push(key);
     }
     let mut paired: Vec<(f64, Value)> = keys.into_iter().zip(rows).collect();
+    let uncertain_collision = |row: &Value| {
+        row.get("collision").is_some_and(Value::truthy)
+            && row.get("_verdict").and_then(Value::as_str) == Some("unverified")
+    };
     paired.sort_by(|left, right| {
         right
             .0
             .partial_cmp(&left.0)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| uncertain_collision(&right.1).cmp(&uncertain_collision(&left.1)))
     });
     let rows: Vec<Value> = paired.into_iter().map(|(_, row)| row).collect();
 

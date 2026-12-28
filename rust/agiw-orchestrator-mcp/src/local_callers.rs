@@ -1,7 +1,7 @@
 use crate::ip_address::{ip_address, IpAddress};
 use crate::json::{PyStr, Value, INT_MAX_STR_DIGITS};
 use crate::mem_guard_common::os_error;
-use crate::process::ChildGuard;
+use crate::process::BoundedChild;
 use crate::py_int::PyInt;
 use crate::python_str::{isprintable, repr, splitlines, strip};
 use crate::telemetry_records::integer;
@@ -272,7 +272,7 @@ fn bounded_command(
         .set_nonblocking(true)
         .map_err(unavailable("nonblocking"))?;
     let stderr = writer.try_clone().map_err(unavailable("dup"))?;
-    let mut child = ChildGuard(
+    let mut child = BoundedChild::spawn(|| {
         agiw_posix_sys::subprocess::spawn_closed(
             Command::new(&args[0])
                 .args(&args[1..])
@@ -281,14 +281,14 @@ fn bounded_command(
                 .stderr(OwnedFd::from(stderr))
                 .process_group(0),
         )
-        .map_err(|err| match err.raw_os_error() {
-            Some(_) => {
-                let error = os_error(&err, Some(repr(&args[0])), None);
-                CallerError(error.code(), error.text())
-            }
-            None => unavailable("spawn")(err),
-        })?,
-    );
+    })
+    .map_err(|err| match err.raw_os_error() {
+        Some(_) => {
+            let error = os_error(&err, Some(repr(&args[0])), None);
+            CallerError(error.code(), error.text())
+        }
+        None => unavailable("spawn")(err),
+    })?;
     let timeout = Duration::from_secs_f64(timeout);
     let started = Instant::now();
     let remaining = || {
@@ -322,7 +322,7 @@ fn bounded_command(
     }
     loop {
         let wait = remaining()?;
-        if let Some(status) = child.0.try_wait().map_err(unavailable("poll"))? {
+        if let Some(status) = child.try_wait().map_err(unavailable("poll"))? {
             if !status.code().is_some_and(|code| ok_codes.contains(&code)) {
                 return Err(CallerError(
                     "OSERROR",
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     // telemetry.py: def _listener_executable(pid: int) -> str | None
     fn executable_lookup_ignores_the_fixture_command_name() {
-        let child = ChildGuard(
+        let child = crate::process::ChildGuard(
             Command::new("/bin/sleep")
                 .arg0("fixture")
                 .arg("5")
