@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import * as fs from 'node:fs';
-import { existsSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -14,7 +15,7 @@ import { applyTheme, escapeHtml, nextIndex, pipelineMarkup, readThemeChoice } fr
 import { checkKit, contrastRatio } from './jaryo/contract.mjs';
 import { parseArgs, run } from './jaryo/cli.mjs';
 import { installKit, KIT_FILES, kitRoot } from './jaryo/install.mjs';
-import { frameMessage, handleMessage, readFrames } from './jaryo/mcp.mjs';
+import { frameMessage, handleMessage, readFrames, serveMcp } from './jaryo/mcp.mjs';
 import { resolveTheme } from './jaryo/theme.mjs';
 
 const kit = kitRoot();
@@ -175,6 +176,105 @@ test('the install manifest includes every kit module', () => {
   assert.deepEqual(KIT_FILES.filter(isKitModule).sort(), modules);
 });
 
+test('install refuses colliding files before copying anything', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-collide-'));
+  try {
+    const readme = join(dest, 'README.md');
+    fs.writeFileSync(readme, 'my notes');
+    assert.throws(() => installKit(dest), /README\.md/);
+    assert.equal(readFileSync(readme, 'utf8'), 'my notes');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+    assert.equal(existsSync(join(dest, 'contract.mjs')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('reinstall over an existing kit copy keeps working', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-reinstall-'));
+  try {
+    installKit(dest);
+    fs.writeFileSync(join(dest, 'README.md'), 'earlier kit copy');
+    assert.equal(installKit(dest), dest);
+    assert.notEqual(readFileSync(join(dest, 'README.md'), 'utf8'), 'earlier kit copy');
+    assert.equal(existsSync(join(dest, 'contract.mjs')), true);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('a project contract.mjs does not let install overwrite README', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-project-contract-'));
+  try {
+    const readme = join(dest, 'README.md');
+    const contract = join(dest, 'contract.mjs');
+    fs.writeFileSync(readme, 'my notes');
+    fs.writeFileSync(contract, 'export function check(root) { return []; }\n');
+    assert.throws(() => installKit(dest), /README\.md/);
+    assert.equal(readFileSync(readme, 'utf8'), 'my notes');
+    assert.equal(readFileSync(contract, 'utf8'), 'export function check(root) { return []; }\n');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('reinstall recognises an earlier kit copy by contract content', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-old-kit-'));
+  try {
+    fs.writeFileSync(join(dest, 'contract.mjs'),
+      '/** File-level contract for the kit. Returns human-readable problems. */\nexport function checkKit(root) { return []; }\n');
+    fs.writeFileSync(join(dest, 'README.md'), 'earlier kit copy');
+    assert.equal(installKit(dest), dest);
+    assert.notEqual(readFileSync(join(dest, 'README.md'), 'utf8'), 'earlier kit copy');
+    assert.match(readFileSync(join(dest, 'contract.mjs'), 'utf8'), /KIT_TOKENS_SHA256/);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('install refuses a dangling symlink instead of writing through it', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-dangling-'));
+  const outside = join(tmpdir(), `jaryo-outside-${process.pid}-${Date.now()}`);
+  try {
+    symlinkSync(outside, join(dest, 'README.md'));
+    assert.throws(() => installKit(dest), /README\.md/);
+    assert.equal(lstatSync(join(dest, 'README.md')).isSymbolicLink(), true);
+    assert.equal(existsSync(outside), false);
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+    await rm(outside, { force: true });
+  }
+});
+
+test('install refuses clearly when a parent path is a file', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-parent-file-'));
+  try {
+    fs.writeFileSync(join(dest, 'demo'), 'not a directory');
+    assert.throws(() => installKit(dest), /demo/);
+    assert.equal(readFileSync(join(dest, 'demo'), 'utf8'), 'not a directory');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('install refuses an unreadable destination path', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-unreadable-'));
+  try {
+    fs.writeFileSync(join(dest, 'README.md'), 'secret notes');
+    chmodSync(dest, 0);
+    assert.throws(() => installKit(dest), /EACCES|permission denied|unreadable|Refusing/);
+    chmodSync(dest, 0o700);
+    assert.equal(readFileSync(join(dest, 'README.md'), 'utf8'), 'secret notes');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    try { chmodSync(dest, 0o700); } catch { /* already restored or gone */ }
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
 test('a fresh install serves the pipeline page', async () => {
   const dest = await mkdtemp(join(tmpdir(), 'jaryo-kit-'));
   let linkDir = '';
@@ -251,6 +351,62 @@ test('a fresh install serves the pipeline page', async () => {
     if (linkDir) await rm(linkDir, { recursive: true, force: true });
     await rm(dest, { recursive: true, force: true });
   }
+});
+
+test('MCP accepts newline-delimited JSON and answers in the same framing', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  let text = '';
+  output.on('data', (chunk) => { text += chunk.toString(); });
+  const done = serveMcp(input, output);
+  input.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } })}\n`);
+  await done;
+  assert.equal(text.includes('Content-Length'), false);
+  const reply = JSON.parse(text.trim());
+  assert.equal(reply.id, 1);
+  assert.equal(reply.result.serverInfo.name, 'jaryo');
+});
+
+test('MCP newline mode ignores a spaces-only line and answers a last message without a newline', async () => {
+  const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } };
+  const ping = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
+  {
+    const input = new PassThrough(), output = new PassThrough();
+    let text = '';
+    output.on('data', (chunk) => { text += chunk.toString(); });
+    const done = serveMcp(input, output);
+    input.end(`   \n${JSON.stringify(init)}\n`);
+    await done;
+    const reply = JSON.parse(text.trim());
+    assert.equal(reply.id, 1);
+    assert.equal(reply.error, undefined);
+    assert.equal(reply.result.serverInfo.name, 'jaryo');
+  }
+  {
+    const input = new PassThrough(), output = new PassThrough();
+    let text = '';
+    output.on('data', (chunk) => { text += chunk.toString(); });
+    const done = serveMcp(input, output);
+    input.end(`${JSON.stringify(init)}\n${JSON.stringify(ping)}`);
+    await done;
+    const replies = text.trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0].id, 1);
+    assert.equal(replies[1].id, 2);
+    assert.equal(Array.isArray(replies[1].result.tools), true);
+  }
+});
+
+test('MCP keeps Content-Length framing when the client uses it', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  let text = '';
+  output.on('data', (chunk) => { text += chunk.toString(); });
+  const done = serveMcp(input, output);
+  input.end(frameMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } }));
+  await done;
+  assert.match(text, /^Content-Length: /);
+  const read = readFrames(Buffer.from(text));
+  assert.equal(read.messages[0].id, 1);
+  assert.equal(read.messages[0].result.serverInfo.name, 'jaryo');
 });
 
 test('the stdio tool installs a kit', async () => {

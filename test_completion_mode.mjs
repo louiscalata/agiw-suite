@@ -92,6 +92,28 @@ test('apply-template failure stops before any completion call', async () => {
   }
 });
 
+test('a one-second budget still completes after a one-millisecond template render', async () => {
+  let t = 0;
+  const request = (opts, onResponse) => {
+    const req = new EventEmitter();
+    req.end = () => {
+      t += 1;
+      const res = new EventEmitter();
+      res.statusCode = 200;
+      onResponse(res);
+      const body = opts.path === '/apply-template' ? {prompt: RENDERED} : {content: '{"answer":42}', stop_type: 'eos', tokens_predicted: 6, tokens_evaluated: 60, model: 'm'};
+      res.emit('data', JSON.stringify(body));
+      res.emit('end');
+    };
+    return req;
+  };
+  const receipt = {};
+  const result = await completionGrammarCall({endpoint: EP, messages: MSGS, schema: ARITH, maxTokens: 512, timeoutMs: 1000, receipt,
+    settings: settings(), parse: JSON.parse, request, now: () => t});
+  assert.equal(result.finishReason, 'stop');
+  assert.equal(receipt.httpStatus, 200);
+});
+
 test('json-schema constraint falls back to the grammar on rejection, recorded', async () => {
   const {p, calls, receipt} = run({'/apply-template': [[200, {prompt: RENDERED}]], '/completion': [[400, {error: {message: 'unsupported json_schema'}}], DONE()]},
     {completionConstraint: 'json-schema'});
@@ -101,6 +123,38 @@ test('json-schema constraint falls back to the grammar on rejection, recorded', 
   assert.equal(calls[2].body.grammar, gbnfFromSchema(ARITH));
   assert.equal(receipt.constraintFallback, 'json_schema->grammar');
   assert.equal(receipt.attempts, 2);
+  const failed = run({'/apply-template': [[200, {prompt: RENDERED}]], '/completion': [[400, {error: {message: 'unsupported json_schema'}}], [503, {error: 'unavailable'}]]},
+    {completionConstraint: 'json-schema'});
+  const fallbackError = await failed.p.then(() => { throw new Error('expected HTTP_REFUSED'); }, (caught) => caught);
+  assert.equal(fallbackError.httpStatus, 503);
+  assert.equal(failed.receipt.httpStatus, 503);
+  assert.equal(failed.receipt.fallbackHttpStatus, 400);
+  const reset = {calls: 0};
+  const resetReceipt = {};
+  const resetRequest = (opts, onResponse) => {
+    const req = new EventEmitter();
+    req.end = () => {
+      reset.calls += 1;
+      if (opts.path === '/apply-template' || reset.calls === 2) {
+        const res = new EventEmitter();
+        res.statusCode = opts.path === '/apply-template' ? 200 : 400;
+        onResponse(res);
+        res.emit('data', JSON.stringify(opts.path === '/apply-template' ? {prompt: RENDERED} : {error: {message: 'unsupported json_schema'}}));
+        res.emit('end');
+        return;
+      }
+      req.emit('error', Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'}));
+    };
+    return req;
+  };
+  const resetError = await completionGrammarCall({endpoint: EP, messages: MSGS, schema: ARITH, maxTokens: 512, timeoutMs: 840000, receipt: resetReceipt,
+    settings: settings({completionConstraint: 'json-schema'}), parse: JSON.parse, request: resetRequest}).then(() => {
+    throw new Error('expected ECONNRESET');
+  }, (caught) => caught);
+  assert.equal(resetError.code, 'ECONNRESET');
+  assert.equal(resetReceipt.httpStatus, null);
+  assert.equal(resetReceipt.fallbackHttpStatus, 400);
+  assert.equal(resetReceipt.attempts, 2);
   // A grammar rejection is never retried.
   const second = run({'/apply-template': [[200, {prompt: RENDERED}]], '/completion': [[500, {error: 'bad grammar'}], DONE()]});
   await assert.rejects(second.p, /HTTP_REFUSED/);
