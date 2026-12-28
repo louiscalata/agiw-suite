@@ -40,6 +40,9 @@ struct PageTests {
 
         let unavailable = try decoder.decode(JevPage.self, from: fixture("page-jev.json"))
         expect(!unavailable.configured && unavailable.state == "unavailable", "Jev storage unavailable")
+        expect(unavailable.configurationLabel == "Unknown", "Unavailable Jev configuration is unknown")
+        let unconfigured = try decoder.decode(JevPage.self, from: Data(#"{"configured":false,"state":"not-configured","message":"Save a key."}"#.utf8))
+        expect(unconfigured.configurationLabel == "Unconfigured", "Missing Jev key is unconfigured")
         let dataJev = Data(#"{"configured":true,"state":"idle","message":"Connection check has not been run."}"#.utf8)
         let jev = try decoder.decode(JevPage.self, from: dataJev)
         expect(jev.configured && jev.state == "idle", "Saved configuration is separate from probe success")

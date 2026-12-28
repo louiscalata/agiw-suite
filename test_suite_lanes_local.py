@@ -173,6 +173,64 @@ class LocalLaneTests(unittest.TestCase):
             lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
         self.assertEqual(lane["metrics"]["tok_s"], 20)
 
+    def test_llama_queue_uses_deferred_requests(self):
+        def fake(url, timeout=local.TIMEOUT):
+            if url.endswith("/health"):
+                return ({"status": "ok"}, 200)
+            if url.endswith("/props"):
+                return ({"model": "x"}, 200)
+            if url.endswith("/slots"):
+                return ([{"is_processing": True}, {"is_processing": True}], 200)
+            if url.endswith("/metrics"):
+                return ("llamacpp:requests_processing 2\nllamacpp:requests_deferred 5", 200)
+            raise AssertionError(url)
+
+        with mock.patch.object(local, "_get", side_effect=fake):
+            lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
+        self.assertEqual(lane["metrics"]["queue"], 5)
+        self.assertEqual(lane["metrics"]["slots_busy"], 2)
+
+        def missing(url, timeout=local.TIMEOUT):
+            if url.endswith("/metrics"):
+                return ("llamacpp:requests_processing 2", 200)
+            return fake(url, timeout)
+
+        with mock.patch.object(local, "_get", side_effect=missing):
+            absent = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
+        self.assertIsNone(absent["metrics"]["queue"])
+
+    def test_llama_health_501_and_unflagged_slots_are_unknown(self):
+        def fake(url, timeout=local.TIMEOUT):
+            if url.endswith("/health"):
+                return (None, 501)
+            if url.endswith("/props"):
+                return ({"model": "x"}, 200)
+            if url.endswith("/slots"):
+                return ([{}, {}], 200)
+            if url.endswith("/metrics"):
+                return (None, 501)
+            raise AssertionError(url)
+
+        with mock.patch.object(local, "_get", side_effect=fake):
+            lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
+        self.assertEqual(lane["state"], "unknown")
+        self.assertIsNone(lane["metrics"]["slots_busy"])
+        self.assertIsNone(lane["metrics"]["slots_total"])
+        self.assertNotIn("health ok", lane["reason"] or "")
+        self.assertNotIn("slots busy", lane["reason"] or "")
+
+        def unflagged(url, timeout=local.TIMEOUT):
+            if url.endswith("/health"):
+                return ({"status": "ok"}, 200)
+            return fake(url, timeout)
+
+        with mock.patch.object(local, "_get", side_effect=unflagged):
+            flagged = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
+        self.assertEqual(flagged["state"], "up")
+        self.assertIsNone(flagged["metrics"]["slots_busy"])
+        self.assertIsNone(flagged["metrics"]["slots_total"])
+        self.assertEqual(flagged["reason"], "health ok")
+
 
 if __name__ == "__main__":
     unittest.main()

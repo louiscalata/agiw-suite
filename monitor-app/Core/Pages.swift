@@ -84,6 +84,11 @@ struct JevPage: Decodable, Sendable {
                                                    debugDescription: "Invalid Jev connection state.")
         }
     }
+
+    var configurationLabel: String {
+        if state == "unavailable" { return "Unknown" }
+        return configured ? "Configured" : "Unconfigured"
+    }
 }
 
 struct ReadinessPage: Decodable, Sendable {

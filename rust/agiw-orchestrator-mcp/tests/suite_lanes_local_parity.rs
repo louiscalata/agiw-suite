@@ -676,6 +676,53 @@ fn malformed_probe_lanes() {
 }
 
 #[test]
+// suite_lanes_local.py: def _llama(lane_id, base, now, model)
+fn llama_queue_and_health_evidence() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let lane = local::llama("linux-5080", "http://127.0.0.1", "now", None, &|url| {
+        if url.ends_with("/health") {
+            return Ok((Value::object(vec![("status", s("ok"))]), 200));
+        }
+        if url.ends_with("/props") {
+            return Ok((Value::object(vec![("model", s("x"))]), 200));
+        }
+        if url.ends_with("/slots") {
+            return Ok((
+                Array(vec![
+                    Value::object(vec![("is_processing", Bool(true))]),
+                    Value::object(vec![("is_processing", Bool(true))]),
+                ]),
+                200,
+            ));
+        }
+        Ok((
+            s("llamacpp:requests_processing 2\nllamacpp:requests_deferred 5"),
+            200,
+        ))
+    })
+    .unwrap();
+    let expected = oracle.ask(&Array(vec![s("queue_deferred")]));
+    assert_eq!(Array(vec![s("ok"), lane]), array(&expected)[0]);
+
+    let unknown = local::llama("linux-5080", "http://127.0.0.1", "now", None, &|url| {
+        if url.ends_with("/health") {
+            return Ok((Null, 501));
+        }
+        if url.ends_with("/slots") {
+            return Ok((
+                Array(vec![Value::object(vec![]), Value::object(vec![])]),
+                200,
+            ));
+        }
+        Ok((Value::object(vec![]), 200))
+    })
+    .unwrap();
+    assert_eq!(unknown.get("state"), Some(&s("unknown")));
+    let expected = oracle.ask(&Array(vec![s("health_501")]));
+    assert_eq!(Array(vec![s("ok"), unknown]), array(&expected)[0]);
+}
+
+#[test]
 // suite_lanes_local.py: def collect_local_lanes(now, config)
 fn rejected_inputs() {
     let mut oracle = Oracle::new(SCRIPT);
