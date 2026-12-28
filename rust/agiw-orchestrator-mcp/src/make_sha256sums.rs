@@ -66,6 +66,12 @@ fn files(folder: &Path) -> io::Result<Vec<OsString>> {
 
 // make_sha256sums.py: def _line(path)
 fn line(folder: &Path, name: &OsStr) -> io::Result<PyStr> {
+    let text = name.to_string_lossy();
+    if splitlines(&text) != [text.as_ref()] {
+        return Err(io::Error::other(
+            "refusing to write checksums for a file name containing a line break",
+        ));
+    }
     let path = folder.join(name);
     let digest = sha256::hexdigest(&fs::read(&path).map_err(|e| file_error(e, Some(&path), None))?);
     Ok(PyStr::from(digest) + "  " + &fsdecode(name) + "\n")

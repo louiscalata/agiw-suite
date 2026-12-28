@@ -8,6 +8,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from scripts import make_sha256sums
 
 ROOT = Path(__file__).resolve().parent
 SCRIPT = ROOT / "scripts" / "make_sha256sums.py"
@@ -43,6 +46,23 @@ class Sha256SumsTest(unittest.TestCase):
             )
             self.assertEqual(failed.returncode, 1)
             self.assertIn("checksum mismatch: notes.txt", failed.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Windows disallows control characters in file names")
+    def test_line_breaks_are_rejected_before_staging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            target = folder / make_sha256sums.SUM_NAME
+            target.write_bytes(b"original")
+            for separator in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+                with self.subTest(separator=separator):
+                    path = folder / f"part1{separator}part2"
+                    path.write_bytes(b"data")
+                    with patch("tempfile.NamedTemporaryFile", wraps=tempfile.NamedTemporaryFile) as stage:
+                        with self.assertRaisesRegex(SystemExit, "line break"):
+                            make_sha256sums.main([temp])
+                        stage.assert_not_called()
+                    self.assertEqual(target.read_bytes(), b"original")
+                    path.unlink()
 
     def test_v1_0_0_line_shape(self):
         with tempfile.TemporaryDirectory() as temp:

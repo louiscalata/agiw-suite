@@ -267,16 +267,19 @@ impl Dataset<'_> {
     }
 }
 
+fn extra_model(row: &Value) -> &Value {
+    row.get("model_id")
+        .filter(|v| v.truthy())
+        .unwrap_or_else(|| get(row, "model"))
+}
+
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
 fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) -> Result<()> {
     let component_class = comparability(row, hint)?;
     let protocol = eci_protocol(row)?;
+    let model = extra_model(row);
     let key = match get(row, "run_id") {
         v if !v.truthy() => {
-            let model = row
-                .get("model_id")
-                .filter(|v| v.truthy())
-                .unwrap_or_else(|| get(row, "model"));
             let name = path_name(path);
             let stem = match name.rsplit_once(".") {
                 Some((stem, suffix)) if !stem.is_empty() && !suffix.is_empty() => stem,
@@ -304,6 +307,9 @@ fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) 
             extras.len() - 1
         });
     let target = &mut extras[index];
+    if model != extra_model(target) || row.get("model").is_some_and(|v| v.truthy() && v != model) {
+        return Err(Error::validation("extra-score model conflict"));
+    }
     let existing = eci_protocol(target)?;
     if existing != Value::Null && protocol != Value::Null && existing != protocol {
         return Err(Error::validation("extra-score protocol conflict"));

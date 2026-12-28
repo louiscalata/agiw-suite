@@ -127,6 +127,25 @@ fn sums_options_write_check_and_changes() {
 }
 
 #[test]
+fn sums_reject_line_breaks_before_replacing_manifest() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let folder = oracle.home.join("release");
+    fs::create_dir(&folder).unwrap();
+    let manifest = folder.join(sums::SUM_NAME);
+    fs::write(&manifest, b"original").unwrap();
+    for separator in [
+        "\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ] {
+        let path = folder.join(format!("part1{separator}part2"));
+        fs::write(&path, b"data").unwrap();
+        compare_sums(&mut oracle, &[folder.to_str().unwrap()]);
+        assert_eq!(fs::read(&manifest).unwrap(), b"original");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 // make_sha256sums.py: def _same_sum_file(folder, path)
 fn sums_case_variants_and_staging() {
     for kind in ["file", "dangling", "hard", "old-temp-link"] {

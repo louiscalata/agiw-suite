@@ -154,7 +154,7 @@ class DurableModelJournal:
 
     def _read_locked(self):
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             try:
                 self._check_file(fd)
                 raw = os.read(fd, MAX_BYTES + 1)
@@ -168,7 +168,7 @@ class DurableModelJournal:
             raise JournalError("Journal exceeds the safety limit.")
         try:
             record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
-        except (UnicodeError, ValueError) as exc:
+        except (UnicodeError, ValueError, RecursionError) as exc:
             raise JournalError("Journal is corrupt.") from exc
         return _validate(record)
 

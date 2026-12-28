@@ -500,6 +500,16 @@ fn surrogate_run_identifiers_and_input_paths() {
 }
 
 #[test]
+fn extra_scores_reject_different_models() {
+    let doc = parse(
+        r#"[{"run_id":"r","model":"A","benchmark":"math","raw_score":0.2},
+            {"run_id":"r","model_id":"B","benchmark":"code","raw_score":0.9}]"#,
+    );
+    let result = e::ingest_documents(&[(Path::new("scores.json"), &doc)], None, false);
+    assert_eq!(result.unwrap_err().message, "extra-score model conflict");
+}
+
+#[test]
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
 fn extra_score_classes_are_order_independent() {
     let mut oracle = Oracle::new();

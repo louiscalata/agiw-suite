@@ -277,6 +277,13 @@ class TuningTests(unittest.TestCase):
         with self.assertRaises(e.ValidationError):
             e.normalize_run(row, "baseline_protocol")
 
+    def test_lenient_component_cannot_be_forced_into_baseline(self):
+        component = dict(scorer_id="lenient_v1", score=0.9, status="OK")
+        row = dict(run_id="r", model="A", components={"arc": component})
+        with self.assertRaisesRegex(e.ValidationError, "lenient scoring"):
+            e.normalize_run(dict(row, comparability_class="baseline_protocol"))
+        self.assertEqual(e.normalize_run(row)["comparability_class"], "pipeline_configured")
+
     def test_recommend_never_promotes_unmatched_catalog_evidence(self):
         policy = e.recommend(self.data)
         self.assertIsNone(policy["routes"]["coding"]["model"])
@@ -735,6 +742,15 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(data["runs"][0]["protocol_id"], "fixture-protocol")
         with self.assertRaises(e.ValidationError):
             e.ingest([self.file("extra-conflict.json", [dict(first, protocol_id="different"), second])])
+
+    def test_extra_scores_must_belong_to_the_same_model(self):
+        first = dict(run_id="r", model="A", benchmark="math", raw_score=0.2, status="OK")
+        second = dict(run_id="r", model_id="B", benchmark="code", raw_score=0.9, status="OK")
+        for rows in ([first, second], [second, first], [first, dict(second, model="A")]):
+            with self.assertRaisesRegex(e.ValidationError, "extra-score model conflict"):
+                e.ingest([self.file("scores.json", rows)])
+        run = e.ingest([self.file("scores.json", [first, dict(second, model_id="A")])])["runs"][0]
+        self.assertEqual(set(run["components"]), {"math", "code"})
 
     def test_multi_component_extra_scores_keep_component_fields_off_the_run(self):
         first = dict(model_id="fixture", benchmark="first", raw_score=0.9, stderr=0.01, n_items=10, status="OK")

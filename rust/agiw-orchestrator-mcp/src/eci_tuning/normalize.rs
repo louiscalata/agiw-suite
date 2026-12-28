@@ -118,10 +118,15 @@ pub fn comparability(row: &Value, hint: Option<&str>) -> Result<Value> {
         Some("pipeline-configured") => Some("pipeline_configured"),
         other => other,
     };
+    let components = match get(row, "components") {
+        Value::Object(fields) => fields.as_slice(),
+        _ => &[],
+    };
     let mut markers = ["model_id", "model", "scoring", "protocol", "scorer_id"]
         .into_iter()
         .filter_map(|key| row.get(key))
-        .chain(settings.get("scorer_id"));
+        .chain(settings.get("scorer_id"))
+        .chain(components.iter().filter_map(|(_, c)| c.get("scorer_id")));
     if markers.any(|v| {
         let marker = py_str(v).to_lowercase();
         ["lenient", "pipecfg", "pipeline-configured"]

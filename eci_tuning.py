@@ -18,6 +18,7 @@ import stat
 import sys
 import tempfile
 import threading
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -140,6 +141,9 @@ def comparability(row, hint=None):
         raise ValidationError("settings must be an object")
     marker = " ".join(str(row.get(key, "")) for key in ("model_id", "model", "scoring", "protocol", "scorer_id"))
     marker += " " + str(settings.get("scorer_id", ""))
+    components = row.get("components")
+    if isinstance(components, dict):
+        marker += " " + " ".join(str(c.get("scorer_id", "")) for c in components.values() if isinstance(c, dict))
     configuration = str(row.get("configuration_label") or "")
     fallback = (
         "pipeline_configured"
@@ -481,6 +485,10 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     model = row.get("model_id") or row.get("model")
                     key = row.get("run_id") or f"{path.stem}::{model}"
                     target = extras.setdefault(key, dict(row, run_id=key, status="NOT_COMPUTED", components={}))
+                    if model != (target.get("model_id") or target.get("model")) or (
+                        row.get("model") and row["model"] != model
+                    ):
+                        raise ValidationError("extra-score model conflict")
                     target_protocol = eci_protocol(target)
                     if (
                         target_protocol is not None
@@ -567,13 +575,16 @@ def overlap(a, b):
 
 def item_evidence(items):
     counts = {}
+    keys = []
     for item in items:
         benchmark = item.get("benchmark")
         counts[benchmark] = counts.get(benchmark, 0) + 1
+        key = (benchmark, item.get("item_id"))
+        keys.append(key if item.get("epoch") is None else (*key, item["epoch"]))
     return {
         "observed": len(items) if items else None,
         "by_benchmark": counts,
-        "item_keys": sorted({(item.get("benchmark"), item.get("item_id")) for item in items}),
+        "item_keys": sorted(keys),
         "truncated": sum(item.get("truncated") is True for item in items),
         "truncation_unknown": sum(item.get("truncated") is None for item in items),
         "parsed_missing": sum(item.get("parsed_answer") in (None, "") for item in items),
@@ -634,7 +645,7 @@ def compare_runs(a, b):
                 reasons.append(f"{name}.{key} differs")
         if any(type(row.get("n")) not in (int, float) or row["n"] <= 0 or row["n"] != int(row["n"]) for row in (a, b)):
             reasons.append(f"{name}.n must be a positive integer")
-    item_sets = [set(map(tuple, (row.get("item_evidence") or {}).get("item_keys", []))) for row in (left, right)]
+    item_sets = [Counter(map(tuple, (row.get("item_evidence") or {}).get("item_keys", []))) for row in (left, right)]
     if not all(item_sets):
         reasons.append("item set unknown")
     elif item_sets[0] != item_sets[1]:
