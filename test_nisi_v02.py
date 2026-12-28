@@ -499,6 +499,133 @@ class NisiV02ProjectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
                     nisi_v02._node_binary(None)
 
+    def test_node_trust_checks_intermediate_links_and_parent_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "lib" / "node"
+            private_mkdir(real.parent)
+            real.write_bytes(b"node")
+            real.chmod(0o755)
+            mid = root / "mid"
+            mid.symlink_to(real)
+            link = root / "bin" / "node"
+            private_mkdir(link.parent)
+            link.symlink_to(Path("..") / "mid")
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True):
+                found = nisi_v02._node_binary(None)
+            self.assertEqual(found, Path(os.path.realpath(link)))
+
+            real_lstat = Path.lstat
+
+            def foreign(name):
+                def lstat(self):
+                    info = real_lstat(self)
+                    if Path(self).name == name:
+                        values = list(info)
+                        values[4] = os.getuid() + 1
+                        return os.stat_result(values)
+                    return info
+
+                return lstat
+
+            with (
+                mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True),
+                mock.patch.object(Path, "lstat", foreign("mid")),
+            ):
+                with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
+                    nisi_v02._node_binary(None)
+
+            def world_writable(directory):
+                def lstat(self):
+                    info = real_lstat(self)
+                    if Path(self) == directory:
+                        values = list(info)
+                        values[0] = info.st_mode | 0o002
+                        return os.stat_result(values)
+                    return info
+
+                return lstat
+
+            for directory in (link.parent, real.parent):
+                with (
+                    mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True),
+                    mock.patch.object(Path, "lstat", world_writable(directory)),
+                ):
+                    with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
+                        nisi_v02._node_binary(None)
+
+            def group_writable(directory):
+                def lstat(self):
+                    info = real_lstat(self)
+                    if Path(self) == directory:
+                        values = list(info)
+                        values[0] = (info.st_mode | 0o020) & ~0o002
+                        return os.stat_result(values)
+                    return info
+
+                return lstat
+
+            with (
+                mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True),
+                mock.patch.object(Path, "lstat", group_writable(link.parent)),
+            ):
+                found = nisi_v02._node_binary(None)
+            self.assertEqual(found, Path(os.path.realpath(link)))
+
+            nvm = root / ".nvm" / "versions" / "node" / "v20.11.0" / "bin" / "node"
+            private_mkdir(nvm.parent)
+            nvm.write_bytes(b"node")
+            nvm.chmod(0o755)
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (nvm,), create=True):
+                self.assertEqual(nisi_v02._node_binary(None), nvm)
+
+            bundle = root / "Example.app" / "Contents" / "MacOS" / "node"
+            private_mkdir(bundle.parent)
+            bundle.write_bytes(b"node")
+            bundle.chmod(0o755)
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (bundle,), create=True):
+                self.assertEqual(nisi_v02._node_binary(None), bundle)
+
+    def test_node_trust_checks_the_directory_that_holds_a_followed_parent_link(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "cellar" / "node" / "26" / "bin" / "node"
+            private_mkdir(real.parent)
+            real.write_bytes(b"node")
+            real.chmod(0o755)
+            holder = root / "opt"
+            private_mkdir(holder)
+            (holder / "node").symlink_to(Path("..") / "cellar" / "node" / "26")
+            link = root / "bin" / "node"
+            private_mkdir(link.parent)
+            link.symlink_to(Path("..") / "opt" / "node" / "bin" / "node")
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True):
+                found = nisi_v02._node_binary(None)
+            self.assertEqual(found, Path(os.path.realpath(link)))
+
+            holder.chmod(0o707)
+            with mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True):
+                with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
+                    nisi_v02._node_binary(None)
+            holder.chmod(0o700)
+
+            real_lstat = Path.lstat
+
+            def foreign_holder(self):
+                info = real_lstat(self)
+                if Path(self) == holder:
+                    values = list(info)
+                    values[4] = os.getuid() + 1
+                    return os.stat_result(values)
+                return info
+
+            with (
+                mock.patch.object(nisi_v02, "_NODE_CANDIDATES", (link,), create=True),
+                mock.patch.object(Path, "lstat", foreign_holder),
+            ):
+                with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
+                    nisi_v02._node_binary(None)
+
     def test_status_timeout_kills_descendant_after_leader_exits(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)

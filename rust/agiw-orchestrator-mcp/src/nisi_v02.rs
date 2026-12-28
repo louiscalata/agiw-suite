@@ -695,13 +695,119 @@ pub fn node_binary(candidate: Option<&Path>) -> Outcome<PathBuf> {
     )
 }
 
-// nisi_v02.py: def _node_binary(override)
-fn node_binary_from(
-    candidate: Option<&Path>,
-    defaults: &[&Path],
-    owner: impl Fn(&Path, &Metadata) -> u32,
-    executable: impl Fn(&Path) -> bool,
-) -> Outcome<PathBuf> {
+const NODE_LINK_LIMIT: usize = 40;
+
+// nisi_v02.py: def _join_link(current, target)
+fn join_link(current: &Path, target: &Path) -> Option<PathBuf> {
+    let mut path = if target.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        current.parent()?.to_path_buf()
+    };
+    for part in target.components() {
+        match part {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => {}
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                path.symlink_metadata().ok()?;
+                path = path.parent()?.to_path_buf();
+            }
+            std::path::Component::Normal(name) => path.push(name),
+        }
+    }
+    Some(path)
+}
+
+// nisi_v02.py: def _parent_mode_ok(info)
+fn parent_mode_ok(info: &Metadata) -> bool {
+    info.mode() & 0o002 == 0 || (info.uid() == 0 && info.mode() & 0o1000 != 0)
+}
+
+// nisi_v02.py: def _parents_ok(path)
+fn parents_ok(path: &Path, owner: &impl Fn(&Path, &Metadata) -> u32) -> bool {
+    let Ok(current) = posix_path::absolute_path(path) else {
+        return false;
+    };
+    let Some(parent) = current.parent() else {
+        return false;
+    };
+    let mut done = HashSet::new();
+    let mut visiting = HashSet::new();
+    let mut steps = 0;
+    walk_parent(
+        parent,
+        owner,
+        &mut done,
+        &mut visiting,
+        &mut steps,
+        NODE_LINK_LIMIT * 4,
+    )
+}
+
+fn walk_parent(
+    current: &Path,
+    owner: &impl Fn(&Path, &Metadata) -> u32,
+    done: &mut HashSet<PathBuf>,
+    visiting: &mut HashSet<PathBuf>,
+    steps: &mut usize,
+    limit: usize,
+) -> bool {
+    if done.contains(current) {
+        return true;
+    }
+    if !visiting.insert(current.to_path_buf()) {
+        return false;
+    }
+    *steps += 1;
+    if *steps > limit {
+        return false;
+    }
+    let Ok(info) = current.symlink_metadata() else {
+        return false;
+    };
+    let uid = owner(current, &info);
+    let ok = if info.is_symlink() {
+        if uid != 0 && uid != agiw_posix_sys::getuid() {
+            false
+        } else if let Ok(target) = fs::read_link(current) {
+            match join_link(current, &target) {
+                Some(next) => {
+                    walk_parent(&next, owner, done, visiting, steps, limit)
+                        && current.parent().is_some_and(|holder| {
+                            walk_parent(holder, owner, done, visiting, steps, limit)
+                        })
+                }
+                None => false,
+            }
+        } else {
+            false
+        }
+    } else if !info.is_dir()
+        || (uid != 0 && uid != agiw_posix_sys::getuid())
+        || !parent_mode_ok(&info)
+    {
+        false
+    } else if current.parent().is_none() || current.parent() == Some(current) {
+        true
+    } else {
+        current
+            .parent()
+            .is_some_and(|parent| walk_parent(parent, owner, done, visiting, steps, limit))
+    };
+    visiting.remove(current);
+    if ok {
+        done.insert(current.to_path_buf());
+    }
+    ok
+}
+
+// nisi_v02.py: def _trusted_node(candidate, follow)
+fn trusted_node(
+    candidate: &Path,
+    follow: bool,
+    owner: &impl Fn(&Path, &Metadata) -> u32,
+    executable: &impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let trusted = |path: &Path, info: &Metadata| {
         let uid = owner(path, info);
         uid == 0 || uid == agiw_posix_sys::getuid()
@@ -712,6 +818,47 @@ fn node_binary_from(
             && info.mode() & 0o022 == 0
             && info.mode() & 0o111 != 0
     };
+    let mut current = posix_path::absolute_path(candidate).ok()?;
+    let mut seen = HashSet::new();
+    let mut followed = false;
+    for _ in 0..NODE_LINK_LIMIT {
+        if !parents_ok(&current, owner) {
+            return None;
+        }
+        let info = current.symlink_metadata().ok()?;
+        if info.is_symlink() {
+            if !follow || !trusted(&current, &info) {
+                return None;
+            }
+            if !seen.insert((info.dev(), info.ino())) {
+                return None;
+            }
+            followed = true;
+            let target = fs::read_link(&current).ok()?;
+            current = join_link(&current, &target)?;
+            continue;
+        }
+        if !file_ok(&current, &info) {
+            return None;
+        }
+        if followed {
+            if !executable(&current) {
+                return None;
+            }
+            return current.canonicalize().ok();
+        }
+        return Some(candidate.to_path_buf());
+    }
+    None
+}
+
+// nisi_v02.py: def _node_binary(override)
+fn node_binary_from(
+    candidate: Option<&Path>,
+    defaults: &[&Path],
+    owner: impl Fn(&Path, &Metadata) -> u32,
+    executable: impl Fn(&Path) -> bool,
+) -> Outcome<PathBuf> {
     let candidates = if candidate.is_some() {
         candidate.as_slice()
     } else {
@@ -719,24 +866,8 @@ fn node_binary_from(
     };
     for path in candidates {
         let path = pathlib(path)?;
-        let Ok(info) = path.symlink_metadata() else {
-            continue;
-        };
-        if file_ok(&path, &info) {
-            return Ok(path);
-        }
-        if candidate.is_some() || !info.is_symlink() || !trusted(&path, &info) {
-            continue;
-        }
-        let Ok(target) = path.canonicalize() else {
-            continue;
-        };
-        if target
-            .symlink_metadata()
-            .is_ok_and(|info| file_ok(&target, &info))
-            && executable(&target)
-        {
-            return Ok(target);
+        if let Some(found) = trusted_node(&path, candidate.is_none(), &owner, &executable) {
+            return Ok(found);
         }
     }
     Err(invalid("NODE_UNAVAILABLE"))

@@ -467,28 +467,130 @@ def _node_file_ok(info: os.stat_result) -> bool:
     )
 
 
+_NODE_LINK_LIMIT = 40
+
+
+def _trusted_uid(uid: int) -> bool:
+    return uid in (0, os.getuid())
+
+
+def _parent_mode_ok(info: os.stat_result) -> bool:
+    # Group-writable parents are the normal Homebrew and /Applications layout.
+    # World-writable parents are refused unless they are the sticky root temp dir.
+    if not info.st_mode & 0o002:
+        return True
+    return info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+
+
+def _join_link(current: Path, target: str) -> Path | None:
+    """Join a symlink target without collapsing .. through a missing component."""
+    path = Path(target) if os.path.isabs(target) else current.parent
+    parts = Path(target).parts
+    if os.path.isabs(target):
+        path = Path(parts[0])
+        parts = parts[1:]
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            try:
+                path.lstat()
+            except OSError:
+                return None
+            path = path.parent
+            continue
+        path = path / part
+    return path
+
+
+def _parents_ok(path: Path) -> bool:
+    done: set[str] = set()
+    visiting: set[str] = set()
+    steps = [0]
+    limit = _NODE_LINK_LIMIT * 4
+
+    def walk(current: Path) -> bool:
+        key = str(current)
+        if key in done:
+            return True
+        if key in visiting:
+            return False
+        steps[0] += 1
+        if steps[0] > limit:
+            return False
+        visiting.add(key)
+        try:
+            info = current.lstat()
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode):
+            if not _trusted_uid(info.st_uid):
+                return False
+            try:
+                target = os.readlink(current)
+            except OSError:
+                return False
+            nxt = _join_link(current, target)
+            if nxt is None or not walk(nxt) or not walk(current.parent):
+                return False
+        elif not stat.S_ISDIR(info.st_mode) or not _trusted_uid(info.st_uid) or not _parent_mode_ok(info):
+            return False
+        elif current != current.parent and not walk(current.parent):
+            return False
+        visiting.remove(key)
+        done.add(key)
+        return True
+
+    return walk(Path(os.path.abspath(path)).parent)
+
+
+def _trusted_node(candidate: Path, follow: bool) -> Path | None:
+    current = Path(os.path.abspath(candidate))
+    seen: set[tuple[int, int]] = set()
+    followed = False
+    for _ in range(_NODE_LINK_LIMIT):
+        if not _parents_ok(current):
+            return None
+        try:
+            info = current.lstat()
+        except OSError:
+            return None
+        if stat.S_ISLNK(info.st_mode):
+            if not follow or not _trusted_uid(info.st_uid):
+                return None
+            ident = (info.st_dev, info.st_ino)
+            if ident in seen:
+                return None
+            seen.add(ident)
+            followed = True
+            try:
+                target = os.readlink(current)
+            except OSError:
+                return None
+            nxt = _join_link(current, target)
+            if nxt is None:
+                return None
+            current = nxt
+            continue
+        if not _node_file_ok(info):
+            return None
+        if followed:
+            if not os.access(current, os.X_OK):
+                return None
+            try:
+                return Path(os.path.realpath(current))
+            except OSError:
+                return None
+        return candidate
+    return None
+
+
 def _node_binary(override: Path | None) -> Path:
     candidates = (Path(override),) if override is not None else _NODE_CANDIDATES
     for candidate in candidates:
-        try:
-            info = candidate.lstat()
-        except OSError:
-            continue
-        if _node_file_ok(info):
-            return candidate
-        # These bin directories publish Node as a symlink (Homebrew, the official
-        # installer). Follow only a root- or user-owned link, and require the
-        # regular file that will actually be executed to pass the same checks.
-        if override is not None or candidate not in _NODE_CANDIDATES or not stat.S_ISLNK(info.st_mode):
-            continue
-        if info.st_uid not in (0, os.getuid()):
-            continue
-        try:
-            target = candidate.resolve(strict=True)
-            if _node_file_ok(target.lstat()) and os.access(target, os.X_OK):
-                return target
-        except (OSError, RuntimeError):  # RuntimeError: a link loop before Python 3.13
-            continue
+        found = _trusted_node(Path(candidate), follow=override is None)
+        if found is not None:
+            return found
     raise _InvalidEvidence("NODE_UNAVAILABLE")
 
 

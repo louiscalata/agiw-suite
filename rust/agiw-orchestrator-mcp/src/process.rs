@@ -228,8 +228,11 @@ fn capture<T: Default, E: AsRef<OsStr>>(
     };
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let paths = executable_list(&command, env.is_none());
+    let keep = env.and_then(crate::free_pool_lane::key_fd_from_env);
     let child = match env {
-        Some(pairs) => agiw_posix_sys::subprocess::spawn_ordered(command, &paths, pairs),
+        Some(pairs) => {
+            agiw_posix_sys::subprocess::spawn_ordered_keeping(command, &paths, pairs, keep)
+        }
         None => agiw_posix_sys::subprocess::spawn(command, &paths, true),
     };
     match child {

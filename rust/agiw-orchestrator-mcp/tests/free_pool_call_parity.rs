@@ -2622,3 +2622,19 @@ fn task_and_cli_kinds_both_reach_gate() {
         });
     }
 }
+
+#[test]
+// free_pool_call.py: def gate(names, text, meta)
+fn secret_receipt_metadata_is_screened() {
+    let secret = "sk-proj-AAAAAAAAAAAAAAAAAAAAAAAA";
+    let prompt = "Fix the bug: def add(a, b): return a - b";
+    let safe =
+        parse(r#"{"source":"code","lane":"unit-test","kind":"docs_text","project":"agiw-suite"}"#);
+    assert!(f::gate(&["prompt.txt"], Some(prompt), &safe).is_ok());
+    for key in ["source", "lane"] {
+        let mut meta = safe.clone();
+        meta.set(key, s(secret));
+        let err = f::gate(&["prompt.txt"], Some(prompt), &meta).unwrap_err();
+        assert_eq!(err.code, "SECRET_VALUE_REFUSED");
+    }
+}

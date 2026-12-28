@@ -94,10 +94,20 @@ fn environment<'a>(
 
 // CPython 3.13, Modules/_posixsubprocess.c: subprocess_fork_exec_impl
 pub fn spawn(command: Command, candidates: &[PathBuf], inherit_env: bool) -> io::Result<Child> {
+    spawn_keeping(command, candidates, inherit_env, None)
+}
+
+// CPython 3.13, Lib/subprocess.py: def _execute_child(..., pass_fds)
+pub fn spawn_keeping(
+    command: Command,
+    candidates: &[PathBuf],
+    inherit_env: bool,
+    keep: Option<i32>,
+) -> io::Result<Child> {
     let env = (!inherit_env)
         .then(|| environment(command.get_envs()))
         .transpose()?;
-    spawn_with(command, candidates, env, super::close_fds)
+    spawn_with(command, candidates, env, super::close_fds, keep)
 }
 
 // CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
@@ -106,8 +116,18 @@ pub fn spawn_ordered<T: AsRef<OsStr>>(
     candidates: &[PathBuf],
     env: &[(T, T)],
 ) -> io::Result<Child> {
+    spawn_ordered_keeping(command, candidates, env, None)
+}
+
+// CPython 3.13, Lib/subprocess.py: def _execute_child(..., pass_fds)
+pub fn spawn_ordered_keeping<T: AsRef<OsStr>>(
+    command: Command,
+    candidates: &[PathBuf],
+    env: &[(T, T)],
+    keep: Option<i32>,
+) -> io::Result<Child> {
     let env = environment(env.iter().map(|(k, v)| (k.as_ref(), Some(v.as_ref()))))?;
-    spawn_with(command, candidates, Some(env), super::close_fds)
+    spawn_with(command, candidates, Some(env), super::close_fds, keep)
 }
 
 // CPython 3.13, Modules/_posixsubprocess.c: child_exec
@@ -119,7 +139,7 @@ pub fn spawn_in_new_session(
     let env = (!inherit_env)
         .then(|| environment(command.get_envs()))
         .transpose()?;
-    spawn_with(command, candidates, env, super::start_new_session)
+    spawn_with(command, candidates, env, super::start_new_session, None)
 }
 
 // CPython 3.13, Modules/_posixsubprocess.c: subprocess_fork_exec_impl
@@ -128,6 +148,7 @@ fn spawn_with(
     candidates: &[PathBuf],
     env: Option<StringArray>,
     prepare: fn(&mut Command) -> io::Result<()>,
+    keep: Option<i32>,
 ) -> io::Result<Child> {
     let paths = candidates
         .iter()
@@ -139,6 +160,9 @@ fn spawn_with(
         .collect::<io::Result<_>>()?;
     let argv = StringArray::new(args);
     prepare(&mut command)?;
+    if let Some(fd) = keep.filter(|fd| *fd >= 3) {
+        unsafe { command.pre_exec(move || super::keep_inheritable(fd)) };
+    }
     unsafe { command.pre_exec(move || argv.execute(&paths, env.as_ref())) };
     command.spawn()
 }

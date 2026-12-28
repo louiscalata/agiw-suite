@@ -398,6 +398,46 @@ fn security_kind(meta: &Json) -> bool {
     )
 }
 
+// free_pool_call.py: def _screen_receipt_text(value)
+fn screen_receipt_text(value: &Json) -> Outcome<()> {
+    if matches!(value, Null | Bool(false)) {
+        return Ok(());
+    }
+    let text = py_str(Some(value));
+    if !strip(&text).is_empty() && contains_secret(text) {
+        return Err(Refused::new("SECRET_VALUE_REFUSED", EXIT_GATE));
+    }
+    Ok(())
+}
+
+// free_pool_call.py: def _drop_secret(value)
+fn drop_secret(value: Json) -> Json {
+    match &value {
+        Json::String(text) if contains_secret(text) => Null,
+        Json::Object(pairs) => Json::Object(
+            pairs
+                .iter()
+                .map(|(key, item)| (key.clone(), drop_secret(item.clone())))
+                .collect(),
+        ),
+        _ => value,
+    }
+}
+
+// free_pool_call.py: def _base_row(cfg, machine, req, key)
+fn screen_receipt_fields(machine: &Json, req: &Json) -> Outcome<()> {
+    for value in [
+        get(machine, "machine_id"),
+        get(req, "source"),
+        get(req, "lane"),
+        get(req, "kind"),
+        get(req, "project"),
+    ] {
+        screen_receipt_text(value)?;
+    }
+    Ok(())
+}
+
 // free_pool_call.py: def gate(names, text, meta)
 pub fn gate<T: Into<PyStr> + Copy>(names: &[T], prompt: Option<T>, meta: &Json) -> Outcome<()> {
     if matches!(
@@ -409,6 +449,9 @@ pub fn gate<T: Into<PyStr> + Copy>(names: &[T], prompt: Option<T>, meta: &Json) 
     if get(meta, "security").truthy() || security_kind(meta) {
         return Err(Refused::new("SECURITY_REFUSED", EXIT_GATE)
             .reason("security work stays off the free pool"));
+    }
+    for key in ["source", "lane", "kind", "project"] {
+        screen_receipt_text(get(meta, key))?;
     }
     for name in names {
         check_name(*name)?;
@@ -1637,6 +1680,33 @@ pub fn read_env_file(file: PrivateFile<'_>, windows: bool) -> Outcome<&str> {
     Ok("")
 }
 
+pub const KEY_FD_ENV: &str = "OPENAI_FREE_POOL_KEY_FD";
+const KEY_FD_LIMIT: usize = 4096;
+
+// free_pool_call.py: def _read_inherited_key()
+pub fn read_inherited_key() -> String {
+    let Some(raw) = std::env::var_os(KEY_FD_ENV) else {
+        return String::new();
+    };
+    std::env::remove_var(KEY_FD_ENV);
+    let Ok(fd) = raw.to_string_lossy().trim().parse::<i32>() else {
+        return String::new();
+    };
+    if fd < 3 || !agiw_posix_sys::fd_is_open(fd) {
+        return String::new();
+    }
+    let Ok(data) = agiw_posix_sys::read_and_close(fd, KEY_FD_LIMIT) else {
+        return String::new();
+    };
+    if data.is_empty() {
+        return String::new();
+    }
+    match String::from_utf8(data) {
+        Ok(text) => strip(&text).to_owned(),
+        Err(_) => String::new(),
+    }
+}
+
 // free_pool_call.py: def _free_pool_key(machine)
 pub fn free_pool_key<'a>(input: &Credentials<'a>) -> Outcome<Option<(Source, &'a str)>> {
     let free = strip(input.free_key);
@@ -1940,6 +2010,7 @@ pub fn reserve(
         Duration::from_secs(120),
     )?;
     let (key, route) = current_plan(cfg, machine, req, &utc_day(runtime.now()))?;
+    screen_receipt_fields(machine, req)?;
     let mut row = base_row(cfg, machine, req, &key, runtime.now());
     let nonce = format!("{}{}{}", text(at(&row, "at")), runtime.now(), runtime.pid());
     let id = sha256::hexdigest(nonce.as_bytes())[..20].to_owned();
@@ -1959,6 +2030,7 @@ pub fn finish(
     fields: &Json,
     now: UnixNanos,
 ) -> Outcome<Json> {
+    screen_receipt_fields(machine, req)?;
     let mut row = base_row(cfg, machine, req, &reservation.key, now);
     row.set("kind", s("usage"));
     row.set("reservation_id", s(&reservation.id));
@@ -2035,8 +2107,11 @@ pub fn record_response(
         _ => Json::object(vec![]),
     };
     let usage = dict("usage");
-    let billing = dict("billing");
-    let payer = get(&billing, "payer").clone();
+    let billing = drop_secret(dict("billing"));
+    let payer = drop_secret(get(&billing, "payer").clone());
+    let resolved = drop_secret(get(data, "model").clone());
+    let response_id = drop_secret(get(data, "id").clone());
+    let service_tier = drop_secret(get(data, "service_tier").clone());
     let count = match get(&usage, "total_tokens") {
         v @ (Json::Integer(_) | Bool(_)) => v.clone(),
         _ => Json::integer(total(req)?),
@@ -2044,13 +2119,13 @@ pub fn record_response(
     let served = served_ok(entry, field(data, "model"));
     let incomplete = field(data, "status") == "incomplete";
     let fields = Json::object(vec![
-        ("resolved", get(data, "model").clone()),
-        ("response_id", get(data, "id").clone()),
+        ("resolved", resolved.clone()),
+        ("response_id", response_id.clone()),
         ("total_tokens", count),
         ("input_tokens", get(&usage, "input_tokens").clone()),
         ("output_tokens", get(&usage, "output_tokens").clone()),
         ("payer", payer.clone()),
-        ("service_tier", get(data, "service_tier").clone()),
+        ("service_tier", service_tier.clone()),
         ("served_model_ok", Bool(served)),
         (
             "outcome",
@@ -2065,13 +2140,13 @@ pub fn record_response(
     let output = output_text(data);
     let mut result = Json::object(vec![
         ("status", s("ok")),
-        ("model", get(data, "model").clone()),
+        ("model", resolved),
         ("model_key", s(key)),
         (
             "requested_model",
             entry.get("request_id").cloned().unwrap_or_else(|| s(key)),
         ),
-        ("response_id", get(data, "id").clone()),
+        ("response_id", response_id.clone()),
         ("usage", usage),
         ("payer", payer.clone()),
         ("billing", billing),
@@ -2093,7 +2168,7 @@ pub fn record_response(
             at(&result, "receipt"),
         )?;
         let detail = Json::object(vec![
-            ("response_id", get(data, "id").clone()),
+            ("response_id", response_id),
             ("source", at(req, "source").clone()),
             ("lane", at(req, "lane").clone()),
         ]);
@@ -2492,6 +2567,11 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: UnixNanos) 
             .cloned()
             .unwrap_or_else(|| s("external-record"))
     };
+    let source = label("source");
+    let lane = label("lane");
+    screen_receipt_text(get(machine, "machine_id"))?;
+    screen_receipt_text(&source)?;
+    screen_receipt_text(&lane)?;
     let id = sha256::hexdigest(now.to_string().as_bytes());
     let row = Json::object(vec![
         ("kind", s("usage")),
@@ -2501,8 +2581,8 @@ pub fn record_external(cfg: &Json, machine: &Json, args: &Json, now: UnixNanos) 
         ("model", s(&key)),
         ("group", at(at(at(cfg, "models"), &key), "group").clone()),
         ("total_tokens", count.clone()),
-        ("source", label("source")),
-        ("lane", label("lane")),
+        ("source", source),
+        ("lane", lane),
         ("entry_id", s(&id[..16])),
         ("possibly_billed", Bool(true)),
     ]);
@@ -2686,6 +2766,7 @@ pub fn run(mut args: Json, settings: &Settings<'_>, runtime: &mut impl Runtime) 
             meta.set(name, get(&args, name).clone());
         }
     }
+    meta.set("lane", get(&args, "lane").clone());
     if !security_kind(&meta) {
         meta.set("kind", get(&args, "kind").clone());
     }

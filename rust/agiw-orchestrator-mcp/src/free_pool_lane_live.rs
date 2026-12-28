@@ -375,10 +375,15 @@ impl<'a> FreePoolLane<'a> {
         if route.tier == "hard" {
             command.arg("--hard");
         }
-        let env = match self.host {
-            Some(host) => lane::child_env(Some(&workdir.0), host),
-            None => lane::child_env(Some(&workdir.0), &lane::host_environment()),
+        let owned_host;
+        let host = match self.host {
+            Some(host) => host,
+            None => {
+                owned_host = lane::host_environment();
+                &owned_host
+            }
         };
+        let env = lane::child_env(Some(&workdir.0), host);
         command
             .current_dir(&workdir.0)
             .env_clear()
@@ -389,9 +394,19 @@ impl<'a> FreePoolLane<'a> {
         if let Some(path) = &self.env_file {
             command.env("CODEX_API_FREE_POOL_ENV", path);
         }
+        let key_fd = lane::KeyFd::open(host).map_err(|_| CALLER)?;
+        if let Some(fd) = &key_fd {
+            command.env(lane::KEY_FD_ENV, fd.raw().to_string());
+        }
         let paths = process::executable_list(&command, false);
         let child = process::ChildGuard(
-            agiw_posix_sys::subprocess::spawn(command, &paths, false).map_err(|_| CALLER)?,
+            agiw_posix_sys::subprocess::spawn_keeping(
+                command,
+                &paths,
+                false,
+                key_fd.as_ref().map(lane::KeyFd::raw),
+            )
+            .map_err(|_| CALLER)?,
         );
         let deadline = Instant::now().checked_add(timeout).ok_or(CALLER)?;
         let output = tool_programs::collect_output(child, None, deadline).map_err(|e| {
