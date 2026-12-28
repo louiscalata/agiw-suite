@@ -50,6 +50,7 @@ public final class MonitorActivity extends Activity {
     private static final String KEY_DETAIL = "detail";
     private static final String KEY_ACCEPT = "accept";
     private static final String KEY_OBSERVED = "observed";
+    private static final String KEY_FRESH_FOR = "freshForMillis";
     private static final String KEY_RECEIPTS = "receiptsOpen";
 
     private final ObserverClient client = new ObserverClient();
@@ -162,7 +163,8 @@ public final class MonitorActivity extends Activity {
                     state.getString(KEY_RUN, "not reported"),
                     state.getString(KEY_DETAIL, ""),
                     state.getString(KEY_CONNECT, "NONE"),
-                    state.getString(KEY_OBSERVED, "not reported"));
+                    state.getString(KEY_OBSERVED, "not reported"),
+                    state.getLong(KEY_FRESH_FOR, Board.SAMPLE_MILLIS));
             addressText = state.getString(KEY_ADDRESS, "");
             receiptsOpen = state.getBoolean(KEY_RECEIPTS, false);
             EditText address = findViewById(R.id.address);
@@ -233,6 +235,7 @@ public final class MonitorActivity extends Activity {
         outState.putString(KEY_DETAIL, shown.detail);
         outState.putString(KEY_ACCEPT, shown.acceptance);
         outState.putString(KEY_OBSERVED, shown.observed);
+        outState.putLong(KEY_FRESH_FOR, shown.freshForMillis);
         outState.putBoolean(KEY_RECEIPTS, receiptsOpen);
     }
 
@@ -274,12 +277,13 @@ public final class MonitorActivity extends Activity {
             return;
         }
         int token = gate.begin(raw);
+        var read = client.prepareSnapshot(uri, 4000);
         inflight = token;
         showReadButton(true);
         new Thread(() -> {
             Board board;
             try {
-                board = Board.from(client.getSnapshot(uri, 4000), Instant.now());
+                board = Board.from(read.get(), Instant.now());
             } catch (RuntimeException ex) {
                 board = Board.disconnected("Observer did not answer");
             }

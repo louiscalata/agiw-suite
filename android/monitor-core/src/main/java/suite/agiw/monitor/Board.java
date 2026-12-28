@@ -3,9 +3,12 @@ package suite.agiw.monitor;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Read-only view of one observer payload. Missing fields stay unknown. */
 public final class Board {
+    public static final long SAMPLE_MILLIS = 30_000L;
+    private static final Pattern JOB_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:-]{0,80}");
     public final String process;
     public final String lane;
     public final String attachment;
@@ -14,8 +17,14 @@ public final class Board {
     public final String acceptance;
     public final String connect;
     public final String observed;
+    public final long freshForMillis;
 
     private Board(String process, String lane, String attachment, String runId, String detail, String connect, String observed) {
+        this(process, lane, attachment, runId, detail, connect, observed, SAMPLE_MILLIS);
+    }
+
+    private Board(String process, String lane, String attachment, String runId, String detail, String connect,
+                  String observed, long freshForMillis) {
         this.process = process;
         this.lane = lane;
         this.attachment = attachment;
@@ -24,10 +33,16 @@ public final class Board {
         this.acceptance = Acceptance.LINE;
         this.connect = connect;
         this.observed = observed;
+        this.freshForMillis = Math.min(freshForMillis, SAMPLE_MILLIS);
     }
 
     public static Board stored(String process, String lane, String attachment, String runId, String detail, String connect, String observed) {
         return new Board(process, lane, attachment, runId, detail, connect, observed);
+    }
+
+    public static Board stored(String process, String lane, String attachment, String runId, String detail, String connect,
+                               String observed, long freshForMillis) {
+        return new Board(process, lane, attachment, runId, detail, connect, observed, freshForMillis);
     }
 
     public Board aged(String process, String detail) {
@@ -78,19 +93,30 @@ public final class Board {
         Instant observed = instant(observedText);
         if (observed == null) return none("Observation time was not reported");
         long nowMillis;
+        long observedMillis;
         long age;
         try {
             nowMillis = now.toEpochMilli();
-            age = Math.subtractExact(nowMillis, observed.toEpochMilli());
+            observedMillis = observed.toEpochMilli();
+            age = Math.subtractExact(nowMillis, observedMillis);
         } catch (ArithmeticException ex) {
             return none("Observation time is out of range");
         }
-        boolean live = liveRoute(root) || liveJob(root) || liveModel(root);
+        ModelActivity models = modelActivity(root);
+        long liveFor = liveRoute(root) ? SAMPLE_MILLIS
+                : Math.max(models.liveFor, liveJobMillis(root, observedMillis, nowMillis));
+        long elapsed = Math.max(0L, age);
+        boolean live = liveFor >= elapsed;
         boolean blocked = needsAction(root);
-        boolean unsettled = !live && !blocked && !quiet(root);
+        boolean unsettled = !live && !blocked && (models.quietFor < elapsed || !quiet(root));
         Overview.Word word = Overview.word(true, true, false, false, live, blocked, unsettled);
+        long freshFor = switch (word) {
+            case RUNNING -> liveFor;
+            case IDLE -> models.quietFor;
+            default -> SAMPLE_MILLIS;
+        };
         Hold hold = attachment(root);
-        Board sample = new Board(word.name(), lane(root), hold.word, hold.runId, word.name(), "SAMPLE", observedText);
+        Board sample = new Board(word.name(), lane(root), hold.word, hold.runId, word.name(), "SAMPLE", observedText, freshFor);
         return DisplayedSample.present(sample, nowMillis,
                 "Sample is " + (age / 1000L) + "s from the clock used by this client. Stale is not idle and not unknown.", false);
     }
@@ -107,36 +133,77 @@ public final class Board {
         return false;
     }
 
-    private static boolean liveJob(Map<?, ?> root) {
-        Object jobs = root.get("windowsJobs");
-        if (!(jobs instanceof Map<?, ?> map)) return false;
-        if (!Boolean.TRUE.equals(map.get("liveAvailable"))) return false;
-        Object rows = map.get("inFlight");
-        return rows instanceof List<?> list && !list.isEmpty();
-    }
+    private static long liveJobMillis(Map<?, ?> root, long observed, long now) {
+        if (!(root.get("windowsJobs") instanceof Map<?, ?> jobs)
+                || !Boolean.TRUE.equals(jobs.get("liveAvailable")) || !Boolean.TRUE.equals(jobs.get("complete"))
+                || Boolean.TRUE.equals(jobs.get("truncated")) || Boolean.TRUE.equals(jobs.get("inFlightTruncated"))
+                || Boolean.FALSE.equals(jobs.get("projectionComplete"))
+                || !(jobs.get("inFlight") instanceof List<?> rows)) return -1L;
+        if (jobs.containsKey("availability") && (!(jobs.get("availability") instanceof Map<?, ?> status)
+                || !"available".equals(status.get("state")))) return -1L;
 
-    /** Fresh, verified busy or generating activity. Unknown activity is not live. */
-    private static boolean liveModel(Map<?, ?> root) {
-        if (!Boolean.TRUE.equals(root.get("activityKnown"))) return false;
-        Object models = root.get("models");
-        if (!(models instanceof List<?> list)) return false;
-        for (Object row : list) {
-            if (!(row instanceof Map<?, ?> item)) continue;
-            if (!Boolean.TRUE.equals(item.get("loaded"))) continue;
-            Object state = item.get("state");
-            if (!"generating".equals(state) && !"busy".equals(state)) continue;
-            if (!freshAge(item.get("ageSeconds"))) continue;
-            return true;
+        long journalFor;
+        if (jobs.get("sampledAt") instanceof Number sampled) {
+            double sampledMillis = sampled.doubleValue() * 1000;
+            if (sampledMillis > now) return -1L;
+            journalFor = (long) Math.floor(sampledMillis - observed + 3_000);
+        } else {
+            journalFor = remainingMillis(jobs.get("observationAgeSeconds"), 3);
         }
-        return false;
+        if (journalFor < 0) return -1L;
+        long liveFor = -1L;
+        for (Object row : rows) {
+            if (!(row instanceof Map<?, ?> job) || !(job.get("id") instanceof String id)
+                    || !JOB_ID.matcher(id).matches() || !(job.get("timeoutSeconds") instanceof Number timeout)
+                    || timeout.doubleValue() < 1 || timeout.doubleValue() > 600) continue;
+            // The dispatcher waits up to 30 seconds beyond the job timeout.
+            long jobFor = remainingMillis(job.get("ageSeconds"), timeout.doubleValue() + 30);
+            liveFor = Math.max(liveFor, Math.min(jobFor, journalFor));
+        }
+        return liveFor;
     }
 
-    private static boolean freshAge(Object value) {
-        double age;
-        if (value instanceof Long number) age = number.doubleValue();
-        else if (value instanceof Double number) age = number.doubleValue();
-        else return false;
-        return age >= 0.0 && age <= 30.0 && !Double.isNaN(age);
+    // Inclusive milliseconds from observedAt. A negative limit means no evidence.
+    private record ModelActivity(long liveFor, long quietFor) {}
+
+    private static ModelActivity modelActivity(Map<?, ?> root) {
+        long liveFor = -1L;
+        long quietFor = Boolean.FALSE.equals(root.get("activityKnown")) ? -1L : SAMPLE_MILLIS;
+        if (!root.containsKey("models")) return new ModelActivity(liveFor, quietFor);
+        if (!(root.get("models") instanceof List<?> list)) return new ModelActivity(-1L, -1L);
+        boolean known = Boolean.TRUE.equals(root.get("activityKnown"));
+        for (Object row : list) {
+            if (!(row instanceof Map<?, ?> item) || !(item.get("loaded") instanceof Boolean loaded)) {
+                quietFor = -1L;
+                continue;
+            }
+            Object state = item.get("state");
+            boolean active = "generating".equals(state) || "busy".equals(state);
+            if (!loaded && !active) continue;
+            long remaining = loaded && known ? modelMillis(root, item) : -1L;
+            if (active) liveFor = Math.max(liveFor, remaining);
+            quietFor = "idle".equals(state) ? Math.min(quietFor, remaining) : -1L;
+        }
+        return new ModelActivity(liveFor, quietFor);
+    }
+
+    private static long modelMillis(Map<?, ?> root, Map<?, ?> item) {
+        Object host = item.get("host") == null ? root.get("host") : item.get("host");
+        double limit = "mac".equals(host) ? 3 : 30;
+        if ("windows".equals(root.get("host")) || (root.get("host") == null && "windows".equals(host))) {
+            limit = 5;
+            if (root.get("laneActivityFreshSeconds") instanceof Number window && window.doubleValue() > 0) {
+                limit = Math.min(limit, window.doubleValue());
+            }
+        }
+        return remainingMillis(item.get("ageSeconds"), limit);
+    }
+
+    private static long remainingMillis(Object value, double limit) {
+        if (!(value instanceof Number number)) return -1L;
+        double age = number.doubleValue();
+        if (age < 0 || age > limit) return -1L;
+        return (long) Math.floor(limit * 1000 - age * 1000);
     }
 
     private static boolean needsAction(Map<?, ?> root) {
@@ -161,29 +228,7 @@ public final class Board {
             if (!"idle".equals(item.get("status"))) return false;
             if (Boolean.TRUE.equals(item.get("live"))) return false;
         }
-        return jobsQuiet(root) && modelsQuiet(root);
-    }
-
-    /**
-     * Idle needs quiet models. Unverified generating or busy, or
-     * activityKnown false, is unknown. No activityKnown and no models
-     * keeps the earlier idle answer.
-     */
-    private static boolean modelsQuiet(Map<?, ?> root) {
-        if (Boolean.FALSE.equals(root.get("activityKnown"))) return false;
-        Object models = root.get("models");
-        if (models == null) return true;
-        if (!(models instanceof List<?> list)) return false;
-        boolean known = Boolean.TRUE.equals(root.get("activityKnown"));
-        for (Object row : list) {
-            if (!(row instanceof Map<?, ?> item)) return false;
-            Object state = item.get("state");
-            if (!"generating".equals(state) && !"busy".equals(state)) continue;
-            if (!known) return false;
-            if (!Boolean.TRUE.equals(item.get("loaded"))) return false;
-            if (!freshAge(item.get("ageSeconds"))) return false;
-        }
-        return true;
+        return jobsQuiet(root);
     }
 
     /**

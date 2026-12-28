@@ -1,8 +1,10 @@
 package suite.agiw.monitor;
 
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -10,6 +12,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -17,7 +20,31 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 public final class ClientTest {
+    private static void delayedRead() throws Exception {
+        ObserverClient client = new ObserverClient();
+        URI old = URI.create("https://old.invalid");
+        Supplier<ObserverClient.Result> delayed = client.prepareSnapshot(old, 0);
+        client.cancel();
+
+        // Stand in for the replacement while it is waiting for a response.
+        HttpURLConnection replacement = new HttpURLConnection(new URL("https://new.invalid")) {
+            public void connect() {}
+            public boolean usingProxy() { return false; }
+            public void disconnect() { throw new AssertionError("old read disconnected replacement"); }
+        };
+        var active = ObserverClient.class.getDeclaredField("active");
+        active.setAccessible(true);
+        active.set(client, replacement);
+        check(!delayed.get().ok(), "cancelled read cannot return a sample");
+        check(active.get(client) == replacement, "replacement is still active");
+    }
+
     public static void main(String[] args) throws Exception {
+        delayedRead();
+        if (args.length > 0 && args[0].equals("delayed")) {
+            System.out.println("android delayed read: " + checks + " checks passed");
+            return;
+        }
         ReadGate gate = new ReadGate();
         int first = gate.begin();
         int second = gate.begin();

@@ -111,6 +111,8 @@ public final class OverviewTest {
         check(!Face.lane(true, kept).contains("LANE  LANE"), "cover prefix is not doubled");
         java.time.Instant boardNow = java.time.Instant.parse("2026-12-27T12:00:00Z");
         String boardAt = boardNow.toString();
+        String idleHead = "{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},";
         Board unsettledJobs = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
                 + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsJobs\":{\"unsettled\":1,\"inFlight\":[],\"liveAvailable\":true,\"complete\":true}}", boardNow);
         check(unsettledJobs.process.equals("UNKNOWN"), "unsettled windows work is not idle");
@@ -120,6 +122,39 @@ public final class OverviewTest {
         Board quietJobs = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
                 + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsJobs\":{\"unsettled\":0,\"inFlight\":[],\"liveAvailable\":true,\"complete\":true}}", boardNow);
         check(quietJobs.process.equals("IDLE"), "complete quiet jobs stay idle");
+        String jobs = idleHead + "\"windowsJobs\":{\"liveAvailable\":true,\"complete\":true,";
+        String freshJobs = jobs + "\"observationAgeSeconds\":0,\"inFlight\":[";
+        String job = "{\"id\":\"job1\",\"ageSeconds\":59,\"timeoutSeconds\":30}";
+        for (String row : new String[] {"null", "{}", job.replace("job1", "bad id"), job.replace("59", "61"),
+                job.replace("59", "-1"), job.replace("59", "null"), job.replace("30", "-1"),
+                job.replace("30", "\"30\""), job.replace("30", "601"), "{\"id\":\"job1\",\"ageSeconds\":0}"}) {
+            Board invalidJob = Board.read(freshJobs + row + "]}}", boardNow);
+            check(invalidJob.process.equals("UNKNOWN"), row + " gave " + invalidJob.process);
+        }
+        String flight = "\"inFlight\":[" + job + "]}}";
+        for (String fields : new String[] {"", "\"observationAgeSeconds\":4,", "\"observationAgeSeconds\":-1,",
+                "\"sampledAt\":" + (boardNow.getEpochSecond() - 4) + ",\"observationAgeSeconds\":0,",
+                "\"sampledAt\":" + (boardNow.getEpochSecond() + 1) + ",",
+                "\"observationAgeSeconds\":0,\"inFlightTruncated\":true,",
+                "\"observationAgeSeconds\":0,\"availability\":{\"state\":\"unknown\"},"}) {
+            check(Board.read(jobs + fields + flight, boardNow).process.equals("UNKNOWN"), "job evidence " + fields);
+        }
+        String currentJob = freshJobs + "null," + job + "]}}";
+        Board working = Board.read(currentJob, boardNow);
+        check(working.process.equals("RUNNING"), "one valid job suffices");
+        check(DisplayedSample.expiresAt(working, boardNow.toEpochMilli()) == boardNow.toEpochMilli() + 1_001L,
+                "job deadline includes grace period");
+        check(Board.read(currentJob, boardNow.plusSeconds(1)).process.equals("RUNNING"), "job at grace boundary");
+        check(Board.read(currentJob, boardNow.plusMillis(1_001)).process.equals("UNKNOWN"), "expired on arrival");
+        check(DisplayedSample.present(working, boardNow.toEpochMilli() + 1_001L, "old", false).process.equals("UNKNOWN"),
+                "job expires without another read");
+        check(Board.read(currentJob.replace("\"complete\":true", "\"complete\":false"), boardNow)
+                .process.equals("UNKNOWN"), "incomplete job list");
+        check(Board.read(currentJob.replace("59", "1"), boardNow.plusMillis(3_001L)).process.equals("UNKNOWN"),
+                "observation age includes delivery time");
+        String sampled = jobs + "\"sampledAt\":" + (boardNow.getEpochSecond() - 3) + "," + flight;
+        check(Board.read(sampled, boardNow).process.equals("RUNNING"), "journal fresh at three seconds");
+        check(Board.read(sampled, boardNow.plusMillis(1)).process.equals("UNKNOWN"), "journal expires before job");
         Board generating = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
                 + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"generating\",\"ageSeconds\":0}],\"activityKnown\":true}", boardNow);
         check(generating.process.equals("RUNNING"), "fresh generating mac model is running");
@@ -144,6 +179,22 @@ public final class OverviewTest {
         Board bareIdle = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
                 + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]}}", boardNow);
         check(bareIdle.process.equals("IDLE"), "no activityKnown and no models stays idle");
+        String models = idleHead + "\"activityKnown\":true,\"models\":[";
+        for (String row : new String[] {
+                "{\"loaded\":true,\"state\":\"unknown\",\"ageSeconds\":0}",
+                "{\"loaded\":true,\"state\":\"loaded\",\"ageSeconds\":0}",
+                "{\"loaded\":true,\"state\":\"idle\",\"ageSeconds\":31}",
+                "{\"loaded\":true,\"state\":\"idle\"}",
+                "{\"state\":\"idle\",\"ageSeconds\":0}",
+                "{\"loaded\":false,\"state\":\"busy\",\"ageSeconds\":0}"}) {
+            Board uncertain = Board.read(models + row + "]}", boardNow);
+            check(uncertain.process.equals("UNKNOWN"), row + " gave " + uncertain.process);
+        }
+        String idleModel = "{\"loaded\":true,\"state\":\"idle\",\"ageSeconds\":0}";
+        check(Board.read(idleHead + "\"models\":[" + idleModel + "]}", boardNow).process.equals("UNKNOWN"),
+                "idle model needs known activity");
+        check(Board.read(models + idleModel + ",{\"loaded\":false,\"state\":\"unloaded\"}]}", boardNow)
+                .process.equals("IDLE"), "fresh idle and unloaded models are quiet");
         Board chosen = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
                 + "\",\"pipeline\":{\"status\":\"running\",\"runId\":\"active\",\"pipelines\":[{\"runId\":\"waiting\",\"status\":\"waiting\",\"live\":true},{\"runId\":\"active\",\"status\":\"running\",\"live\":true}]}}", boardNow);
         check(chosen.process.equals("RUNNING") && chosen.runId.equals("active"), "pipeline run id wins over a newer waiting row");

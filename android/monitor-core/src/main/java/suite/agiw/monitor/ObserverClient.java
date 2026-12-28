@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Supplier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 
@@ -51,6 +52,18 @@ public final class ObserverClient {
     }
 
     public Result getSnapshot(URI base, int timeoutMs) {
+        return prepareSnapshot(base, timeoutMs).get();
+    }
+
+    /** Capture cancellation state before queuing the worker. */
+    public Supplier<Result> prepareSnapshot(URI base, int timeoutMs) {
+        synchronized (gate) {
+            int start = epoch;
+            return () -> getSnapshot(base, timeoutMs, start);
+        }
+    }
+
+    private Result getSnapshot(URI base, int timeoutMs, int start) {
         if (base == null) return Result.refused("No address");
         if (base.getScheme() == null) return Result.refused("Type an https address");
         if (!"https".equalsIgnoreCase(base.getScheme())) return Result.refused("Cleartext is not used");
@@ -65,10 +78,9 @@ public final class ObserverClient {
             return Result.refused("Address was not read");
         }
         long deadline = System.nanoTime() + Math.max(timeoutMs, 0) * 1_000_000L;
-        int start;
         HttpURLConnection previous;
         synchronized (gate) {
-            start = epoch;
+            if (start != epoch) return new Result(false, 0, "", "Observer did not answer");
             previous = active;
             active = null;
         }
