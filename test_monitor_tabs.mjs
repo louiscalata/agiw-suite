@@ -889,3 +889,21 @@ test('inferred history keeps a conflicting attempt when the current run is infer
     assert.deepEqual(activityEvidence({runs: [live, failed]}).history, [failed]);
   }
 });
+
+test('a stale full sample withdraws endpoint claims before PC facts expire', () => {
+  const snapshot = fleetSnapshot(), now = fleetFixture.now + 4;
+  const tabs = deriveMonitors(snapshot, {now, feedFresh: false});
+  assert.match(byId(tabs, 'all').word, /Answering count unknown/);
+  assert.match(byId(tabs, 'machine:registry:pc').word, /stale/);
+  assert.match(byId(tabs, 'machine:peer:spare').word, /last known/i);
+  assert.equal(byId(deriveMonitors(snapshot, {now, feedFresh: true}), 'machine:registry:pc').word, '2 of 2 lanes answering');
+});
+
+test('disconnected map tabs and badges withdraw endpoint claims', () => {
+  const options = {now: fleetFixture.now, feedUnavailable: true}, map = fleetSnapshot();
+  const tabs = mapMonitors(map, options);
+  assert.equal(byId(tabs, 'all').word, 'DISCONNECTED');
+  assert.match(byId(tabs, 'registry:pc').word, /stale/);
+  assert.equal(byId(tabs, 'registry:pc:fast').word, 'STALE');
+  assert.equal(mapEvidence(map, options).badges.lane, 'Not measured');
+});

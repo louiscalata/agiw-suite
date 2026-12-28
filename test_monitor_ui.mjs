@@ -108,7 +108,7 @@ const canonicalRuntimeGraph=runtimeGraph;runtimeGraph=()=>snapshot?.fleetState?c
   renderActivity,renderActivitySummary,renderVitals,renderSummary,vitalsInput,syncCompactUI,toggleActivity,toggleAbout,closeCompactSidebar,setSidebarOpen,
   rebuildPanel,disclosure,onlineCodeSummary,liveNow,renderInspector,modelControlPollWanted,onlineCodePollWanted,pollOnlineCodeAction,
   renderFleetAttention,renderModelScope,renderList,setModelScope,
-  renderAutoUnload,pollAutoUnload,requestAutoUnload,requestModelAction,openActionReview,closeActionReview,confirmActionReview,get autoUnloadState(){return autoUnloadState;},
+  renderAutoUnload,pollAutoUnload,requestAutoUnload,requestModelAction,pollModelControl,openActionReview,closeActionReview,confirmActionReview,get autoUnloadState(){return autoUnloadState;},
   requestOnlineCodeAction,updateOnlineCodeMode,updateInferenceFix,openFixInference,closeFixInference,renderMemoryBanner,dismissMemoryBanner,
   get memoryDismissed(){return memoryDismissed;},
   get graph(){return graph;},
@@ -3296,4 +3296,31 @@ test('A lost action reply keeps its baseline across operationId 0 and stale read
     assert.equal($('onlineCodeStatus').textContent, 'Local server ready');
     assert.equal($('fixInferenceSubmit').disabled, false);
   }
+});
+
+test('late control reads cannot unlock a newer operation or overwrite a submission', async () => {
+  const reads = [];
+  const {api,$} = harness({extra:{fetch: async (url, options) => {
+    if (options.method === 'POST') return {ok:true,json:async()=>({status:'running',modelId:'fixture/a'})};
+    return {ok:true,json:()=>new Promise(resolve=>reads.push(resolve))};
+  }}});
+  const model = {id:'fixture/a',modelKey:'fixture/a',host:'mac',source:'lmstudio-api',state:'unloaded',loaded:false,ageSeconds:0};
+  api.setFeed({...pendingFeed(),host:'mac',modelControl:{supported:true},models:[model]});
+  api.spyScope();api.setModelScope('all');api.select('model:mac:fixture/a');
+  const old = api.pollModelControl(); await settle();
+  const recent = api.pollModelControl();
+  await settle();
+  reads[1]({status:'running',modelId:model.id}); await recent;
+  reads[0]({status:'idle'}); await old;
+  assert.equal($('modelAction').disabled, true);
+  api.setModelControl({status:'idle'});
+  const pending = api.pollModelControl();
+  await settle();
+  await api.requestModelAction();
+  api.confirmActionReview();
+  await settle();
+  reads[2]({status:'idle'}); await pending;
+  assert.equal($('modelAction').disabled, true);
+  reads[3]({status:'idle'}); await settle();
+  assert.equal($('modelAction').disabled, false);
 });

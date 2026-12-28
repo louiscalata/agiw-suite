@@ -196,6 +196,14 @@ class FakeNode {
     };
   }
   get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+  get firstChild() { return this.childNodes[0] || null; }
+  remove() { this.parentNode?.removeChild(this); }
+  replaceWith(next) {
+    const parent = this.parentNode;
+    parent.childNodes[parent.childNodes.indexOf(this)] = next;
+    next.parentNode = parent;
+    this.parentNode = null;
+  }
   get lastElementChild() { return this.children.at(-1) || null; }
   get id() { return this.attributes.id || ''; }
   set id(value) { this.attributes.id = value; }
@@ -292,7 +300,7 @@ function editionUpstream() {
   }));
 }
 
-test('the built edition starts app.js after transport declarations exist', async () => {
+async function bootEdition(overrides = {}) {
   const { files } = buildEdition(editionUpstream());
   const dir = mkdtempSync(join(tmpdir(), 'agiw-edition-boot-'));
   try {
@@ -321,18 +329,120 @@ test('the built edition starts app.js after transport declarations exist', async
       setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
       localStorage: { getItem: () => null, setItem() {} }, location: { href: 'agiw://app/', search: '' },
       ResizeObserver: class { observe() {} }, DOMMatrixReadOnly: class { constructor() { this.m42 = 0; } },
-      Date, EventSource: class { constructor() { this.listeners = {}; } addEventListener() {} close() {} },
+      Date, EventSource: class { addEventListener(type, fn) { this[type] = fn; } close() {} },
+      ...overrides,
     });
     const app = files.get('app.js');
     for (const m of app.matchAll(/^import \{([^}]*)\} from '\/([^']+)';$/gm)) {
       const mod = await import(rewrite(m[2]));
       for (const name of m[1].split(',')) context[name.trim()] = mod[name.trim()];
     }
+    const machines = context.fleetMachines;
+    context.fleetMachines = (input, options) => machines(input, {now: context.Date.now() / 1000, ...options});
     const decl = app.indexOf('let streamRetry');
     const start = app.lastIndexOf('openStream();');
     assert.ok(decl >= 0 && start > decl, 'streamRetry must be declared before the startup openStream call');
     assert.doesNotThrow(() => runInContext(app.replace(/^import .*$/gm, ''), context, { filename: 'app.js' }));
+    return {doc, run: code => runInContext(code, context)};
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test('the built edition starts app.js after transport declarations exist', async () => {
+  await bootEdition();
+});
+
+test('a throwing stream constructor starts polling and schedules a retry', async () => {
+  const reads = [];
+  const {run} = await bootEdition({
+    EventSource: class { constructor() { throw new Error('unsupported'); } },
+    fetch: async path => { reads.push(path); return {ok: false}; },
+  });
+  assert.ok(reads.includes('/api/snapshot'));
+  assert.equal(run('pollActive && streamRetry !== null'), true);
+});
+
+test('the edition discards late idle reads and isolates demo transitions', async () => {
+  const reads = [];
+  const {run} = await bootEdition({fetch: () => new Promise(resolve => reads.push(status =>
+    resolve({ok: true, json: async () => ({status})})))});
+  const old = run('pollModelControl()'), recent = run('pollModelControl()');
+  reads[1]('running'); await recent;
+  reads[0]('idle'); await old;
+  assert.equal(run('modelControlStatus.status'), 'running');
+  const pending = run('pollModelControl()');
+  run('acceptSnapshot({demo:true})');
+  reads[2]('idle'); await pending;
+  assert.equal(run('modelControlStatus'), null);
+});
+
+async function editionReadings() {
+  let now = 100;
+  const sample = {schemaVersion: 1, host: 'mac', sampledAt: now, inventoryComplete: true, activityKnown: true,
+    models: [{host: 'mac', id: 'a', state: 'idle', loaded: true, ageSeconds: 0}],
+    sources: [{id: 'lmstudio-api', state: 'live', label: 'LM Studio', modelsComplete: true, ageSeconds: 0}],
+    fleetState: {schemaVersion: 1, facts: ['machine', 'lane'].map(scope => ({
+      id: scope, scope, state: scope === 'machine' ? 'reported' : 'endpoint answering', completeness: 'complete',
+      observedAt: new Date(100000).toISOString(), expiresAt: new Date(103000).toISOString(),
+      evidence: {trust: 'local', state: 'up', modelsComplete: true, loadedCount: 1, busyCount: 0},
+    }))}};
+  const {doc, run} = await bootEdition({sample, Date: class extends Date { static now() { return now * 1000; } }});
+  const paint = () => run('feedStream.snapshot({data:JSON.stringify(sample)});renderSummary();paintEditionComponents()');
+  paint();
+  return {sample, paint, run, el: id => doc.getElementById(id), expire() { now += 8; run('updateFreshness()'); }};
+}
+
+test('the edition counters name local models and track freshness', async () => {
+  const {el, expire} = await editionReadings();
+  const group = el('activeCount').parentNode.parentNode;
+  assert.match(group.getAttribute('aria-label'), /local model/i);
+  assert.match(group.textContent, /0busy models.*1loaded models/i);
+  assert.doesNotMatch(group.textContent, /lane/i);
+  assert.match(el('feedFreshness').textContent, /fresh/i);
+  expire();
+  assert.match(el('feedFreshness').textContent, /stale/i);
+});
+
+test('incomplete inventory and stale sources stay unknown in the edition', async () => {
+  const {sample, paint, run, el, expire} = await editionReadings();
+  sample.models = [];
+  sample.inventoryComplete = false;
+  sample.sources[0].modelsComplete = false;
+  paint();
+  assert.match(el('componentModels').textContent, /loaded count unknown/i);
+  assert.match(run('vitalsInput().vitals.mac.detail'), /loaded unknown.*activity unknown/i);
+  expire();
+  assert.equal(el('sources').children[0].children[1].textContent, 'stale');
+});
+
+test('the generated simple face binds REST unload to the reviewed instance', async () => {
+  const {files} = buildEdition(editionUpstream());
+  const url = name => 'data:text/javascript;base64,' + Buffer.from(files.get(name)
+    .replace(/from '\/([^']+)'/g, (_, dep) => 'from ' + JSON.stringify(url(dep)))).toString('base64');
+  const {mountSimpleView} = await import(url('simple-view.mjs'));
+  const document = fakeDocument(files.get('index.html')), writes = [];
+  const model = {host: 'mac', id: 'm', modelKey: 'm', source: 'lmstudio-api', loaded: true, state: 'loaded',
+    loadedInstanceIds: ['one']};
+  const snapshot = {sampledAt: 100, models: [model], sources: [{id:'lmstudio-api', state:'live'}],
+    modelControl: {supported: true, unloadMode: 'instance'}};
+  let emit;
+  const store = {subscribe(fn) { emit = () => fn({snapshot, snapshotStatus: {available: true, fresh: true}}); emit(); }, start() {}};
+  mountSimpleView({document, store, window: {agiwPrefs: {view: 'simple'}, addEventListener() {}},
+    now: () => 100, setInterval() {}, clearInterval() {},
+    fetch: async (_, options) => {
+      if (options.method === 'POST') writes.push(JSON.parse(options.body));
+      return {ok: true, json: async () => ({status: 'idle'})};
+    }});
+  await new Promise(resolve => setImmediate(resolve));
+  const body = document.getElementById('svBody');
+  const click = label => body.querySelectorAll('button').find(b => b.textContent === label).listeners.click[0]();
+  click('Unload m');
+  model.loadedInstanceIds = ['two'];
+  emit();
+  assert.match(body.textContent, /cancelled.*instance/i);
+  assert.equal(writes.length, 0);
+  click('Unload m');
+  await click('Confirm action');
+  assert.deepEqual(writes, [{action:'unload', modelId:'two', modelKey:'m'}]);
 });

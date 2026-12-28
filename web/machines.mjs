@@ -62,11 +62,11 @@ function hostLine(row) {
 
 /** Tiles in display order: this machine first, then the rest in the sample's order. */
 export function machineTiles(machines, self, {fresh = true, now} = {}) {
-  if (fleetState(machines, {now})) {
-    const lanes = fleetLanes(machines, {now});
-    return fleetMachines(machines, {now}).map(fact => {
+  if (fleetState(machines, {now, fresh})) {
+    const lanes = fleetLanes(machines, {now, fresh});
+    return fleetMachines(machines, {now, fresh}).map(fact => {
       const children = lanes.filter(lane => lane.parentId === fact.id);
-      const coverage = fleetSummary({schemaVersion: 1, facts: children}, {now});
+      const coverage = fleetSummary({schemaVersion: 1, facts: children}, {now, fresh});
       const laneCoverage = fleetMachineCoverage(fact, children);
       const unavailable = children.length > 0 && laneCoverage.counts.unavailable === children.length &&
         !fleetHostUp(fact);
@@ -76,7 +76,7 @@ export function machineTiles(machines, self, {fresh = true, now} = {}) {
         ['Completeness', fact.completeness || 'unknown'], ['Reason', fact.reason || 'Not reported'],
         ['Endpoints', coverage.text], ['Host / hardware health', 'Unknown; endpoint responses do not measure hardware']];
       for (const [label, field] of [['Models loaded', 'loadedCount'], ['Models busy', 'busyCount']])
-        facts.push([label, current && Number.isSafeInteger(evidence[field]) && evidence[field] >= 0 ? String(evidence[field]) : 'Unknown']);
+        facts.push([fact.lastKnown ? `${label} (last known)` : label, current && Number.isSafeInteger(evidence[field]) && evidence[field] >= 0 ? String(evidence[field]) : 'Unknown']);
       const reporting = children.filter(lane => laneRuntime(lane).known).length;
       facts.push(['Runtime readings', children.length ? `${reporting} of ${children.length} ${children.length === 1 ? 'lane reports' : 'lanes report'} runtime readings` : 'No lanes configured']);
       return {key: fact.id, title: fact.label || fact.id, host: fact.id,
@@ -310,8 +310,8 @@ export function paintMachines(document, snapshot, {fresh, now = Date.now() / 100
   const status = document.getElementById('machinesStatus');
   if (status) status.textContent = !snapshot ? 'Snapshot unavailable. Machines are unknown.' : fresh ? 'Live sample.' : 'Last sample, not live.';
   const map = el(document, 'pre', 'j-schematic j-peer-map');
-  const summary = fleetSummary(snapshot, {now});
-  const view = {label: summary.text, text: fleetMachines(snapshot, {now}).map(fact => `${fact.label} (${fact.id}) · ${fleetWord(fact)}`).join('\n') || summary.text};
+  const summary = fleetSummary(snapshot, {now, fresh});
+  const view = {label: summary.text, text: fleetMachines(snapshot, {now, fresh}).map(fact => `${fact.label} (${fact.id}) · ${fleetWord(fact)}`).join('\n') || summary.text};
   map.setAttribute('role', 'img');
   map.setAttribute('aria-label', view.label);
   map.textContent = `${summary.text}\n${view.text}`;

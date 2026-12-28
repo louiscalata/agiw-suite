@@ -134,6 +134,25 @@ def ico(pngs, out):
     out.write_bytes(struct.pack("<HHH", 0, 1, len(blobs)) + entries + b"".join(blob for _, _, blob in blobs))
 
 
+def publish_catalog(staged, appiconset, backup):
+    appiconset.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=appiconset.parent) as folder:
+        ready = pathlib.Path(folder) / appiconset.name
+        shutil.move(str(staged), str(ready))
+        if backup.exists():
+            shutil.rmtree(backup)
+        if appiconset.exists():
+            appiconset.rename(backup)
+        try:
+            ready.rename(appiconset)
+        except OSError:
+            if backup.exists():
+                backup.rename(appiconset)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--font", type=pathlib.Path)
@@ -170,6 +189,13 @@ def main():
         iconset = tmp / "AppIcon.iconset"
         staged = tmp / "AppIcon.appiconset"
         appiconset = ROOT / "wrapper-patch" / "app-icon" / "AppIcon.appiconset"
+        backup = appiconset.with_suffix(".appiconset.previous")
+        if appiconset.is_symlink() or backup.is_symlink():
+            raise OSError("Cannot call rmtree on a symbolic link")
+        if any(path.exists() and not path.is_dir() for path in (appiconset, backup)):
+            raise NotADirectoryError("Expected an icon catalog directory")
+        if backup.exists() and not appiconset.exists():
+            backup.rename(appiconset)
         images = []
         for base in (16, 32, 128, 256, 512):
             for scale in (1, 2):
@@ -187,9 +213,7 @@ def main():
         ]
         if not (staged / "Contents.json").is_file() or any(not (staged / name).is_file() for name in expected):
             raise SystemExit("icon catalog replacement is incomplete")
-        if appiconset.exists():
-            shutil.rmtree(appiconset)
-        shutil.move(str(staged), str(appiconset))
+        publish_catalog(staged, appiconset, backup)
         (BRAND / "macos").mkdir(exist_ok=True)
         subprocess.run(
             ["iconutil", "-c", "icns", str(iconset), "-o", str(BRAND / "macos" / "AppIcon.icns")], check=True

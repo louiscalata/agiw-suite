@@ -41,6 +41,9 @@ fn checkout(root: &Path, mode: &str, seed: u64) {
         fs::create_dir_all(root.join(set)).unwrap();
         fs::write(root.join(set).join("stale"), "remove me").unwrap();
     }
+    if mode == "interrupted" {
+        fs::rename(root.join(set), root.join(format!("{set}.previous"))).unwrap();
+    }
     fs::write(root.join("brand/agiw-mark.svg"), "old mark".repeat(128)).unwrap();
     fs::write(root.join("windows/other"), "unchanged").unwrap();
     if mode != "no-glyphs" {
@@ -153,6 +156,11 @@ fn run(reference: bool, mode: &str, args: &[&str], seed: u64) -> Outcome {
         fs::write(home.join(name), []).unwrap();
     }
     install(&home, mode);
+    let mode = if mode == "interrupted" {
+        "fail-render"
+    } else {
+        mode
+    };
     let exe = root.join("build-icons");
     let code = if reference {
         execute(
@@ -319,5 +327,16 @@ fn path_format_before_wordmark_failure() {
 fn glyph_subscript_errors() {
     for mode in ["list-glyphs", "string-glyphs", "null-ag"] {
         compare(mode, &[], 0, 1);
+    }
+}
+
+#[test]
+fn interrupted_catalog_swap_recovers_before_rendering() {
+    for reference in [false, true] {
+        let result = run(reference, "interrupted", &[], 0);
+        assert_eq!(result.code, 1, "{}", result.last);
+        assert!(result
+            .tree
+            .contains_key(Path::new("wrapper-patch/app-icon/AppIcon.appiconset/stale")));
     }
 }

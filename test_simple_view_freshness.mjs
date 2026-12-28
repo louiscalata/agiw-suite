@@ -143,10 +143,36 @@ test('destroy removes the view listener and ignores queued swaps and late events
   assert.equal(document.documentElement.dataset.view, 'advanced');
 });
 
-test('compact unload confirms in the face and does not submit control', () => {
-  assert.doesNotMatch(source, /submitModelControl/);
-  assert.doesNotMatch(source, /method:\s*['"]POST['"]/);
-  assert.doesNotMatch(source, /feedFresh:\s*true/);
+test('compact unload binds both identities and submits only once after confirmation', async () => {
+  const sample = snapshot(), writes = [];
+  const view = mount(async (path, options) => {
+    if (path === '/api/snapshot') return ok(sample);
+    if (options.method === 'POST') writes.push(JSON.parse(options.body));
+    return ok({status: 'idle'});
+  });
+  await flush();
+  const body = view.document.bodyNode;
+  const click = label => body.children[1].children.find(node => node.textContent === label).listeners.click[0];
+  const review = () => unloadButton(body).listeners.click[0]();
+  review();
+  click('Cancel')();
+  assert.doesNotMatch(body.textContent, /Unloading stops it/);
+  review();
+  const old = click('Confirm action');
+  sample.models[0].modelKey = 'second';
+  await view.document.tick(); await flush();
+  assert.match(body.textContent, /cancelled.*model/i);
+  await old();
+  review();
+  const changed = click('Confirm action');
+  Object.assign(sample.models[0], {id: 'new', instanceId: 'new', loadedInstanceIds: ['new']});
+  await changed();
+  assert.match(body.textContent, /cancelled.*instance/i);
+  assert.deepEqual(writes, []);
+  review();
+  const confirm = click('Confirm action');
+  await Promise.all([confirm(), confirm()]);
+  assert.deepEqual(writes, [{action: 'unload', modelId: 'new', modelKey: 'second'}]);
 });
 
 test('a rejected snapshot withdraws an eligible unload', async () => {
@@ -396,4 +422,24 @@ test('an expired unavailable source is historical rather than a current outage',
   assert.match(view.document.bodyNode.textContent, /Inventory is stale \(4 s old\)/);
   assert.doesNotMatch(view.document.bodyNode.textContent, /isn't answering|inventory is live/);
   assert.equal(unloadButton(view.document.bodyNode), undefined);
+});
+
+test('a different running operation clears the unload warning and invalidates its button', async () => {
+  let control = {status: 'idle'};
+  const writes = [];
+  const view = mount(async (path, options) => {
+    if (path === '/api/snapshot') return ok(snapshot());
+    if (options.method === 'POST') writes.push(options.body);
+    return ok(control);
+  });
+  await flush();
+  const body = view.document.bodyNode;
+  unloadButton(body).listeners.click[0]();
+  const confirm = body.children[1].children.find(node => node.textContent === 'Confirm action');
+  control = {status: 'running', action: 'load', modelId: 'second'};
+  await view.document.tick(); await flush();
+  assert.match(body.textContent, /LOAD\s+SECOND/);
+  assert.doesNotMatch(body.textContent, /Unloading stops it|Confirm action/);
+  await confirm.listeners.click[0]();
+  assert.deepEqual(writes, []);
 });

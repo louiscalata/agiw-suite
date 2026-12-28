@@ -23,9 +23,9 @@ const diagnostics = data => (Array.isArray(data?.collectorDiagnostics) ? data.co
     && finite(row.failedAt) && finite(new Date(row.failedAt * 1000).getTime()))
   .slice(-16).map(row => ({stage: row.stage, code: row.code, failedAt: row.failedAt}));
 
-export function projectEvidence(data, now) {
+export function projectEvidence(data, now, fresh = true) {
   if (!data) return null;
-  const contract = fleetState(data, {now});
+  const contract = fleetState(data, {now, fresh});
   return contract ? {...data, fleetState: contract} : {...data};
 }
 
@@ -44,7 +44,7 @@ export function localModelCounts(snapshot) {
   }
   const facts = snapshot.fleetState?.facts;
   const fact = Array.isArray(facts) && facts.find(item => item?.scope === 'machine' && item.evidence?.trust === 'local');
-  if (fact && (fact.state !== 'reported' || fact.completeness !== 'complete')) return null;
+  if (fact && (fact.lastKnown || fact.state !== 'reported' || fact.completeness !== 'complete')) return null;
   const machines = Array.isArray(snapshot.machines) ? snapshot.machines : [];
   const local = fact?.evidence ?? machines.find(item => item?.trust === 'local');
   const installed = new Set(), loaded = new Set();
@@ -91,8 +91,10 @@ export function createMonitorStore(options = {}) {
         fresh: finite(ageSeconds) && ageSeconds >= -FUTURE_CLOCK_TOLERANCE_SECONDS && ageSeconds <= (kind === 'snapshot' ? 3 : 30),
         error: channel.error};
     };
-    return {snapshot: projectEvidence(channels.snapshot.data, time), inference: projectEvidence(channels.inference.data, time),
-      snapshotStatus: status('snapshot'), inferenceStatus: status('inference'),
+    const snapshotStatus = status('snapshot'), inferenceStatus = status('inference');
+    return {snapshot: projectEvidence(channels.snapshot.data, time, snapshotStatus.fresh && !snapshotStatus.error),
+      inference: projectEvidence(channels.inference.data, time, inferenceStatus.fresh && !inferenceStatus.error),
+      snapshotStatus, inferenceStatus,
       transport: {streaming: source !== null && streamReady, connecting: source !== null && !streamReady, polling},
       diagnostics: [...channels.snapshot.collector, ...channels.inference.collector,
         ...Object.values(channels).map(channel => channel.error).filter(Boolean), ...(consumerError ? [consumerError] : [])]};

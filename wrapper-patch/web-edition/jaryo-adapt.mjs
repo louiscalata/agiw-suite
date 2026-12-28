@@ -21,7 +21,6 @@ export const PINS = {
 
 const TRANSPORT = [
   'var feedStopped=false,streamLastSnapshotAt=typeof streamLastSnapshotAt==="number"?streamLastSnapshotAt:0,streamNewestSampledAt=typeof streamNewestSampledAt==="number"?streamNewestSampledAt:-1,pollController=pollController||null;',
-  'var modelControlEpoch=0;',
   'function acceptSnapshot(data){if(Boolean(snapshot?.demo)!==Boolean(data?.demo)){modelControlError="";modelControlStatus=null;modelControlEpoch++;}snapshot=data;}',
   'function checkStreamHealth(){if(feedStopped||document.hidden||!feedStream)return;if(performance.now()-streamLastSnapshotAt<10000)return;streamFailed();}',
   'setInterval(checkStreamHealth,1000);',
@@ -358,6 +357,7 @@ export function adaptEdition(rules, upstream) {
   ensureEdit(app, appMap, 'new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();renderMonitorTabs();pollOnlineCodeAction();', '');
   // The replacement openStream reads streamRetry, which the helpers below declare.
   ensureEdit(app, appMap, 'new:ResizeObserver', 'openStream();', '');
+  ensureEdit(app, appMap, 'let:feedStream', 'feedStream=false', 'feedStream=null');
   ensureEdit(app, appMap, 'import:/monitor-store.mjs', "import {getMonitorStore} from '/monitor-store.mjs';",
     "import {getMonitorStore,localModelCounts} from '/monitor-store.mjs';");
   ensureEdit(app, appMap, 'function:localRuntimeCounts', "...(host==='windows'?['lane-inventory']:[])", '');
@@ -408,10 +408,11 @@ export function adaptEdition(rules, upstream) {
     "function activityComplete(){const sampled=snapshot?.activity?.sampledAt,age=sampled===undefined?0:Date.now()/1000-sampled;return fresh()&&Number.isFinite(age)&&age>=-1&&age<=3&&snapshot?.activity?.complete===true;}");
   ensureReplace(app, appMap, 'function:runtimeGraph', 'e77373f85b3dd60c9f67ee3bbfed5f4e609283f57182db88d1ade73e82bb72a7',
     "function runtimeGraph(){const rows=models().filter(m=>m.host!=='linux');const region=$('graphRegion');const layout=factoryLayout(rows.length,[],{viewportWidth:region.clientWidth||820,viewportHeight:region.clientHeight||640,sample:snapshot?.demo===true});layout.labels.forEach(addLabel);const root=addNode('runtime',snapshot?.demo===true?'Sample Mac':'This Mac',layout.runtime.x,layout.runtime.y,{root:true,hub:true,r:18,color:'#d7d7d7',subtitle:snapshot?.demo===true?'SAMPLE HUB':'LOCAL HUB',kind:'runtime',factory:true});rows.forEach((m,i)=>{const pos=layout.runtimeModels[i];if(!pos)return;const activity=modelActivity(m);const visual=modelStarSize(m);const subtitle=paused&&ACTIVE.has(m.state)?`At pause: ${STATE[m.state]}`:STATE[m.state]||'Unknown';const n=addNode(`model:${m.host}:${m.id}`,shortName(m.id),pos.x,pos.y,{color:visual.color,r:visual.radius,subtitle,kind:'model',model:m,visual,active:activity.active===true,auraPeriodMs:activity.periodMs,unknown:['unloaded','unknown','stale','loaded'].includes(m.state),factory:true});edge(root.id,n.id,n.color,n.unknown,(i%2?1:-1)*22);});}");
-  ensureReplace(app, appMap, 'function:pollModelControl', 'f523bd075d32f0ac72921729d17810e4c959ff19e3fc7baa9c4d00810f479518',
-    "async function pollModelControl(){const epoch=modelControlEpoch;try{const response=await fetch('/api/models/control',{cache:'no-store'});if(epoch!==modelControlEpoch||snapshot?.demo===true){if(snapshot?.demo===true){modelControlStatus=null;modelControlError='';}return;}if(!response.ok)throw new Error('Control status unavailable');const result=await response.json();if(epoch!==modelControlEpoch||snapshot?.demo===true){modelControlStatus=null;modelControlError='';return;}if(result&&typeof result.status==='string')modelControlStatus=result;else throw new Error('Control status unavailable');}catch(_){if(epoch===modelControlEpoch&&snapshot?.demo!==true&&modelControlStatus?.settlement!=='unconfirmed'&&modelControlStatus?.status!=='running')modelControlStatus={status:'unavailable'};}renderModelAction();}");
+  const poll = appMap.get('function:pollModelControl');
+  if (poll) ensureReplace(app, appMap, poll.key, '826bba82a9612d11a31cbb5eeff9277c70c263b5b6965c9652738399dd5f8b61',
+    poll.text.replace('if(modelControlPosting)', 'if(snapshot?.demo===true||modelControlPosting)'));
   ensureReplace(app, appMap, 'function:renderSummary', '4c164e7168de9e156d52acdd963c935b7580a27052122be34f8c34c00525bd4f',
-    "function renderSummary(){const counts=localRuntimeCounts(),known=counts.busyCount!==null,active=counts.busyCount,loadedCount=counts.loadedCount;$('activeCount').textContent=active??(counts.observedBusy?`at least ${counts.observedBusy}`:'—');$('loadedCount').textContent=loadedCount??'—';$('queuedCount').textContent='—';const copy=paused?{lead:'Local runtime',em:'view paused.',sub:'Resume to verify current activity.'}:clockMismatch()?{lead:'Local runtime',em:'clock mismatch.',sub:'Observer timestamp is ahead of this Mac clock.'}:runtimeCopy(fresh(),known,active,counts.inventoryLive,loadedCount,null);$('headline').replaceChildren(document.createTextNode(copy.lead),el('br'),el('em',null,copy.em));$('subline').textContent=copy.sub;if(!liveNow())$('subline').textContent+=` ${captureText()}.`;if(!snapshot?.sources)return;const sourcesLive=liveNow();$('sources').replaceChildren();snapshot.sources.forEach(s=>{const row=el('div','source');row.append(el('strong',null,s.label),el('span',null,s.state),el('small',null,s.detail||''));$('sources').append(row);});const liveSources=snapshot.sources.filter(s=>s.state==='live').length;$('sourceCount').textContent=snapshot?.demo===true?`${snapshot.sources.filter(s=>s.state==='live').length} illustrative live · ${snapshot.sources.filter(s=>s.state==='recorded').length} illustrative recorded`:sourcesLive?`${liveSources} live`:'live unknown';}");
+    "function renderSummary(){const counts=localRuntimeCounts(),inventory=liveNow()?localModelCounts(snapshot):null,known=!!inventory&&counts.busyCount!==null,active=known?counts.busyCount:null,loadedCount=inventory?.loaded??null;$('activeCount').textContent=active??'—';$('loadedCount').textContent=loadedCount??'—';$('queuedCount').textContent='—';const copy=paused?{lead:'Local runtime',em:'view paused.',sub:'Resume to verify current activity.'}:clockMismatch()?{lead:'Local runtime',em:'clock mismatch.',sub:'Observer timestamp is ahead of this Mac clock.'}:runtimeCopy(fresh(),known,active,!!inventory,loadedCount,null);$('headline').replaceChildren(document.createTextNode(copy.lead),el('br'),el('em',null,copy.em));$('subline').textContent=copy.sub;if(!liveNow())$('subline').textContent+=` ${captureText()}.`;const sourcesLive=liveNow();$('feedFreshness').textContent=paused?'View paused':sourcesLive?'Feed fresh':'Feed stale';if(!snapshot?.sources)return;$('sources').replaceChildren();snapshot.sources.forEach(s=>{const row=el('div','source'),stale=!sourcesLive&&!['error','unavailable'].includes(s.state);row.append(el('strong',null,s.label),el('span',null,stale?'stale':s.state),el('small',null,stale?'Current state unknown':s.detail||''));$('sources').append(row);});const liveSources=snapshot.sources.filter(s=>s.state==='live').length;$('sourceCount').textContent=snapshot?.demo===true?`${snapshot.sources.filter(s=>s.state==='live').length} illustrative live · ${snapshot.sources.filter(s=>s.state==='recorded').length} illustrative recorded`:sourcesLive?`${liveSources} live`:'live unknown';}");
   if (!rules.js['monitor-store.mjs']) {
     rules.js['monitor-store.mjs'] = {
       stripComments: true,
@@ -467,6 +468,13 @@ export function adaptEdition(rules, upstream) {
     }
   }
   const additions = [
+    ['aria-label="Fleet ledger"', 'aria-label="Local runtime"'],
+    ['Endpoint coverage unknown', 'Local runtime unknown'],
+    ['Waiting for lane evidence.', 'Waiting for local model observations.'],
+    ['aria-label="Lane counts"', 'role="group" aria-label="Local model counts"'],
+    ['<span>lanes answering</span>', '<span>busy models</span>'],
+    ['<span>configured lanes</span>', '<span>loaded models</span>'],
+    ['<span>unknown / stale lanes</span>', '<span>queued requests</span>'],
     ['<link rel="icon" href="/jaryo/marks/favicon.svg" type="image/svg+xml">\n', ''],
     ['<link rel="stylesheet" href="/jaryo.css">\n', ''],
     ['<script src="/jaryo.mjs" type="module"></script>\n', ''],
