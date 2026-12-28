@@ -82,6 +82,8 @@ def _get(url, timeout=TIMEOUT):
         if response.status < 200 or response.status >= 300:
             raise OSError("http_error")
         raw = response.read(1024 * 1024 + 1)
+    except UnicodeEncodeError as exc:
+        raise OSError(str(exc)) from exc
     except http.client.HTTPException as exc:
         raise OSError("bad_response") from exc
     finally:

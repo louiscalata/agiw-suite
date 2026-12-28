@@ -436,7 +436,14 @@ pub fn loopback_get_with<S: Read + Write>(
         if clock() >= start + timeout {
             return Err(ProbeError::new("timeout"));
         }
-        stream.write_all(request_text(port, &path)?.as_bytes())?;
+        let request = request_text(port, &path).map_err(|error| {
+            if error.code == "UNICODEENCODEERROR" {
+                ProbeError::new("unavailable")
+            } else {
+                error
+            }
+        })?;
+        stream.write_all(request.as_bytes())?;
         response(stream, limit, strict)
     })();
     if clock() >= start + timeout

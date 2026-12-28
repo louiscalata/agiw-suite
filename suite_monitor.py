@@ -18,9 +18,11 @@ from time import monotonic as _wait_clock
 import suite_lanes_local
 
 try:
+    import suite_lanes_frontier
     from suite_lanes_frontier import _lane as _frontier_lane
     from suite_lanes_frontier import collect_frontier_lanes, collect_tool_lanes
 except ImportError:
+    suite_lanes_frontier = None
 
     def _missing(now, config):
         return [], [], [{"lane": "frontier", "error": "collector missing"}]
@@ -60,6 +62,7 @@ _CACHE = {"at": 0.0, "value": None}
 _LOCK = threading.Lock()
 _COLLECT_TIMEOUT_SECONDS = 2.5
 _COLLECTING = (threading.Lock(), threading.Lock())
+_COLLECT_CANCEL = (threading.Event(), threading.Event())
 
 
 def load_config():
@@ -112,11 +115,15 @@ def collect_suite(now=None, config=None):
     collectors = (collect_tool_lanes, collect_frontier_lanes)
 
     def run_collector(index, collector):
+        if suite_lanes_frontier is not None:
+            suite_lanes_frontier.install_collect_cancel(_COLLECT_CANCEL[index])
         try:
             results[index] = collector(when, local_config)
         except Exception as exc:  # noqa: BLE001 - collector boundary
             failures[index] = exc
         finally:
+            if suite_lanes_frontier is not None:
+                suite_lanes_frontier.clear_collect_cancel()
             _COLLECTING[index].release()
             done[index].set()
 
@@ -127,6 +134,7 @@ def collect_suite(now=None, config=None):
     for index, worker in enumerate(workers):
         if not _COLLECTING[index].acquire(blocking=False):
             continue
+        _COLLECT_CANCEL[index].clear()
         try:
             worker.start()
         except BaseException:
@@ -138,6 +146,7 @@ def collect_suite(now=None, config=None):
             done[index].wait(max(0, deadline - time.monotonic()))
         lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
         if not done[index].is_set():
+            _COLLECT_CANCEL[index].set()
             errors.append({"lane": lane_id, "error": "collector timed out"})
             group = _TOOL_TIMEOUT_LANES if collector is collect_tool_lanes else _FRONTIER_TIMEOUT_LANES
             for spec in group:

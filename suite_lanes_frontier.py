@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import threading
 
 try:
     import tomllib
@@ -14,6 +15,22 @@ except ImportError:  # Python 3.9/3.10 compatibility
     tomllib = None
 from pathlib import Path
 from typing import Any
+
+_COLLECT_CANCEL = threading.local()
+
+
+def install_collect_cancel(event):
+    _COLLECT_CANCEL.event = event
+
+
+def clear_collect_cancel():
+    _COLLECT_CANCEL.event = None
+
+
+def collect_cancelled():
+    event = getattr(_COLLECT_CANCEL, "event", None)
+    return event is not None and event.is_set()
+
 
 _TAIL = 256 * 1024
 _SECRET = re.compile(
@@ -107,7 +124,12 @@ def _lane(
 
 def _files(path: Path, pattern: str = "*") -> list[Path]:
     try:
-        return sorted(path.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+        found = []
+        for item in path.glob(pattern):
+            if collect_cancelled():
+                return []
+            found.append(item)
+        return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError:
         return []
 
@@ -194,6 +216,9 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         except OSError:
             counts_complete = False
     for path in files[:500]:
+        if collect_cancelled():
+            counts_complete = False
+            break
         try:
             records = list(_records(path, report_invalid=True))
             start = None
@@ -569,6 +594,8 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
     starts = []
     recent_at = []
     for path in files[:1000]:
+        if collect_cancelled():
+            break
         try:
             mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc)
             checked += 1
@@ -711,6 +738,8 @@ def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
     files = _files(reports, "**/*") if reports.exists() else []
     recent = []
     for path in files[:100]:
+        if collect_cancelled():
+            break
         if not path.is_file():
             continue
         try:
