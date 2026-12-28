@@ -390,16 +390,26 @@ struct Controls: Sendable {
 
     private mutating func settle(_ reply: Reply?, plan: Plan, operation: Identity) -> ControlRequest? {
         let progress: Progress
+        let readable: Bool
         if let reply, reply.status == 200, let result = try? plan.progress(reply.data, operation: operation) {
             progress = result
+            readable = true
         } else {
             progress = .waiting("Outcome unknown. Waiting for readable status. No retry was sent.")
+            readable = false
         }
         switch progress {
         case .waiting(let status):
             if case .model = operation {
                 modelPolls += 1
                 // Allow the load and inventory verification windows.
+                if modelPolls >= 150 {
+                    finish(Self.unknown)
+                    return nil
+                }
+            } else {
+                // Repairs can outlast 150 s; bound only consecutive unreadable polls.
+                modelPolls = readable ? 0 : modelPolls + 1
                 if modelPolls >= 150 {
                     finish(Self.unknown)
                     return nil

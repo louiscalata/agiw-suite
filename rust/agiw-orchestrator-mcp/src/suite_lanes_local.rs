@@ -637,7 +637,7 @@ fn rates(raw: &str, metrics: &mut Value) -> Result<(), ProbeError> {
             name,
             "llamacpp:tokens_predicted_total"
                 | "llamacpp:tokens_predicted_seconds_total"
-                | "llamacpp:requests_processing"
+                | "llamacpp:requests_deferred"
                 | "llamacpp:n_busy_slots"
         ) {
             continue;
@@ -657,7 +657,7 @@ fn rates(raw: &str, metrics: &mut Value) -> Result<(), ProbeError> {
         match name {
             "llamacpp:tokens_predicted_total" => predicted = n,
             "llamacpp:tokens_predicted_seconds_total" => seconds = n,
-            "llamacpp:requests_processing" if metrics.get("queue") == Some(&Value::Null) => {
+            "llamacpp:requests_deferred" if metrics.get("queue") == Some(&Value::Null) => {
                 metrics.set("queue", n.map_or(Value::Null, Value::Float))
             }
             _ => {}
@@ -758,7 +758,7 @@ pub fn llama(
     let base = base.into();
     let mut metrics = empty_metrics();
     let mut probe = || -> Result<Value, ProbeError> {
-        fetch(&(base.clone() + "/health"))?;
+        let (_, health_code) = fetch(&(base.clone() + "/health"))?;
         let (props, _) = fetch(&(base.clone() + "/props"))?;
         let (slots, status) = fetch(&(base.clone() + "/slots"))?;
         let (raw, metrics_code) = match fetch(&(base.clone() + "/metrics")) {
@@ -767,14 +767,20 @@ pub fn llama(
             Err(e) => return Err(e),
         };
         let (busy, total) = match (&slots, status) {
-            (Value::Array(rows), 200) => (
-                Value::integer(
-                    rows.iter()
-                        .filter(|r| r.get("is_processing") == Some(&Value::Bool(true)))
-                        .count() as i128,
-                ),
-                Value::integer(rows.len() as i128),
-            ),
+            (Value::Array(rows), 200)
+                if rows
+                    .iter()
+                    .all(|r| matches!(r.get("is_processing"), Some(Value::Bool(_)))) =>
+            {
+                (
+                    Value::integer(
+                        rows.iter()
+                            .filter(|r| r.get("is_processing") == Some(&Value::Bool(true)))
+                            .count() as i128,
+                    ),
+                    Value::integer(rows.len() as i128),
+                )
+            }
             (Value::Object(_), 200) => (metric(&slots, "busy")?, metric(&slots, "total")?),
             _ => (Value::Null, Value::Null),
         };
@@ -809,6 +815,18 @@ pub fn llama(
         } else {
             None
         };
+        if health_code != 200 {
+            metrics.set("slots_busy", Value::Null);
+            metrics.set("slots_total", Value::Null);
+            return Ok(lane(
+                id,
+                now,
+                "unknown",
+                "health unavailable",
+                actual.or_else(|| model.map(PyStr::from)),
+                Some(std::mem::replace(&mut metrics, Value::Null)),
+            ));
+        }
         Ok(lane(
             id,
             now,

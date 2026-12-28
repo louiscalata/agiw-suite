@@ -142,7 +142,7 @@ def _llama(lane_id, base, now, model):
         "latency_ms": None,
     }
     try:
-        health, _ = _get(base + "/health")
+        _, health_code = _get(base + "/health")
         props, _ = _get(base + "/props")
         slots, code = _get(base + "/slots")
         try:
@@ -151,8 +151,9 @@ def _llama(lane_id, base, now, model):
             raw_metrics, metrics_code = None, 0
         busy = total = None
         if code == 200 and isinstance(slots, list):
-            total = len(slots)
-            busy = sum(1 for row in slots if isinstance(row, dict) and row.get("is_processing") is True)
+            if all(isinstance(row, dict) and type(row.get("is_processing")) is bool for row in slots):
+                total = len(slots)
+                busy = sum(1 for row in slots if row.get("is_processing") is True)
         elif code == 200 and isinstance(slots, dict):
             busy, total = _number(slots.get("busy")), _number(slots.get("total"))
         metrics["slots_busy"], metrics["slots_total"] = busy, total
@@ -160,7 +161,7 @@ def _llama(lane_id, base, now, model):
             predicted = generation_seconds = None
             for line in raw_metrics.splitlines():
                 match = re.match(
-                    r"^(llamacpp:tokens_predicted_total|llamacpp:tokens_predicted_seconds_total|llamacpp:requests_processing|llamacpp:n_busy_slots)\s+([0-9.eE+-]+)",
+                    r"^(llamacpp:tokens_predicted_total|llamacpp:tokens_predicted_seconds_total|llamacpp:requests_deferred|llamacpp:n_busy_slots)\s+([0-9.eE+-]+)",
                     line,
                 )
                 if match:
@@ -169,7 +170,7 @@ def _llama(lane_id, base, now, model):
                         predicted = value
                     if match.group(1) == "llamacpp:tokens_predicted_seconds_total":
                         generation_seconds = value
-                    if match.group(1) == "llamacpp:requests_processing" and metrics["queue"] is None:
+                    if match.group(1) == "llamacpp:requests_deferred" and metrics["queue"] is None:
                         metrics["queue"] = value
             if predicted is not None and generation_seconds:
                 metrics["tok_s"] = predicted / generation_seconds
@@ -193,6 +194,9 @@ def _llama(lane_id, base, now, model):
             metrics["tok_s"] = None
         actual = props.get("model_alias") or props.get("model") if isinstance(props, dict) else None
         actual = _clean(actual) if isinstance(actual, str) else model
+        if health_code != 200:
+            metrics["slots_busy"], metrics["slots_total"] = None, None
+            return _lane(lane_id, now, "unknown", "health unavailable", actual, metrics)
         return _lane(
             lane_id,
             now,

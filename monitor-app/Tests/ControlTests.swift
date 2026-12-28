@@ -75,6 +75,8 @@ struct ControlTests {
         try lostReplies(snapshot)
         try ownerActions(snapshot)
         try components(snapshot)
+        try jevUnreadablePolls(snapshot)
+        try longReadableOwnerPolls(snapshot)
         try automatic(snapshot)
         let short = input.replacingOccurrences(of: "7200", with: "2")
         let leased = try Snapshot.decode(Data(short.utf8))
@@ -244,6 +246,64 @@ struct ControlTests {
             expect(read.route == .jev && read.body == nil && scenario.receive(read, connected) == nil, "Jev settled")
             expect(scenario.controls.message?.contains(known ? "Connected" : "unknown") == true, "Jev attribution")
         }
+    }
+
+    private static func jevUnreadablePolls(_ snapshot: Snapshot) throws {
+        var scenario = Scenario(snapshot: snapshot)
+        let configured = reply(#"{"configured":true,"state":"idle","message":"Ready"}"#)
+        let check = try scenario.post(.jevCheck, configured, route: .jevCheck, json: #"{"action":"connection-check"}"#)
+        var next = scenario.receive(check, reply(#"{"configured":true,"state":"checking","message":"Checking"}"#, status: 202))
+        for _ in 0..<300 {
+            guard let poll = next else { break }
+            expect(poll.body == nil && poll.route == .jev, "status GET only")
+            next = scenario.receive(poll, nil)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "unreadable Jev polls stop without replaying the check")
+        let again = try require(scenario.controls.begin(.jevCheck, snapshot: snapshot, generation: 1, now: 100), "later control")
+        expect(again.body == nil && scenario.controls.busy, "controls accept a later review")
+        scenario.controls.cancel()
+    }
+
+    private static func longReadableOwnerPolls(_ snapshot: Snapshot) throws {
+        var scenario = Scenario(snapshot: snapshot)
+        let repair = try scenario.post(.repair(.local), owner, route: .repair, json: #"{"reviewed":true,"scope":"local"}"#)
+        let repairing = #"{"status":"running","message":"Repairing","action":"fix-local","operationId":1}"#
+        var next = scenario.receive(repair, reply(repairing, status: 202))
+        for _ in 0..<300 {
+            let poll = try require(next, "repair still waiting")
+            expect(poll.body == nil && poll.route == .repair, "repair status GET only")
+            next = scenario.receive(poll, reply(repairing))
+        }
+        expect(next != nil && scenario.controls.busy, "300 readable repair replies keep waiting")
+        for _ in 0..<150 {
+            let poll = try require(next, "unreadable repair poll")
+            expect(poll.body == nil && poll.route == .repair, "no repair action resent")
+            next = scenario.receive(poll, nil)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "150 unreadable repair polls finish as unknown")
+
+        let configured = reply(#"{"configured":true,"state":"idle","message":"Ready"}"#)
+        let check = try scenario.post(.jevCheck, configured, route: .jevCheck, json: #"{"action":"connection-check"}"#)
+        let checking = #"{"configured":true,"state":"checking","message":"Checking"}"#
+        next = scenario.receive(check, reply(checking, status: 202))
+        for _ in 0..<300 {
+            let poll = try require(next, "Jev still waiting")
+            expect(poll.body == nil && poll.route == .jev, "Jev status GET only")
+            next = scenario.receive(poll, reply(checking))
+        }
+        expect(next != nil && scenario.controls.busy, "300 readable Jev replies keep waiting")
+        for _ in 0..<150 {
+            let poll = try require(next, "unreadable Jev poll")
+            expect(poll.body == nil && poll.route == .jev, "no Jev action resent")
+            next = scenario.receive(poll, nil)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "150 unreadable Jev polls finish as unknown")
+        let again = try require(scenario.controls.begin(.jevCheck, snapshot: snapshot, generation: 1, now: 100), "later control")
+        expect(again.body == nil && scenario.controls.busy, "controls accept a later review")
+        scenario.controls.cancel()
     }
 
     private static func automatic(_ snapshot: Snapshot) throws {

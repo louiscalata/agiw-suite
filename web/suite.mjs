@@ -2,9 +2,14 @@ export const UNKNOWN = 'unknown';
 const FRESH_SECONDS = 15;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const timeMs = stamp => typeof stamp === 'number' ? stamp * 1000 : Date.parse(stamp || '');
+// Same 2 s future-clock lead as monitor-store.mjs; suite.mjs stays a standalone page module.
+const FUTURE_CLOCK_TOLERANCE_SECONDS = 2;
 const dateAge = (stamp, now) => {
   const time = timeMs(stamp);
-  return Number.isFinite(time) ? Math.max(0, (now - time) / 1000) : null;
+  if (!Number.isFinite(time)) return null;
+  const age = (now - time) / 1000;
+  // Up to 2 s ahead counts as age 0; a larger lead is unknown.
+  return age < -FUTURE_CLOCK_TOLERANCE_SECONDS ? null : Math.max(0, age);
 };
 const humanAge = seconds => seconds == null ? UNKNOWN : seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`;
 const humanDuration = seconds => seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : seconds < 86400 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m` : `${Math.floor(seconds / 86400)}d ${Math.floor(seconds % 86400 / 3600)}h`;
@@ -17,6 +22,13 @@ export function formatRetry(rateLimit, now, observedAt) {
   if (!rateLimit || rateLimit.limited == null) return UNKNOWN;
   const stamp = rateLimit.observed_at;
   const observed = timeMs(finite(stamp) ? stamp : stamp || observedAt);
+  if (rateLimit.limited && rateLimit.resets_at) {
+    const reset = Date.parse(rateLimit.resets_at);
+    if (Number.isFinite(reset)) {
+      const seconds = Math.max(0, Math.ceil((reset - now) / 1000));
+      return `429 retry ${humanDuration(seconds)}`;
+    }
+  }
   if (finite(rateLimit.retry_after_s)) {
     const start = Number.isFinite(observed) ? observed : now;
     const seconds = Math.max(0, Math.ceil((start + rateLimit.retry_after_s * 1000 - now) / 1000));
@@ -45,12 +57,12 @@ export function renderModel(json, now = Date.now(), feedStale = false) {
     const metrics = lane.metrics || {};
     const pair = (a, b) => a == null && b == null ? UNKNOWN : `${value(a, stale)}/${value(b, stale)}`;
     const orderedTier = rawOrder.findIndex(ids => Array.isArray(ids) && ids.includes(lane.id));
-    return {id: String(lane.id || UNKNOWN), tier: Number.isInteger(lane.tier) ? lane.tier : (orderedTier < 0 ? 'unassigned' : orderedTier), reason: value(lane.reason, false),
+    return {id: String(lane.id || UNKNOWN), tier: Number.isInteger(lane.tier) ? lane.tier : (orderedTier < 0 ? 'unassigned' : orderedTier), reason: value(lane.reason, stale),
       label: String(lane.label || lane.id || UNKNOWN), model: value(lane.model, stale), state: stale ? UNKNOWN : value(lane.state, false),
       tok: value(metrics.tok_s, stale), slots: pair(metrics.slots_busy, metrics.slots_total), queue: value(metrics.queue, stale),
       counts: pair(metrics.requests, metrics.errors), p95: value(metrics.p95_latency_s, stale),
       rate: stale ? UNKNOWN : formatRetry(lane.rate_limit, now, lane.observed_at),
-      usage: stale || lane.usage == null ? UNKNOWN : [lane.usage.runs_started_24h == null ? null : `${lane.usage.runs_started_24h} runs/24h`, lane.usage.used_percent == null ? null : `${lane.usage.used_percent}% used`].filter(Boolean).join(' · ') || UNKNOWN,
+      usage: stale || lane.usage == null ? UNKNOWN : [lane.usage.runs_started_24h == null ? null : `${lane.usage.runs_started_24h} runs/24h`, lane.usage.calls_24h == null ? null : `${lane.usage.calls_24h} calls/24h`, lane.usage.used_percent == null ? null : `${lane.usage.used_percent}% used`].filter(Boolean).join(' · ') || UNKNOWN,
       age: humanAge(age == null ? null : Math.floor(age)), stale,
       recent: Array.isArray(lane.recent) ? lane.recent : []};
   });

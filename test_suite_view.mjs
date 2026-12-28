@@ -20,6 +20,13 @@ test('retry countdown uses observed_at and clamps at zero', () => {
   assert.equal(formatRetry({limited:true, retry_after_s:2, observed_at:'2026-11-30T20:00:00Z'}, now), '429 retry 0s');
 });
 
+test('limited retry prefers resets_at over a remaining interval counted from observation', () => {
+  const at = Date.parse('2026-12-01T12:08:00Z');
+  assert.equal(formatRetry({
+    limited: true, retry_after_s: 120, resets_at: '2026-12-01T12:10:00Z', observed_at: '2026-12-01T12:00:00Z',
+  }, at), '429 retry 2m');
+});
+
 test('retry countdown accepts Unix seconds on the limit or its lane, including zero', () => {
   const rate = {limited:true, retry_after_s:60};
   const seconds = now / 1000 - 5;
@@ -166,6 +173,51 @@ test('stale feed hides all readings and stale lane chip state', () => {
   assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').model, 'unknown');
   assert.equal(view.lanes.find(lane => lane.id === 'agiw-suite').state, 'unknown');
   assert.equal(view.tiers[0].lanes[0].state, 'unknown');
+});
+
+test('expired suite readings hide the previous reason with the metrics', () => {
+  const data = {generated_at: 84, lanes: [{id: 'x', observed_at: 84, state: 'up',
+    reason: 'health ok; 0/2 slots busy', metrics: {slots_busy: 0, slots_total: 2}}]};
+  const lane = renderModel(data, 100000).lanes[0];
+  assert.equal(lane.stale, true);
+  assert.equal(lane.state, 'unknown');
+  assert.equal(lane.slots, 'unknown/unknown');
+  assert.equal(lane.reason, 'unknown');
+});
+
+test('future producer timestamps beyond clock skew stay unknown', () => {
+  const data = {generated_at: 3600, lanes: [{id: 'x', observed_at: 3600, state: 'up',
+    reason: 'health ok; 0/2 slots busy', metrics: {slots_busy: 0, slots_total: 2}}]};
+  const lane = renderModel(data, 100000).lanes[0];
+  assert.equal(lane.stale, true);
+  assert.equal(lane.state, 'unknown');
+  assert.equal(lane.slots, 'unknown/unknown');
+  assert.equal(lane.age, 'unknown');
+});
+
+test('producer timestamps up to 2 s ahead count as age 0', () => {
+  const reading = stamp => ({generated_at: stamp, lanes: [{id: 'x', observed_at: stamp, state: 'up',
+    reason: 'health ok; 0/2 slots busy', metrics: {slots_busy: 0, slots_total: 2}}]});
+  for (const stamp of [100.05, 102]) {
+    const lane = renderModel(reading(stamp), 100000).lanes[0];
+    assert.equal(lane.stale, false);
+    assert.equal(lane.state, 'up');
+    assert.equal(lane.age, '0s');
+  }
+  const ahead = renderModel(reading(102.001), 100000).lanes[0];
+  assert.equal(ahead.stale, true);
+  assert.equal(ahead.state, 'unknown');
+  assert.equal(ahead.age, 'unknown');
+});
+
+test('measured calls_24h render as calls per 24 hours', () => {
+  const data = {...fixture, lanes: fixture.lanes.map(lane => lane.id === 'astra'
+    ? {...lane, usage: {calls_24h: 7}} : lane)};
+  assert.equal(renderModel(data, now).lanes.find(lane => lane.id === 'astra').usage, '7 calls/24h');
+  assert.equal(renderModel({...data, lanes: data.lanes.map(lane => lane.id === 'astra'
+    ? {...lane, usage: {calls_24h: 0}} : lane)}, now).lanes.find(lane => lane.id === 'astra').usage, '0 calls/24h');
+  assert.equal(renderModel({...data, lanes: data.lanes.map(lane => lane.id === 'astra'
+    ? {...lane, usage: {calls_24h: null}} : lane)}, now).lanes.find(lane => lane.id === 'astra').usage, 'unknown');
 });
 
 test('live null-heavy samples retain usage counters without inventing metrics', () => {
