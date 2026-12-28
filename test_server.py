@@ -115,6 +115,64 @@ def snapshot(state="idle", sampled=None):
 
 
 class StoreTest(unittest.TestCase):
+    def test_remote_mac_uses_peer_window(self):
+        from machine_state import machines_summary
+        from server import host_liveness, row_is_live
+
+        data = snapshot(sampled=100)
+        data["sources"][0]["ageSeconds"] = 4
+        peer = {
+            "source": {"host": "other", "platform": "mac", "trust": "authenticated", "state": "live"},
+            "feed": {"health": "ok", "ageSeconds": 4},
+        }
+        live = host_liveness(machines_summary(data, [peer]))
+        self.assertEqual((live["mac"]["state"], live["mac"]["freshForSeconds"]), ("unknown", 3))
+        self.assertEqual((live["other"]["state"], live["other"]["freshForSeconds"]), ("up", peer_feed.FRESH_SECONDS))
+        for age, expected in ((4, True), (30, True), (31, False)):
+            self.assertIs(row_is_live({"host": "other", "platform": "mac", "ageSeconds": age}, live), expected)
+
+    def test_partial_refresh_preserves_inventory_clock(self):
+        from live_feed import LiveFeed
+        from machine_state import machines_summary
+
+        data = snapshot(sampled=100)
+        data["machines"] = machines_summary(data, [])
+        store = SnapshotStore()
+        store.publish(data)
+        store.publish(LiveFeed().overlay(data, [], now=101), partial=True)
+        with patch("server.time.time", return_value=103):
+            self.assertTrue(store.read()["activityKnown"])
+        with patch("server.time.time", return_value=104):
+            result = store.read()
+        self.assertFalse(result["activityKnown"])
+        self.assertEqual(result["models"][0]["state"], "unknown")
+        self.assertIsNone(result["models"][0]["loaded"])
+        self.assertEqual(result["history"][-1]["loaded"], 1)
+        self.assertEqual(store.snapshot["models"][0]["state"], "idle")
+
+        empty = snapshot(sampled=100)
+        empty["models"] = []
+        store.publish(LiveFeed().overlay(empty, [], now=101), partial=True)
+        with patch("server.time.time", return_value=104):
+            self.assertFalse(store.read()["activityKnown"])
+
+    def test_read_expires_models_on_each_hosts_own_clock(self):
+        from machine_state import machines_summary
+
+        data = snapshot(sampled=100)
+        peer = {
+            "source": {"host": "other", "platform": "mac", "trust": "authenticated", "state": "live"},
+            "feed": {"health": "ok", "ageSeconds": 0},
+        }
+        data["machines"] = machines_summary(data, [peer])
+        data["models"].append(dict(data["models"][0], host="other", platform="mac", source="peer"))
+        store = SnapshotStore()
+        store.publish(data)
+        with patch("server.time.time", return_value=104):
+            self.assertEqual([row["state"] for row in store.read()["models"]], ["unknown", "idle"])
+        with patch("server.time.time", return_value=131):
+            self.assertEqual([row["state"] for row in store.read()["models"]], ["unknown", "unknown"])
+
     def test_peer_named_windows_telemetry_keeps_the_pc_report(self):
         live = {"host": "pc-one", "health": "ok", "ageSeconds": 1}
         source_id = "windows:11111111-1111-4111-8111-111111111111-telemetry"
@@ -267,6 +325,22 @@ class StoreTest(unittest.TestCase):
         store.publish(data)
         self.assertIsNone(store.read()["history"][-1]["active"])
         self.assertIsNone(store.read()["history"][-1]["loaded"])
+
+    def test_cli_residency_without_activity_only_confirms_loaded_count(self):
+        from machine_state import local_summary
+        from telemetry import _parse_lms
+
+        data = snapshot()
+        data["models"] = _parse_lms({"models": [{"identifier": "model-a"}]}, data["sampledAt"])
+        data["machines"] = [local_summary(data)]
+        data["components"] = [{"id": "nisi", "state": "partial"}]
+        store = SnapshotStore()
+        store.publish(data)
+        sample = store.read()
+        self.assertEqual(sample["history"][-1]["loaded"], 1)
+        self.assertIsNone(sample["history"][-1]["active"])
+        self.assertFalse(sample["activityKnown"])
+        self.assertEqual(sample["components"][0]["state"], "unknown")
 
     def test_live_cli_with_unknown_row_activity_is_not_confident_zero(self):
         store = SnapshotStore()

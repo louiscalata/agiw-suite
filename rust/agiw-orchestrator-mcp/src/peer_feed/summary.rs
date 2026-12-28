@@ -123,7 +123,9 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
         }
         models.push(row);
     }
-    let complete = field(doc, "modelsComplete") != &Bool(false)
+    let complete = doc
+        .get("modelsComplete")
+        .map_or(platform_key(doc) == "platform", |v| v == &Bool(true))
         && models.len() == raw.len()
         && (platform_key(doc) != "platform"
             || field(doc, "modelsTotal") == &Value::integer(models.len() as i128));
@@ -156,8 +158,10 @@ fn summarize_gpus(doc: &Value) -> FeedResult<Value> {
 }
 
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
-fn health(doc: &Value) -> Option<&str> {
-    string(field(doc, "health")).filter(|word| matches!(*word, "ok" | "degraded" | "down"))
+fn health<'a>(doc: &'a Value, platform: &str) -> Option<&'a str> {
+    string(field(doc, "health")).filter(|word| {
+        matches!(*word, "ok" | "degraded" | "down") || (platform == "windows" && *word == "unknown")
+    })
 }
 
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
@@ -185,7 +189,7 @@ pub fn summary(doc: &Value, via: &str, now: f64, platform: &str) -> FeedResult<V
             "host",
             Value::string(text(field(doc, "host"), 63).unwrap_or_default()),
         ),
-        ("health", health(doc).map_or(Null, Value::string)),
+        ("health", health(doc, platform).map_or(Null, Value::string)),
         ("observedAt", field(doc, "observedAt").clone()),
         ("ageSeconds", Float(rounded(age.max(0.0)))),
         ("models", models),
@@ -316,7 +320,7 @@ fn project_document(
         mutable_field(&mut row, "source").set("observedAt", stamp.clone());
         return row;
     }
-    if health(doc).is_none() {
+    if health(doc, actual).is_none() {
         return feed_failure(actual, reported, "schema_invalid", None);
     }
     let Ok(mut feed) = summary(

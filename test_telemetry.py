@@ -2102,6 +2102,8 @@ class WindowsJobsJournalTests(unittest.TestCase):
         self.assertFalse(cache.get("probeRunning"))
 
     def test_fresh_degraded_worker_is_reported_not_inconclusive(self):
+        from server import SnapshotStore
+
         payload = {
             "ok": False,
             "reason": "worker status degraded",
@@ -2136,7 +2138,16 @@ class WindowsJobsJournalTests(unittest.TestCase):
         self.assertIn("configured lanes", worker["detail"])
         for port in ("1234", "1235", "1236", "1245"):
             self.assertNotIn(port, worker["detail"])
-        self.assertEqual(source["state"], "error")
+        for condition in ("degraded", "stopped"):
+            with (
+                mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", dict(cache, workerCondition=condition)),
+                mock.patch.object(telemetry, "_WINDOWS_WORKER_CANCEL", is_set=lambda: True),
+            ):
+                worker, source = telemetry._windows_worker(time.time())
+            self.assertEqual(source["state"], "recorded")
+            store = SnapshotStore()
+            store.publish({"sampledAt": time.time(), "windowsWorker": worker, "sources": [source]})
+            self.assertEqual(store.read()["windowsWorker"]["state"], condition)
         payload["reason"] = "queue I/O unavailable or timed out"
         with (
             mock.patch.object(telemetry, "_windows_worker_reader_blocked", return_value=False),

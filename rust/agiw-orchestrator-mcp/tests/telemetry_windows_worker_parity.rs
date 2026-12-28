@@ -1131,3 +1131,14 @@ fn windows_worker_parity() {
     }
     guard(&seen);
 }
+
+#[test]
+fn monitor_records_negative_heartbeats() {
+    for state in ["degraded", "stopped"] {
+        let mut cache = stock(Value::Float(0.), Value::Float(99.), None);
+        cache.set("workerCondition", Value::string(state));
+        let (worker, source) = windows_worker_projection(&cache, false, 100.);
+        assert_eq!(worker.get("state"), Some(&Value::string(state)));
+        assert_eq!(source.get("state"), Some(&Value::string("recorded")));
+    }
+}

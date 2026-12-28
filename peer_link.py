@@ -1269,8 +1269,9 @@ def _project_models(doc: dict, out: dict) -> None:
     # The publisher's uncapped model count, so a reader can tell a whole list from a capped one.
     if type(doc.get("modelsTotal")) is int and 0 <= doc["modelsTotal"] <= 1 << 16:
         out["modelsTotal"] = doc["modelsTotal"]
-    if type(doc.get("loadedListComplete")) is bool:
-        out["loadedListComplete"] = doc["loadedListComplete"] and len(doc["models"]) <= MAX_MODELS
+    for key in ("modelsComplete", "loadedListComplete"):
+        if type(doc.get(key)) is bool:
+            out[key] = doc[key] and len(doc["models"]) <= MAX_MODELS
     for model in doc["models"][:MAX_MODELS]:
         row = {"id": model["id"][:256], "loadedState": model["loadedState"]}
         for key in ("host", "activity", "lane", "servedModel"):

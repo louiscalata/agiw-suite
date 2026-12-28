@@ -313,6 +313,8 @@ class SuiteMonitorTests(unittest.TestCase):
                 "\n".join(
                     [
                         json.dumps({"lane": "unknown"}),
+                        json.dumps({"lane": "jev", "at": "99", "task": "x" * 65536, "outcome": "ok"}),
+                        json.dumps({"lane": "jev", "at": "01", "task": "after", "outcome": "ok"}),
                         json.dumps({"lane": "jev", "at": 3, "task": "t", "outcome": "ok"}),
                         "[]",
                     ]
@@ -326,8 +328,9 @@ class SuiteMonitorTests(unittest.TestCase):
                 mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
             ):
                 result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": str(path)})
-        self.assertEqual(result["pipeline"]["routes"], [])
-        self.assertEqual(len(result["errors"]), 3)
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(result["errors"][0]["count"], 4)
+        self.assertEqual([row["task"] for row in result["pipeline"]["routes"]], ["after"])
 
     def test_cache_is_stamped_when_collection_finishes(self):
         clock = {"now": 100.0}

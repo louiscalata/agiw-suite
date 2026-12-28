@@ -560,3 +560,71 @@ fn malformed_snapshot_parity() {
     }
     assert_eq!(cases, 139);
 }
+
+#[test]
+fn monitor_history_counts_cli_residency_without_activity() {
+    let mut data = decode(
+        r#"{"sampledAt":100,"sources":[{"id":"lms-ps","state":"live"}],"models":[{"host":"mac","id":"m","state":"loaded","loaded":true,"source":"lms-ps","ageSeconds":0}]}"#,
+    );
+    let machines =
+        agiw_orchestrator_mcp::machine_state::machines_summary(&data, &Array(vec![])).unwrap();
+    data.set("machines", machines);
+    data.set("components", decode(r#"[{"id":"nisi","state":"partial"}]"#));
+    let store = SnapshotStore::with_clock(|| 100.);
+    store.publish(&data, false).unwrap();
+    let result = store.read().unwrap().unwrap();
+    let point = &array(get(&result, "history"))[0];
+    assert_eq!(get(point, "active"), &Null);
+    assert_eq!(get(point, "loaded"), &num(1));
+    assert_eq!(
+        get(&array(get(&result, "components"))[0], "state"),
+        &s("unknown")
+    );
+}
+
+#[test]
+fn monitor_remote_mac_has_peer_window() {
+    let data =
+        decode(r#"{"sampledAt":100,"sources":[{"id":"lms-ps","state":"live","ageSeconds":4}]}"#);
+    let peers = decode(
+        r#"[{"feed":{"health":"ok","ageSeconds":4},"source":{"host":"other","platform":"mac","state":"live","trust":"authenticated"}}]"#,
+    );
+    let machines = agiw_orchestrator_mcp::machine_state::machines_summary(&data, &peers).unwrap();
+    let live = host_liveness(array(&machines)).unwrap();
+    assert_eq!(get(get(&live, "mac"), "state"), &s("unknown"));
+    assert_eq!(get(get(&live, "mac:other"), "state"), &s("up"));
+    assert_eq!(get(get(&live, "other"), "freshForSeconds"), &Float(30.));
+}
+
+#[test]
+fn monitor_overlay_does_not_refresh_models() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let now = Arc::new(AtomicUsize::new(103));
+    let clock = now.clone();
+    let store = SnapshotStore::with_clock(move || clock.load(Ordering::Relaxed) as f64);
+    let data = decode(
+        r#"{"sampledAt":101,"fullSampledAt":100,"sources":[{"id":"lms-ps","state":"live","ageSeconds":1}],"models":[{"host":"mac","id":"m","state":"idle","loaded":true,"source":"lms-ps","ageSeconds":1}]}"#,
+    );
+    store.publish(&data, true).unwrap();
+    assert_eq!(
+        get(&store.read().unwrap().unwrap(), "activityKnown"),
+        &Bool(true)
+    );
+    now.store(104, Ordering::Relaxed);
+    let result = store.read().unwrap().unwrap();
+    assert_eq!(get(&result, "activityKnown"), &Bool(false));
+    let model = &array(get(&result, "models"))[0];
+    assert_eq!(get(model, "state"), &s("unknown"));
+    assert_eq!(get(model, "loaded"), &Null);
+
+    let mut empty = data;
+    empty.set("models", Array(vec![]));
+    store.publish(&empty, true).unwrap();
+    assert_eq!(
+        get(&store.read().unwrap().unwrap(), "activityKnown"),
+        &Bool(false)
+    );
+}
