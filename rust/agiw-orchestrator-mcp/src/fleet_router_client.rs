@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::fleet::{expected_model, model_ready};
 use crate::fleet_jev::Judge;
 use crate::fleet_routing_plan::{RoutePlan, WorkerEvidence};
 use crate::fleet_state::FleetError;
@@ -180,15 +181,6 @@ fn preanalyze_error(error: FleetError) -> JevError {
     }
 }
 
-// agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
-fn expected_model(row: &Value) -> Option<PyStr> {
-    match row.get("model") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(_) => Some(PyStr::new()),
-    }
-}
-
 impl<'a, T: Transport> FleetRouterClient<'a, T> {
     // agiw/fleet_router_client.py: def probe(self)
     pub fn probe(&mut self) -> Result<(HashMap<String, WorkerEvidence>, f64), RunError> {
@@ -197,7 +189,7 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             return Err(RunError::Raised("TypeError"));
         };
         let mut workers = HashMap::new();
-        for (name, _) in rows {
+        for (name, row) in rows {
             let Some(name) = name.as_str() else {
                 return Err(RunError::Raised("TypeError"));
             };
@@ -226,7 +218,7 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
                 name.to_owned(),
                 WorkerEvidence {
                     observed_at: now,
-                    local_model_ready: ready.get("model_ready") == Some(&Value::Bool(true)),
+                    local_model_ready: model_ready(&ready, expected_model(row).as_ref()),
                     authenticated: true,
                     lease_available: !busy,
                     busy: *busy,
@@ -334,6 +326,9 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
         let row = row(self.workers, name)?;
         if !matches!(row, Value::Object(_)) {
             return Err(RunError::Raised("AttributeError"));
+        }
+        if let Some(model) = row.get("model").filter(|v| **v != Value::Null) {
+            body.set("expected_model", model.clone());
         }
         if let Some(value) = row
             .get("model_timeout_s")

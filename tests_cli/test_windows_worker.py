@@ -128,6 +128,16 @@ class WorkerTests(unittest.TestCase):
             self.assertTrue(data.startswith(b"HTTP/1.1 401"), data[:40])
             self.assertIn(b"Connection: close", data)
 
+    def test_expected_model_checked_before_execution(self):
+        execute = Mock(side_effect=self.fake_success())
+        worker = self.worker(execute=execute, probe=lambda: (["fixture-model", "other"], "local"))
+        worker.validate_job(dict(self.job(), unknown_field=True))
+        worker.validate_job(dict(self.job(), expected_model="fixture-model"))
+        with self.assertRaisesRegex(ww.Refused, "MODEL_MISMATCH"):
+            worker.run_job(dict(self.job(), expected_model="other"))
+        execute.assert_not_called()
+        self.assertEqual(worker.ready()["model"], "fixture-model")
+
     def test_ready_endpoint(self):
         worker = self.worker(probe=lambda: (["fixture-model", "other"], "llama-server"))
         base = self.start_server(worker)

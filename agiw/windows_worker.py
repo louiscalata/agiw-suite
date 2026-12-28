@@ -246,6 +246,7 @@ class Worker:
             "worker_id": self.worker_id,
             "commit": self._commit,
             "commit_source": "git" if self._commit is not None else "unavailable",
+            "model": self.model,
             "model_ready": self.model in models,
             "models": models,
             "busy": self.busy,
@@ -275,6 +276,8 @@ class Worker:
         route = _validated_route(job.get("route"), self.worker_id, job.get("program"))
         if job.get("program") not in PROGRAMS:
             raise Refused("PROGRAM_REFUSED")
+        if "expected_model" in job and job["expected_model"] != self.model:
+            raise Refused("MODEL_MISMATCH")
         self._validate_repo_patch_job(job)
         if job.get("model_timeout_s") is not None:
             try:

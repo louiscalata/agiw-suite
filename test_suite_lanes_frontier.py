@@ -402,6 +402,18 @@ class FrontierTests(unittest.TestCase):
                 self.assertEqual(found["codex-free-pool"]["usage"]["calls_24h"], expected)
                 self.assertEqual(found["gemini-neon"]["usage"]["calls_24h"], expected)
 
+    def test_damaged_session_record_makes_count_unknown(self):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        old = '{"timestamp":"2020-01-01T00:00:00Z"}\n'
+        recent = json.dumps({"timestamp": self.now.isoformat(), "type": "session_meta"})
+        for suffix, state in (('{"type":"session_meta","timestamp":"', "unknown"), ("broken\n" + recent, "up")):
+            with self.subTest(state=state):
+                session.write_text(old + suffix, encoding="utf-8")
+                lane, _ = lanes._codex(self.config(), self.now, [])
+                self.assertIsNone(lane["usage"]["runs_started_24h"])
+                self.assertEqual(lane["state"], state)
+
     def test_truncated_current_session_is_unknown(self):
         path = self.home / ".codex/sessions/current.jsonl"
         path.parent.mkdir(parents=True)

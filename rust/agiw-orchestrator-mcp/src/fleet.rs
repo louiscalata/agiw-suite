@@ -25,6 +25,7 @@ pub const ROUTER_CONFIG: &str = "preview-pilot/fleet-workers.json";
 pub struct Worker {
     pub name: String,
     pub url: PyStr,
+    pub model: Option<PyStr>,
     pub token: Vec<u8>,
 }
 
@@ -395,6 +396,7 @@ pub(crate) fn load_workers_with(
         )?;
         workers.push(Worker {
             name: name.to_owned(),
+            model: expected_model(row),
             url,
             token,
         });
@@ -407,6 +409,33 @@ fn latin_1(text: &str) -> Option<Vec<u8>> {
     text.chars()
         .map(|c| u8::try_from(u32::from(c)).ok())
         .collect()
+}
+
+// agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
+pub(crate) fn expected_model(row: &Value) -> Option<PyStr> {
+    match row.get("model") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => Some(PyStr::new()),
+    }
+}
+
+pub(crate) fn model_ready(ready: &Value, expected: Option<&PyStr>) -> bool {
+    if ready.get("model_ready") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    let Some(expected) = expected else {
+        return true;
+    };
+    // Older workers expose only the loaded models.
+    let actual = match ready.get("model") {
+        Some(model) => model.as_pystr(),
+        None => match ready.get("models") {
+            Some(Value::Array(ids)) if ids.len() == 1 => ids[0].as_pystr(),
+            _ => None,
+        },
+    };
+    !expected.is_empty() && actual == Some(expected)
 }
 
 // agiw-suite, agiw/fleet_router_client.py: FleetRouterClient.probe(self) one worker
@@ -452,7 +481,7 @@ pub fn probe(worker: &Worker) -> Option<Evidence> {
         return None;
     };
     Some(Evidence {
-        model_ready: ready.get("model_ready") == Some(&Value::Bool(true)),
+        model_ready: model_ready(&ready, worker.model.as_ref()),
         busy: *busy,
     })
 }

@@ -286,6 +286,7 @@ fn submit(port: u16, job: &Value) -> TcpStream {
 // windows_worker.py: def ready(self)
 fn ready(port: u16, model: &TcpListener, busy: bool) -> Value {
     let stream = send(port, "GET /v1/ready", AUTH, "0", b"");
+    reply(incoming(model, "GET /health"), r#"{"status":"ok"}"#);
     reply(incoming(model, "GET /v1/models"), MODELS);
     let mut data = response(stream, 200);
     assert_eq!(data.get("busy"), Some(&Value::Bool(busy)));
@@ -732,6 +733,7 @@ fn model_timeout_and_fallback() {
     let (mut program, rs) = server(&home.0, true, endpoint, &[]);
     let [expected, actual] = [py, rs].map(|port| {
         let stream = send(port, "GET /v1/ready", AUTH, "0", b"");
+        reply(incoming(&model, "GET /health"), r#"{"status":"ok"}"#);
         let stalled = incoming(&model, "GET /v1/models");
         let fallback = incoming(&model, "GET /api/v0/models");
         drop(stalled);

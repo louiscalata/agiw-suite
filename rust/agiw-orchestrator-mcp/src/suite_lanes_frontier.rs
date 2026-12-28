@@ -359,11 +359,13 @@ fn parse_row(line: &[u8], frames: usize) -> Result<Option<Value>, Failure> {
 }
 
 // suite_lanes_frontier.py: def _parsed(lines)
+fn ledger_lines(bytes: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    bytes.split(|&b| matches!(b, b'\r' | b'\n'))
+}
+
 fn parsed(bytes: &[u8]) -> impl DoubleEndedIterator<Item = Result<Value, Failure>> + '_ {
-    // CPython 3.13 has two fewer recursion slots inside _parsed than in
-    // _ledger_rows. Empty lines, including the second half of CRLF, are skipped.
-    bytes
-        .split(|&b| matches!(b, b'\r' | b'\n'))
+    // CPython 3.13 has two fewer recursion slots inside _parsed than in _ledger_rows.
+    ledger_lines(bytes)
         .filter(|line| !line.is_empty())
         .filter_map(|line| parse_row(line, 2).transpose())
 }
@@ -620,7 +622,21 @@ pub fn codex_from_files(
         let mut outcome_at = None;
         let mut cwd = Null;
         // Python parses the entire tail before updating any rate evidence.
-        let records = match records(source) {
+        let bytes = read_tail(source).unwrap_or_default();
+        let rows = ledger_lines(&bytes).enumerate().filter_map(|(i, line)| {
+            if line.trim_ascii().is_empty() {
+                return None;
+            }
+            let row = parse_row(line, 2);
+            // A bounded read can start mid-record.
+            if matches!(row, Ok(None))
+                && !(i == 0 && source.metadata().is_ok_and(|m| m.len() > TAIL))
+            {
+                counts_complete = false;
+            }
+            row.transpose()
+        });
+        let records = match rows.collect::<Result<Vec<_>, _>>() {
             Ok(records) => records,
             Err((class, message)) => {
                 counts_complete = false;

@@ -1920,7 +1920,54 @@ def _docker_match(base: str, args: list[str]) -> Optional[tuple[str, str]]:
     return None
 
 
-def _match_simple(tokens: list[str], depth: int, expand: bool) -> Optional[tuple[str, str]]:
+def _env_words(text: str) -> list[str]:
+    """Split env -S escapes without looking up environment variables."""
+    words, word = [], []
+    quote = ""
+    started = False
+    chars = iter(text)
+    escapes = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "_": " "}
+    for ch in chars:
+        if ch == "\\":
+            ch = next(chars, "")
+            if not ch:
+                raise ValueError("incomplete env escape")
+            if quote == "'" and ch not in ("'", "\\"):
+                word.append("\\")
+            elif not quote and ch == "c":
+                break
+            elif not quote and ch == "_":
+                ch = " "
+            else:
+                word.append(escapes.get(ch, ch))
+                started = True
+                continue
+        elif ch == quote:
+            quote = ""
+            continue
+        elif not quote and ch in "'\"":
+            quote, started = ch, True
+            continue
+        elif not quote and ch == "#" and not started:
+            break
+        if not quote and ch in " \t":
+            if started:
+                words.append("".join(word))
+                word, started = [], False
+        else:
+            word.append(ch)
+            started = True
+    if quote:
+        raise ValueError("incomplete env quote")
+    if started:
+        words.append("".join(word))
+    return words
+
+
+_Split = Callable[[str], list[str]]
+
+
+def _match_simple(tokens: list[str], depth: int, expand: Optional[_Split]) -> Optional[tuple[str, str]]:
     i = 0
     while i < len(tokens):
         word = tokens[i].lstrip("`$")
@@ -1948,7 +1995,7 @@ def _match_simple(tokens: list[str], depth: int, expand: bool) -> Optional[tuple
                         i += 1
                     else:
                         operand = option[2:] if option.startswith("-S") else option.split("=", 1)[1]
-                    words = shlex.split(operand)
+                    words = expand(operand)
                     if depth >= 3 or len(words) + len(tokens) - i > 4096:
                         raise ValueError("hook command exceeds split-string limit")
                     return _match_simple(["env", *words, *tokens[i:]], depth + 1, expand)
@@ -2022,26 +2069,28 @@ def _match_simple(tokens: list[str], depth: int, expand: bool) -> Optional[tuple
 def _match_command(command: Any, depth: int = 0) -> Optional[tuple[str, str]]:
     if not isinstance(command, str):
         return None
-    original = _match_pass(command, depth, False)
-    if not any(marker in command for marker in ("<", ">", "-S", "--split-string")):
-        return original
-    # Keep all original matches, including commands exposed by splitting on redirects.
-    try:
-        extra = _match_pass(command, depth, True)
-    except ValueError:
-        if original is None:
-            raise
-        return original
-    if extra and (not original or HOOK_NEEDS[extra[1]][0] > HOOK_NEEDS[original[1]][0]):
-        return extra
-    return original
+    best = _match_pass(command, depth, None)
+    split_env = "-S" in command or "--split-string" in command
+    if not split_env and not any(marker in command for marker in ("<", ">", "$(")):
+        return best
+    # Preserve matches from both earlier parses.
+    for split in (shlex.split, _env_words) if split_env else (shlex.split,):
+        try:
+            extra = _match_pass(command, depth, split)
+        except ValueError:
+            if best is None:
+                raise
+            continue
+        if extra and (not best or HOOK_NEEDS[extra[1]][0] > HOOK_NEEDS[best[1]][0]):
+            best = extra
+    return best
 
 
-def _match_pass(command: str, depth: int, expand: bool) -> Optional[tuple[str, str]]:
+def _match_pass(command: str, depth: int, expand: Optional[_Split]) -> Optional[tuple[str, str]]:
     if len(command) > 64 << 10:
         raise ValueError("hook command exceeds size limit")
     strongest = None
-    for tokens in _simple_commands(command, expand=expand):
+    for tokens in _simple_commands(command, expand=expand is not None):
         found = _match_simple(tokens, depth, expand)
         if found is not None and (strongest is None or HOOK_NEEDS[found[1]][0] > HOOK_NEEDS[strongest[1]][0]):
             strongest = found
