@@ -147,6 +147,8 @@ class PendingRevocationTests(unittest.TestCase):
     def test_non_ascii_signature_and_proof_are_mismatches(self):
         handler = pl.LinkHandler.__new__(pl.LinkHandler)
         handler.server = mock.Mock(link=self.link)
+        handler.connection = mock.Mock()
+        handler.connection.getsockname.return_value = ("192.0.2.2", 8768)
         handler._send = mock.Mock()
         handler.headers = {
             "X-Agiw-Node": REMOTE,

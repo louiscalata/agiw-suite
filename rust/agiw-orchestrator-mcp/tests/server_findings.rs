@@ -358,7 +358,10 @@ fn storage_1_status() {
         fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
         let nonce = format!("{index:032x}");
         let path = format!("{}/status", p::PREFIX);
-        let signed = format!("GET\n{path}\n{NODE}\n{}\n1700000000\n{nonce}", link.node);
+        let signed = format!(
+            "GET\n{path}\n{NODE}\n{}\n1700000000\n{nonce}\n127.0.0.1:0",
+            link.node
+        );
         let sig = p::crypto::hmac_hex(
             &p::crypto::Subkeys::new(&[0; 32]).request,
             signed.as_bytes(),
@@ -366,7 +369,13 @@ fn storage_1_status() {
         let raw = format!("GET {path} HTTP/1.0\r\nX-Agiw-Node: {NODE}\r\nX-Agiw-Ts: 1700000000\r\nX-Agiw-Nonce: {nonce}\r\nX-Agiw-Sig: {sig}\r\n\r\n");
         let expected = oracle.ask(&Array(vec![s("status"), s(&raw)]));
         let mut reply = Vec::new();
-        let result = p::process_request_thread(&link, raw.as_bytes(), &mut reply, "127.0.0.1");
+        let result = p::process_request_thread(
+            &link,
+            raw.as_bytes(),
+            &mut reply,
+            "127.0.0.1",
+            ([127, 0, 0, 1], 0).into(),
+        );
         let response = String::from_utf8(reply).unwrap();
         let row = Array(vec![
             s(response),

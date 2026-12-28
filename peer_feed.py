@@ -27,7 +27,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,6 +34,10 @@ import peer_link
 from machine_state import PEER_FRESH_SECONDS as FRESH_SECONDS
 from machine_state import PEER_FUTURE_SKEW
 from machine_state import utc_iso_milliseconds as _iso
+from peer_link import MODEL_FILE_SUFFIXES as MODEL_FILE_SUFFIXES
+from peer_link import _final_name as _final_name
+from peer_link import _strip_model_suffix as _strip_model_suffix
+from peer_link import public_id as public_id
 
 SHARE_STATUS = Path("/Volumes/SharedChami/llm-lab/status")
 MAX_FILE = 65536
@@ -66,21 +69,6 @@ _TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 _NONCE = re.compile(r"[0-9a-f]{32}\Z")
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-# Model-file names that make an identifier a path (D4); such an id is published as its bare final name.
-MODEL_FILE_SUFFIXES = (
-    ".gguf",
-    ".safetensors",
-    ".bin",
-    ".mlx",
-    ".npz",
-    ".pt",
-    ".pth",
-    ".ckpt",
-    ".onnx",
-    ".mlmodel",
-    ".mlpackage",
-)
-_REGISTRY_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@:+-]{0,119}\Z")
 # Leftover temp files of this host's own presence writes (a dropped share or a killed process) older than this
 # are swept before the next write, so they never crowd the PC reader's bounded folder scan.
 TEMP_SWEEP_AGE = 300.0
@@ -985,93 +973,6 @@ def windows_feed(now: float) -> tuple[dict | None, dict]:
         "ageSeconds": None,
         "detail": f"Not linked: peer link not connected{f' ({lan_note})' if lan_note else ''}; {why}",
     }
-
-
-def _strip_model_suffix(name: str) -> str:
-    """The name before its first model-file extension, wherever it sits: "q.gguf" and "q.gguf.part" both give "q"
-    (a download in progress keeps the extension in the middle). Extensions are matched as whole dot-separated
-    pieces, so "qwen3.8-27b" or "model.bin-v2" are left as they are."""
-    pieces = name.split(".")
-    for index in range(1, len(pieces)):
-        if "." + pieces[index].lower() in MODEL_FILE_SUFFIXES:
-            return ".".join(pieces[:index])
-    return name
-
-
-# First folders of a path, never of a registry id. Under a home folder the next name is an account name.
-_HOME_ROOTS = ("users", "home")
-_SYSTEM_ROOTS = _HOME_ROOTS + (
-    "private",
-    "var",
-    "tmp",
-    "volumes",
-    "opt",
-    "usr",
-    "etc",
-    "library",
-    "system",
-    "applications",
-    "root",
-    "mnt",
-)
-
-
-_TAG_ID = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$")
-_URI_SCHEMES = frozenset({"file", "http", "https", "ftp", "sftp", "s3", "gs", "hf", "smb", "afp", "nfs", "data"})
-
-
-def _final_name(text: str) -> str | None:
-    """The last usable part of a path-shaped value, cut before a model-file extension; None for account names."""
-    parts = re.split(r"[/\\:]", text)
-    index = next((i for i in range(len(parts) - 1, -1, -1) if parts[i] not in ("", ".", "..")), None)
-    if index is None or (index > 0 and parts[index - 1].lower() in _HOME_ROOTS) or parts[index].startswith("~"):
-        return None
-    name = _strip_model_suffix(parts[index]).strip()
-    return name[:120] if name and name not in (".", "..") and "%" not in name else None
-
-
-def public_id(value: Any) -> str | None:
-    """A model identifier fit to publish on the share. A registry-style id (one name, or publisher/model with at
-    most one "/", safe characters, no model-file extension in any part, a first part that is not a home or system
-    folder such as Users, home, private or var) is published as it is. Anything path-shaped (absolute, Windows or
-    URI-like, more than one "/", an empty, "." or ".." part, a part holding a model-file extension such as .gguf,
-    even mid-name as in .gguf.part, or a home or system first folder) is published only as its final name cut
-    before that extension; a final name that is an account name (the one right after Users or home, or ~name)
-    or no usable final name drops the value. A two-part relative path shaped like publisher/model (alice/models)
-    cannot be told from a registry id and is published as it is."""
-    if not isinstance(value, str) or not value.isprintable():
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if "%" in text:
-        # Percent-encoded separators ('file:%2FUsers%2Falice%2F...') are judged by what they decode to, and an id
-        # with any '%' (even a malformed escape) is never a registry id: only a safe final name is published.
-        decoded = urllib.parse.unquote(text)
-        return _final_name(decoded) if decoded.isprintable() else None
-    if ":" in text and (not _TAG_ID.match(text) or text.split(":", 1)[0].split("/")[-1].lower() in _URI_SCHEMES):
-        # URI schemes and other colon forms; only (publisher/)name:tag ids pass on to the registry rules below
-        return _final_name(text)
-    unified = text.replace("\\", "/")
-    parts = unified.split("/")
-    path_shaped = (
-        "\\" in text
-        or ":/" in unified
-        or unified.startswith(("/", "~"))
-        or len(parts) > 2
-        or any(not part or part in (".", "..") or _strip_model_suffix(part) != part for part in parts)
-        or (
-            len(parts) == 2
-            and (parts[0].lower() in _SYSTEM_ROOTS or not all(_REGISTRY_PART.match(part) for part in parts))
-        )
-    )
-    if not path_shaped:
-        return text[:120]
-    index = next((i for i in range(len(parts) - 1, -1, -1) if parts[i] not in ("", ".", "..")), None)
-    if index is None or (index > 0 and parts[index - 1].lower() in _HOME_ROOTS) or parts[index].startswith("~"):
-        return None
-    name = _strip_model_suffix(parts[index]).strip()
-    return name[:120] if name and name not in (".", "..") else None
 
 
 def host_id() -> str:

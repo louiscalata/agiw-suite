@@ -63,7 +63,10 @@ fn route(
     request
         .headers
         .push(("Content-Length".into(), req.body.len().to_string()));
-    let mut response = target.handle_request(&request)?;
+    let mut response = target.handle_request(
+        &request,
+        ([127, 0, 0, 1], target.options.status_port).into(),
+    )?;
     if req.path.ends_with("/finish") {
         let mut calls = finishes.lock().expect("finish calls");
         calls.push(Value::integer(response.status.into()));
@@ -319,58 +322,42 @@ fn pairing_retries_revocation_and_discovery() {
 }
 
 // peer_link.py: def on_start(self, body)
-fn unhashable_invite(method: &str, invite: Value, message: &str) {
+fn invalid_invite(method: &str, invite: Value) {
     let temp = Temp::new();
     let link = PeerLink::new(options(&temp.0, 1, &Arc::new(AtomicU64::new(0)))).expect("fixture");
     let body = Value::object(vec![("invite", invite)]);
     let case = Array(vec![Value::string(method), body.clone()]);
+    let (code, doc) = match method {
+        "on_start" => link.on_start(&body),
+        "on_finish" => link.on_finish(&body),
+        _ => unreachable!(),
+    }
+    .expect("JSON refusal");
+    assert_eq!(code, 404);
+    assert_eq!(doc, super::parse(r#"{"error":"no such invite"}"#));
     assert_eq!(
         oracle(
             include_str!("../peer_link_link.pyfragment"),
             &[case],
             &temp.0
         ),
-        vec![Array(vec![
-            Value::string("TYPEERROR"),
-            Value::string(message)
-        ])]
+        vec![outcome(Ok(Array(vec![Value::integer(code.into()), doc])))]
     );
-    let err = match method {
-        "on_start" => link.on_start(&body),
-        "on_finish" => link.on_finish(&body),
-        _ => unreachable!(),
+}
+
+#[test]
+fn non_string_invites() {
+    for method in ["on_start", "on_finish"] {
+        for invite in [
+            Array(vec![]),
+            Value::object(vec![]),
+            Null,
+            Bool(false),
+            Value::integer(1),
+        ] {
+            invalid_invite(method, invite);
+        }
     }
-    .expect_err("type error");
-    assert_eq!(err.code, "TYPEERROR");
-    assert_eq!(err.message.as_str(), Some(message));
-}
-
-#[test]
-// peer_link.py: def on_start(self, body)
-fn start_with_list_invite() {
-    unhashable_invite("on_start", Array(vec![]), "unhashable type: 'list'");
-}
-
-#[test]
-// peer_link.py: def on_start(self, body)
-fn start_with_dict_invite() {
-    unhashable_invite("on_start", Value::object(vec![]), "unhashable type: 'dict'");
-}
-
-#[test]
-// peer_link.py: def on_finish(self, body)
-fn finish_with_list_invite() {
-    unhashable_invite("on_finish", Array(vec![]), "unhashable type: 'list'");
-}
-
-#[test]
-// peer_link.py: def on_finish(self, body)
-fn finish_with_dict_invite() {
-    unhashable_invite(
-        "on_finish",
-        Value::object(vec![]),
-        "unhashable type: 'dict'",
-    );
 }
 
 // peer_link.py: def start(self)
@@ -534,6 +521,67 @@ fn existing_pairing_stops_accept_before_start() {
 }
 
 #[test]
+fn status_destination() {
+    let home = Temp::new();
+    let link = PeerLink::new(options(&home.0, 1, &Arc::new(AtomicU64::new(0)))).unwrap();
+    link.store.pin(TRUSTED, "two", "windows", &[1; 32]).unwrap();
+    for (host, port, expected) in [
+        ("127.0.0.2", 46001, 403),
+        (ADDRESS, 46002, 403),
+        ("::ffff:127.0.0.1", 46001, 200),
+        (ADDRESS, 46001, 200),
+    ] {
+        let result = p::client::fetch_status(
+            &[1; 32],
+            TRUSTED,
+            (host, port),
+            (&link.node, "mac"),
+            WALL,
+            &|req| {
+                let mut incoming = req.clone();
+                incoming.address = ADDRESS.into();
+                incoming
+                    .headers
+                    .push(("Host".into(), format!("{host}:{port}")));
+                let local = "[::ffff:127.0.0.1]:46001".parse().unwrap();
+                let mut legacy = incoming.clone();
+                let header = |name: &str| {
+                    &incoming
+                        .headers
+                        .iter()
+                        .find(|(key, _)| key == name)
+                        .unwrap()
+                        .1
+                };
+                let old = format!(
+                    "GET\n{}\n{TRUSTED}\n{}\n{}\n{}",
+                    req.path,
+                    link.node,
+                    header("X-Agiw-Ts"),
+                    header("X-Agiw-Nonce")
+                );
+                legacy
+                    .headers
+                    .iter_mut()
+                    .find(|(key, _)| key == "X-Agiw-Sig")
+                    .unwrap()
+                    .1 =
+                    p::crypto::hmac_hex(&p::crypto::Subkeys::new(&[1; 32]).request, old.as_bytes());
+                assert_eq!(link.handle_request(&legacy, local)?.status, 403);
+                let reply = link.handle_request(&incoming, local)?;
+                assert_eq!(reply.status, expected, "{host}:{port}");
+                if expected == 200 {
+                    assert_eq!(link.handle_request(&incoming, local)?.status, 403);
+                }
+                Ok(reply)
+            },
+            &|| WALL,
+        );
+        assert_eq!(result.is_ok(), expected == 200);
+    }
+}
+
+#[test]
 // peer_link.py: def _status(self)
 fn raw_status_signatures() {
     let mut cases = Vec::new();
@@ -574,7 +622,14 @@ fn check_requests(cases: &[Value]) {
             .map(|c| u8::try_from(c).expect("Latin-1"))
             .collect();
         let reader = BufReader::new(bytes.as_slice().chain(OpenClient));
-        p::process_request_thread(&link, reader, &mut raw, ADDRESS).expect("in-memory request");
+        p::process_request_thread(
+            &link,
+            reader,
+            &mut raw,
+            ADDRESS,
+            ([127, 0, 0, 1], 46001).into(),
+        )
+        .expect("in-memory request");
         assert_eq!(
             Value::String(raw.into_iter().map(char::from).collect()),
             response,
@@ -711,58 +766,35 @@ fn malformed_invite_then_next_request() {
     let temp = Temp::new();
     let link = PeerLink::new(options(&temp.0, 1, &Arc::new(AtomicU64::new(0)))).expect("fixture");
     let hello = b"GET /control/hello HTTP/1.0\r\nX-Agiw-Client-Nonce: 0123456789abcdef0123456789abcdef\r\n\r\n";
-    let from_python = oracle(
-        include_str!("../peer_link_link.pyfragment"),
-        &[
-            Array(vec![
-                Value::string("on_start"),
-                Value::object(vec![("invite", Array(vec![]))]),
-            ]),
-            Array(vec![
-                Value::string("on_start"),
-                Value::object(vec![("invite", Value::object(vec![]))]),
-            ]),
-            Array(vec![
-                Value::string("on_finish"),
-                Value::object(vec![("invite", Array(vec![]))]),
-            ]),
-            Array(vec![
-                Value::string("on_finish"),
-                Value::object(vec![("invite", Value::object(vec![]))]),
-            ]),
-        ],
-        &temp.0,
-    );
-    for (i, (path, message)) in [
-        ("/agiw-peer/v2/pair/start", "unhashable type: 'list'"),
-        ("/agiw-peer/v2/pair/start", "unhashable type: 'dict'"),
-        ("/agiw-peer/v2/pair/finish", "unhashable type: 'list'"),
-        ("/agiw-peer/v2/pair/finish", "unhashable type: 'dict'"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let payload = if message.ends_with("'list'") {
-            "{\"invite\":[]}"
-        } else {
-            "{\"invite\":{}}"
-        };
-        let raw = format!(
-            "POST {path} HTTP/1.0\r\nContent-Length: {}\r\n\r\n{payload}",
-            payload.len()
-        )
-        .into_bytes();
-        let mut out = Vec::new();
-        p::process_request_thread(&link, raw.as_slice(), &mut out, ADDRESS).expect("request");
-        assert!(out.is_empty());
-        let rust_answer = Array(vec![
-            Value::string(if out.is_empty() { "TYPEERROR" } else { "HTTP" }),
-            Value::string(message),
-        ]);
-        assert_eq!(from_python[i], rust_answer);
-        out.clear();
-        p::process_request_thread(&link, hello.as_slice(), &mut out, ADDRESS).expect("request");
-        assert!(out.starts_with(b"HTTP/1.0 200 OK\r\n"));
+    for path in ["/agiw-peer/v2/pair/start", "/agiw-peer/v2/pair/finish"] {
+        for payload in [r#"{"invite":[]}"#, r#"{"invite":{}}"#] {
+            let raw = format!(
+                "POST {path} HTTP/1.0\r\nContent-Length: {}\r\n\r\n{payload}",
+                payload.len()
+            )
+            .into_bytes();
+            let mut out = Vec::new();
+            p::process_request_thread(
+                &link,
+                raw.as_slice(),
+                &mut out,
+                ADDRESS,
+                ([127, 0, 0, 1], 46001).into(),
+            )
+            .expect("request");
+            assert!(out.starts_with(b"HTTP/1.0 404 "));
+            assert!(out.ends_with(br#"{"error":"no such invite"}"#));
+            out.clear();
+            p::process_request_thread(
+                &link,
+                hello.as_slice(),
+                &mut out,
+                ADDRESS,
+                ([127, 0, 0, 1], 46001).into(),
+            )
+            .expect("request");
+            assert!(out.starts_with(b"HTTP/1.0 200 OK\r\n"));
+        }
     }
 }
 
@@ -773,15 +805,18 @@ fn panic_in_pairing_exits_process() {
         opts.clock = Arc::new(|| panic!("pairing"));
         let link = PeerLink::new(opts).unwrap();
         let body = format!(r#"{{"node":"{TRUSTED}","host":"windows","name":"two","port":46002,"invite":"00000000000000000000000000000000"}}"#).into_bytes();
-        let _ = link.handle_request(&Request {
-            address: ADDRESS.into(),
-            port: 46001,
-            method: "POST".into(),
-            path: format!("{}/pair/notify", p::PREFIX),
-            headers: vec![("Content-Length".into(), body.len().to_string())],
-            body,
-            limit: 4096,
-        });
+        let _ = link.handle_request(
+            &Request {
+                address: ADDRESS.into(),
+                port: 46001,
+                method: "POST".into(),
+                path: format!("{}/pair/notify", p::PREFIX),
+                headers: vec![("Content-Length".into(), body.len().to_string())],
+                body,
+                limit: 4096,
+            },
+            ([127, 0, 0, 1], 46001).into(),
+        );
         return;
     }
     let root = Temp::new();

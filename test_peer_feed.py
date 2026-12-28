@@ -877,6 +877,17 @@ class Share(unittest.TestCase):
 
 
 class Feed(unittest.TestCase):
+    def test_omitted_inventory_without_models_complete_is_unknown(self):
+        now = time.time()
+        for total in (1, 0, None):
+            doc = presence(models=[{"id": "/home/example", "loadedState": "loaded"}], modelsTotal=total)
+            projected = peer_link.project_status(doc)
+            self.assertEqual(projected["models"], [])
+            entry = peer_feed.summarize_document(projected, "lan", now)
+            row = machines_summary({"sampledAt": now}, [entry])[1]
+            self.assertEqual(row["state"], "up")
+            self.assertEqual((row["modelsComplete"], row["loadedCount"], row["busyCount"]), (False, None, None))
+
     def test_model_completeness_requires_valid_unique_rows_and_the_uncapped_total(self):
         good = {"id": "first", "loadedState": "loaded"}
         many = [{"id": f"m{i}", "loadedState": "inactive"} for i in range(33)]

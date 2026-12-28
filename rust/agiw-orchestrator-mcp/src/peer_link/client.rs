@@ -83,7 +83,17 @@ pub fn fetch_status(
     let ts = format!("{now:.3}");
     let path = format!("{PREFIX}/status");
     let (peer_node, peer_host) = peer;
-    let signed = format!("GET\n{path}\n{me}\n{peer_node}\n{ts}\n{nonce}");
+    let ip = endpoint
+        .0
+        .parse()
+        .map_err(|_| Error::value("invalid status address"))?;
+    let signed = super::crypto::status_request(
+        me,
+        peer_node,
+        &ts,
+        &nonce,
+        std::net::SocketAddr::new(ip, endpoint.1),
+    );
     let response = send(&Request {
         address: endpoint.0.into(),
         port: endpoint.1,

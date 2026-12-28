@@ -251,13 +251,17 @@ fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
     }
     let mut rows = Vec::new();
     for model in models.iter().take(MAX_MODELS) {
-        let id = match required(model, "id")? {
-            Value::String(id) => Value::String(json::text::take(id, 256)),
-            Value::Array(ids) => Value::Array(ids.iter().take(256).cloned().collect()),
-            other => return Err(slice_error(other, 256)),
+        let Some(id) = crate::peer_feed::public_id(required(model, "id")?) else {
+            if doc.contains_key("modelsComplete") || text(doc, "kind") == Some("agiw-peer") {
+                out.set("modelsComplete", Value::Bool(false));
+            }
+            if doc.contains_key("loadedListComplete") {
+                out.set("loadedListComplete", Value::Bool(false));
+            }
+            continue;
         };
         let mut row = Value::object(vec![
-            ("id", id),
+            ("id", Value::string(id)),
             ("loadedState", required(model, "loadedState")?.clone()),
         ]);
         for key in ["host", "activity", "lane", "servedModel"] {
@@ -607,10 +611,7 @@ pub(super) fn lmstudio_status_with(
             _ => "unknown",
         };
         models.push(Value::object(vec![
-            (
-                "id",
-                Value::string(json::text::take(text(item, "id").expect("clean id"), 256)),
-            ),
+            ("id", field(item, "id").clone()),
             ("host", Value::string(host)),
             ("loadedState", Value::string(state)),
         ]));

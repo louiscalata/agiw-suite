@@ -556,6 +556,17 @@ pub fn control_client_proof(
     hmac_hex(token.as_bytes(), text.as_bytes())
 }
 
+pub(super) fn status_request(
+    client: &str,
+    server: &str,
+    ts: &str,
+    nonce: &str,
+    local: std::net::SocketAddr,
+) -> String {
+    let destination = std::net::SocketAddr::new(local.ip().to_canonical(), local.port());
+    format!("GET\n{PREFIX}/status\n{client}\n{server}\n{ts}\n{nonce}\n{destination}")
+}
+
 // peer_link.py: def _reply_header(nonce, server, client)
 pub fn reply_header(nonce: &str, server: &str, client: &str) -> Vec<u8> {
     format!("200\n{PREFIX}/status\n{server}\n{client}\n{nonce}\n").into_bytes()

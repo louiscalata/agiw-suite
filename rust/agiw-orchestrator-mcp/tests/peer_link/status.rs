@@ -482,6 +482,12 @@ fn injected_inventory() {
     let temp = Temp::new();
     let mut cases = Cases::default();
     let (mut rng, count) = fuzz();
+    let long = format!(
+        r#"{{"data":[{{"id":"/Users/example/{}m.gguf"}}]}}"#,
+        "parent/".repeat(40)
+    );
+    cases.inventory(Some(&long), None, 100.);
+    cases.inventory(None, Some(&long), 100.);
     let first = r#"{"data":[{"id":"m","state":"not-loaded"},{"id":"skip","type":"embedding"},{"id":"v","state":"loaded","type":"vlm"}]}"#;
     let second = r#"{"data":[{},{"id":"a","status":{"value":"unloaded"}},{"id":"b"},{"id":"c","status":{}}]}"#;
     let large = " ".repeat(MAX_STATUS_BYTES + 1);
@@ -591,4 +597,47 @@ fn reading_embeddings_do_not_consume_slots() {
     );
     let doc = lmstudio_status("mac", FIXTURE, || 100., |_| Ok(body.as_bytes().to_vec())).unwrap();
     assert!(matches!(doc.get("models"), Some(Array(rows)) if rows.len() == 1));
+}
+
+#[test]
+fn published_model_names() {
+    let mut cases = Cases::default();
+    for (first, second, names) in [
+        ("/Users/example/models/m.gguf", "other", vec!["m", "other"]),
+        (
+            r"C:\Users\example\models\m.gguf",
+            "other",
+            vec!["m", "other"],
+        ),
+        ("org/model:tag", "other", vec!["org/model:tag", "other"]),
+        ("qwen/q3", "qwen/q3", vec!["qwen/q3", "qwen/q3"]),
+        ("unknown", "unknown", vec!["unknown", "unknown"]),
+        ("/tmp/other.gguf", "/var/other.gguf", vec!["other", "other"]),
+        ("/home/example", "other", vec!["other"]),
+        ("/home/example", "/Users/example", vec![]),
+    ] {
+        let mut doc = parse(
+            r#"{"observedAt":"now","modelsTotal":2,"modelsComplete":true,"loadedListComplete":true}"#,
+        );
+        let mut fast = parse(r#"{"lane":"fast","loadedState":"loaded"}"#);
+        let mut deep = parse(r#"{"lane":"deep","loadedState":"inactive"}"#);
+        fast.set("id", Value::string(first));
+        deep.set("id", Value::string(second));
+        doc.set("models", Array(vec![fast, deep]));
+        let result = project_status(&doc);
+        let out = result.as_ref().unwrap();
+        let Some(Array(rows)) = out.get("models") else {
+            panic!()
+        };
+        assert_eq!(rows.len(), names.len());
+        for (row, name) in rows.iter().zip(names) {
+            assert_eq!(row.get("id"), Some(&Value::string(name)));
+        }
+        assert_eq!(out.get("modelsTotal"), Some(&Value::integer(2)));
+        for key in ["modelsComplete", "loadedListComplete"] {
+            assert_eq!(out.get(key), Some(&Bool(rows.len() == 2)));
+        }
+        cases.add("project_status", vec![doc], result);
+    }
+    cases.check(&Temp::new().0);
 }

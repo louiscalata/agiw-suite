@@ -78,10 +78,11 @@ class ComponentDetailStaysLocal(unittest.TestCase):
         )
         now = time.time()
         doc["observedAt"] = pl._iso(now)
+        doc["models"][0]["id"] = SECRET + "/sample.gguf"
         node, requester, key, nonce, ts = "server-node", "peer-node", b"k" * 32, "d" * 32, str(now)
         keys = pl.Subkeys(key)
         path = pl.PREFIX + "/status"
-        request = "\n".join(("GET", path, requester, node, ts, nonce)).encode()
+        request = "\n".join(("GET", path, requester, node, ts, nonce, "192.0.2.1:8768")).encode()
         link = pl.PeerLink.__new__(pl.PeerLink)
         link.node, link.host, link._lock = node, "windows", pl.threading.RLock()
         link.status_provider = lambda: doc
@@ -89,6 +90,7 @@ class ComponentDetailStaysLocal(unittest.TestCase):
         link.nonces_for = lambda peer: pl.NonceCache()
         handler = pl.LinkHandler.__new__(pl.LinkHandler)
         handler.server = SimpleNamespace(link=link)
+        handler.connection = SimpleNamespace(getsockname=lambda: ("192.0.2.1", 8768))
         handler.headers = {
             "X-Agiw-Node": requester,
             "X-Agiw-Ts": ts,
@@ -99,6 +101,7 @@ class ComponentDetailStaysLocal(unittest.TestCase):
         handler._status()  # real request authentication, projection and reply signing; no socket
         code, body, headers = handler._send.call_args[0]
         self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["models"][0]["id"], "sample")
         self.assertNotIn(SECRET.encode(), body)
         self.assertNotIn(ACCOUNT.encode(), body)
         self.assertTrue(all("detail" not in row for row in json.loads(body)["components"]))

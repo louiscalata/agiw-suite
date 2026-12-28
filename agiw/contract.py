@@ -90,7 +90,12 @@ def _report(document):
     complete = (
         document.get("loadedListComplete") is True
         and isinstance(models, list)
-        and all(isinstance(model, dict) and model.get("loadedState") in ("loaded", "inactive") for model in models)
+        and all(
+            isinstance(model, dict)
+            and model.get("loadedState") in ("loaded", "inactive")
+            and pl.public_id(model.get("id")) is not None
+            for model in models
+        )
         and (
             "modelsTotal" not in document
             or (type(document["modelsTotal"]) is int and document["modelsTotal"] == len(models))
@@ -146,8 +151,18 @@ def status_document(snapshot, *, now=None, full=False, local=None, protocol=pl.P
     node = _text(me.get("node"), kind or "local")
     identity = {"node": node, "name": _text(me.get("name"), node), "host": me.get("host")}
     documents = {}
-    local_doc = _accepted(snapshot.get("selfStatus")) if running else None
+
+    def accept(node_id, value):
+        document = _accepted(value)
+        if document is not None:
+            try:
+                documents[node_id] = pl.project_status(document)
+            except ValueError:
+                return None
+        return document
+
     self_status = snapshot.get("selfStatus")
+    local_doc = accept(node, self_status) if running else None
     local_reason = "unavailable"
     if isinstance(self_status, dict) and "error" in self_status and self_status.get("code") == "timeout":
         local_reason = "timeout"
@@ -162,8 +177,6 @@ def status_document(snapshot, *, now=None, full=False, local=None, protocol=pl.P
             reason=(link_error or local_reason) if local_doc is None else None,
         )
     ]
-    if local_doc is not None:
-        documents[node] = pl.project_status(local_doc)
     seen_nodes = {node}
     for peer in snapshot.get("peers", []):
         if not peer.get("paired"):
@@ -172,7 +185,7 @@ def status_document(snapshot, *, now=None, full=False, local=None, protocol=pl.P
         if peer_node in seen_nodes:
             continue
         seen_nodes.add(peer_node)
-        document = _accepted(peer.get("status")) if peer.get("state") == "connected" else None
+        document = accept(peer_node, peer.get("status")) if peer.get("state") == "connected" else None
         platform = _platform(document) if document is not None else peer.get("host")
         reason = None
         if document is None:
@@ -190,8 +203,6 @@ def status_document(snapshot, *, now=None, full=False, local=None, protocol=pl.P
         machines.append(
             _row(peer_node, peer.get("name"), platform, document, now=now, trust="authenticated", reason=reason)
         )
-        if document is not None:
-            documents[peer_node] = pl.project_status(document)
     present = {row["platform"] for row in machines}
     for platform in PLATFORMS:
         if platform not in present:

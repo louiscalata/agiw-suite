@@ -22,6 +22,8 @@ class OpenClient(io.BytesIO):
         return super().read(size)
 
 class Socket:
+    def getsockname(self):
+        return ("127.0.0.1", 46001)
     def makefile(self,*args):
         return OpenClient(data.encode("latin-1"))
     def sendall(self,raw):
