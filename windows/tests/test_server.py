@@ -487,8 +487,9 @@ class EndToEnd(unittest.TestCase):
 
         with mock.patch.object(observer_server.time, "time", return_value=observed + 7.005):
             self.assertFalse(self.store.read()["activityKnown"])
-        for field in ("sampledAt", "observedAt", "models", "history"):
+        for field in ("sampledAt", "observedAt", "history"):
             self.assertEqual(expired[field], fresh[field])
+        self.assertTrue(all(row["state"] not in ("idle", "busy", "generating") for row in expired["models"]))
 
     def test_activity_transition_is_recorded(self):
         self.store.publish(self.collector.collect())

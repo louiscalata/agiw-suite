@@ -149,6 +149,30 @@ class LaneProbe(unittest.TestCase):
         self.assertEqual(row["parallel"], 2)
         self.assertEqual(row["context"], 32768)
 
+    def test_partial_slot_context_is_not_the_lane_total(self):
+        spec = dict(id="fast", port=5000, alias="model")
+        replies = iter(
+            [
+                {"status": "ok"},
+                {"data": [{"id": "model"}]},
+                [dict(id=0, is_processing=False, n_ctx=4096), dict(id=1, is_processing=False)],
+            ]
+        )
+        lane = probes.probe_lane(spec, lambda *_: next(replies))
+        self.assertEqual([slot["nCtx"] for slot in lane["slots"]], [4096, None])
+        self.assertIsNone(probes.lane_model_row(lane, spec, 1000)["context"])
+        complete = probes.probe_lane(
+            FAST,
+            fake_fetch(
+                {
+                    "/health": {"status": "ok"},
+                    "/v1/models": {"data": [{"id": "openai/gpt-oss-20b"}]},
+                    "/slots": slots((False, 0), (False, 0)),
+                }
+            ),
+        )
+        self.assertEqual(probes.lane_model_row(complete, FAST, 0)["context"], 32768)
+
     def test_slot_speculative_counts_are_optional_evidence(self):
         raw = slots((True, 12), (False, 0))
         raw[0]["speculative"] = {"draft_n": 8, "draft_n_accepted": 4}
@@ -789,6 +813,56 @@ class Codemode(unittest.TestCase):
     def test_missing_folder(self):
         jobs, source = probes.codemode_jobs(Path("/nonexistent"), [], 0)
         self.assertEqual((jobs["recent"], source["state"]), ([], "unavailable"))
+
+    def test_job_without_an_endpoint_port_is_not_attributed_to_an_undeclared_lane(self):
+        specs, _ = probes.lane_specs(Path("/nonexistent-share-for-undeclared-lanes"))
+        self.assertEqual([spec["port"] for spec in specs], [None, None])
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "20261227-120000"
+            run.mkdir()
+            (run / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "metrics": [
+                            {
+                                "kind": "local",
+                                "endpoint": "http://localhost/v1",
+                                "stage": "code",
+                                "tok": 3,
+                                "sec": 1,
+                                "model": "m",
+                                "finish": "stop",
+                            }
+                        ]
+                    }
+                )
+            )
+            jobs, _ = probes.codemode_jobs(Path(tmp), specs, time.time())
+        self.assertIsNone(jobs["recent"][0]["lane"])
+        self.assertIsNone(jobs["lastSuccess"]["lane"])
+        declared = [{"id": "fast", "port": 1235, "alias": "g"}, {"id": "deep", "port": 1234, "alias": "q"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "20261227-120001"
+            run.mkdir()
+            (run / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "metrics": [
+                            {
+                                "kind": "local",
+                                "endpoint": "http://127.0.0.1:1234",
+                                "stage": "code",
+                                "tok": 3,
+                                "sec": 1,
+                                "model": "q",
+                                "finish": "stop",
+                            }
+                        ]
+                    }
+                )
+            )
+            jobs, _ = probes.codemode_jobs(Path(tmp), declared, time.time())
+        self.assertEqual(jobs["recent"][0]["lane"], "deep")
 
 
 class PeerLink(unittest.TestCase):
@@ -1504,6 +1578,23 @@ class Gpu(unittest.TestCase):
         rows = probes.parse_nvidia_csv("0, NVIDIA GeForce RTX 3080 Ti, 37, 11000, 12288, 61, 220.5\n")
         self.assertEqual(rows[0]["name"], "NVIDIA GeForce RTX 3080 Ti")
         self.assertEqual(rows[0]["utilizationPercent"], 37.0)
+        self.assertEqual((rows[0]["memoryUsedMiB"], rows[0]["memoryTotalMiB"]), (11000, 12288))
+        self.assertIs(type(rows[0]["memoryUsedMiB"]), int)
+        self.assertIs(type(rows[0]["memoryTotalMiB"]), int)
+        sys.path.append(str(Path(__file__).resolve().parents[2]))
+        from inference_collect import attach, vram_from_gpus
+
+        parsed = probes.parse_nvidia_csv("0, RTX, 25, 512, 8192, 45, 90")
+        document = attach(
+            {},
+            "pc",
+            fetch=lambda *_: (_ for _ in ()).throw(AssertionError("unexpected fetch")),
+            vram=vram_from_gpus(parsed),
+            targets=[],
+        )
+        node = next(item for item in document["nodes"] if item["id"] == "pc")
+        self.assertEqual((parsed[0]["memoryUsedMiB"], parsed[0]["memoryTotalMiB"]), (512, 8192))
+        self.assertEqual((node["vramUsedMiB"], node["vramTotalMiB"]), (512, 8192))
 
     def test_unreported_fields_are_none_not_zero(self):
         row = probes.parse_nvidia_csv("0, X, [N/A], 1, 2, 30, [N/A]")[0]

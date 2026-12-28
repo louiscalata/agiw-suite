@@ -88,6 +88,22 @@ class MacPeerEvidence(unittest.TestCase):
                 self.assertEqual(mac["loadedCount"], count)
                 self.assertEqual(mac["models"][0]["state"], "loaded" if count else "not-loaded")
 
+    def test_published_loaded_list_survives_without_a_downloaded_inventory(self):
+        self.report("loaded")
+        doc = json.loads(self.peer_path.read_text())
+        doc.pop("modelsTotal")
+        doc["loadedListComplete"] = True
+        self.peer_path.write_text(json.dumps(doc))
+        snapshot = self.collector.collect()
+        self.assertFalse(snapshot["peers"][0]["modelsComplete"])
+        self.assertTrue(snapshot["peers"][0]["loadedListComplete"])
+        self.assertEqual(snapshot["macPeer"]["loadedCount"], 1)
+        store = SnapshotStore()
+        store.publish(snapshot)
+        published = store.snapshot["macPeer"]
+        self.assertEqual(published["loadedCount"], 1)
+        self.assertEqual(published["models"], [{"id": "model-0", "state": "loaded"}])
+
     def test_loaded_list_can_be_complete_without_a_downloaded_inventory(self):
         for states in ((), ("loaded",), ("inactive",)):
             with self.subTest(states=states):

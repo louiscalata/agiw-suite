@@ -174,7 +174,10 @@ def _snapshot_machine_evidence(data, known, inventory, unknown_lanes, activity):
         # mac-status.json is host "mac", not the hosts.json name. Publish the report the collector chose.
         want = short_host(mac.get("configuredName") or mac.get("name"))
         matching = chosen_mac_report(data.get("peers") or [], want)
-        if not matching or matching.get("modelsComplete") is not True or matching.get("fresh") is not True:
+        loaded_known = matching is not None and (
+            matching.get("modelsComplete") is True or matching.get("loadedListComplete") is True
+        )
+        if not matching or not loaded_known or matching.get("fresh") is not True:
             mac.update(loadedCount=None, models=[], detail="Mac model inventory unavailable or incomplete")
     if not known("agiw-peers"):
         if isinstance(data.get("macPeer"), dict):

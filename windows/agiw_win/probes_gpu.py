@@ -66,6 +66,10 @@ def parse_nvidia_csv(text: str) -> list[dict[str, Any]]:
             or row["memoryUsedMiB"] > row["memoryTotalMiB"]
         ):
             raise ValueError("implausible GPU reading")
+        for key in ("memoryUsedMiB", "memoryTotalMiB"):
+            value = row[key]
+            if isinstance(value, float) and value.is_integer():
+                row[key] = int(value)
         gpus.append(row)
     return gpus
 

@@ -155,6 +155,97 @@ def activity_is_known(rows: list[dict], source_status: dict[str, str]) -> bool:
     )
 
 
+def expire_slot_activity(data):
+    """Idle and busy are live only inside the slot window; afterwards they are unknown."""
+    for row in data.get("models") or []:
+        if isinstance(row, dict) and row.get("source") == "llama-slots" and row.get("state") in KNOWN_ACTIVITY:
+            metadata = row.setdefault("metadata", {})
+            metadata["lastObservation"] = {"state": row["state"], "ageSeconds": row.get("ageSeconds")}
+            metadata.update(slotsBusy=None, liveTokensPerSecond=None)
+            row.update(state="loaded" if row.get("loaded") is True else "unknown", source="llama-models")
+    for lane in data.get("lanes") or []:
+        if isinstance(lane, dict) and lane.get("status") in ("idle", "busy"):
+            lane.update(
+                status="slots_unknown",
+                phase=None,
+                slots=[],
+                slotsBusy=None,
+                slotsTotal=None,
+                liveTokensPerSecond=None,
+                detail="Slot activity unavailable or incomplete",
+            )
+    for machine in data.get("machines") or []:
+        if isinstance(machine, dict) and machine.get("role") == "this-machine":
+            machine.update(busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None)
+    worker = data.get("windowsWorker")
+    if isinstance(worker, dict) and isinstance(worker.get("lanes"), dict):
+        for lane in worker["lanes"].values():
+            if isinstance(lane, dict):
+                lane.update(slotsBusy=None, slotsTotal=None)
+
+
+def fleet_inference(data):
+    """Join hostname machine rows to the map's fixed mac and pc roots."""
+    inference = data.get("inference")
+    machines = data.get("machines")
+    if not isinstance(inference, dict) or not isinstance(machines, list):
+        return inference if isinstance(inference, dict) else None
+    local_id = next(
+        (
+            row.get("id")
+            for row in machines
+            if isinstance(row, dict)
+            and row.get("role") == "this-machine"
+            and isinstance(row.get("id"), str)
+            and row["id"]
+        ),
+        None,
+    )
+    mac_id = next(
+        (
+            row.get("id")
+            for row in machines
+            if isinstance(row, dict)
+            and row.get("platform") in ("mac", "macos")
+            and isinstance(row.get("id"), str)
+            and row["id"]
+        ),
+        None,
+    )
+    mapping = {}
+    if local_id and local_id != "pc":
+        mapping["pc"] = local_id
+    if mac_id and mac_id != "mac":
+        mapping["mac"] = mac_id
+    if not mapping:
+        return inference
+    bound = copy.deepcopy(inference)
+
+    def rename(value):
+        if not isinstance(value, str):
+            return value
+        for old, new in mapping.items():
+            if value == old:
+                return new
+            prefix = old + ":"
+            if value.startswith(prefix):
+                return new + value[len(old) :]
+        return value
+
+    for node in bound.get("nodes") or []:
+        if isinstance(node, dict):
+            if "id" in node:
+                node["id"] = rename(node["id"])
+            if "machine" in node:
+                node["machine"] = rename(node["machine"])
+    for edge in bound.get("edges") or []:
+        if isinstance(edge, dict):
+            for key in ("from", "to"):
+                if key in edge:
+                    edge[key] = rename(edge[key])
+    return bound
+
+
 def expire_run_evidence(data, now):
     """Age the run inventory on its producer clock, retaining dated outcomes."""
     activity = data.get("activity")
@@ -363,7 +454,16 @@ class SnapshotStore:
             },
         )
         expire_run_evidence(data, now)
-        fleet = build_fleet_state(data, now=now)
+        sampled = data.get("sampledAt")
+        if (
+            isinstance(sampled, (int, float))
+            and now - sampled > FULL_SAMPLE_MAX_AGE
+            or self._slot_activity_expires_at is not None
+            and now > self._slot_activity_expires_at
+        ):
+            expire_slot_activity(data)
+            data["activityKnown"] = False
+        fleet = build_fleet_state(data, inference=fleet_inference(data), now=now)
         expire_map(data.get("inference"), now)
         if isinstance(data.get("machines"), list):
             was_known = [isinstance(row, dict) and row.get("state") != "unknown" for row in data["machines"]]
@@ -377,14 +477,6 @@ class SnapshotStore:
                         loadedCount=None,
                         detail="No fresh observation inside its window; state unknown",
                     )
-        sampled = data.get("sampledAt")
-        if (
-            isinstance(sampled, (int, float))
-            and now - sampled > FULL_SAMPLE_MAX_AGE
-            or self._slot_activity_expires_at is not None
-            and now > self._slot_activity_expires_at
-        ):
-            data["activityKnown"] = False
         data["fleetState"] = fleet
         if isinstance(data.get("inference"), dict):
             data["inference"]["fleetState"] = fleet
