@@ -1,4 +1,4 @@
-/** Stdio tool host for the kit. Logs stay on stderr. Stdout is framed JSON only. */
+/** Stdio tool host for the kit. Logs stay on stderr. Stdout matches the client's framing. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkKit } from './contract.mjs';
@@ -80,6 +80,49 @@ export function readFrames(buffer) {
   return { messages, rest };
 }
 
+function firstNonSpace(buffer) {
+  for (let i = 0; i < buffer.length; i += 1) {
+    const byte = buffer[i];
+    if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0d && byte !== 0x0a) return byte;
+  }
+  return null;
+}
+
+function detectFraming(buffer) {
+  const byte = firstNonSpace(buffer);
+  if (byte === null) return null;
+  return byte === 0x7b || byte === 0x5b ? 'ndjson' : 'framed';
+}
+
+function readNdjson(buffer) {
+  const messages = [];
+  let start = 0;
+  while (start < buffer.length) {
+    const nl = buffer.indexOf(0x0a, start);
+    if (nl === -1) {
+      if (buffer.length - start > MAX_FRAME_LENGTH) {
+        messages.push({ [PARSE_ERROR]: 'MCP frame too large; discarded buffered input' });
+        return { messages, rest: Buffer.alloc(0) };
+      }
+      break;
+    }
+    let line = buffer.subarray(start, nl);
+    if (line.length && line[line.length - 1] === 0x0d) line = line.subarray(0, line.length - 1);
+    start = nl + 1;
+    if (line.toString('utf8').trim() === '') continue;
+    if (line.length > MAX_FRAME_LENGTH) {
+      messages.push({ [PARSE_ERROR]: 'MCP frame too large; discarded buffered input' });
+      continue;
+    }
+    try {
+      messages.push(JSON.parse(line.toString('utf8')));
+    } catch (error) {
+      messages.push({ [PARSE_ERROR]: error.message });
+    }
+  }
+  return { messages, rest: buffer.subarray(start) };
+}
+
 function result(id, value) {
   return { jsonrpc: '2.0', id, result: value };
 }
@@ -137,13 +180,17 @@ export function handleMessage(message) {
 export function serveMcp(input = process.stdin, output = process.stdout) {
   return new Promise((resolve) => {
     let buffer = Buffer.alloc(0);
+    let framing = null;
     const write = (message) => {
-      if (message) output.write(frameMessage(message));
+      if (!message) return;
+      if (framing === 'ndjson') output.write(`${JSON.stringify(message)}\n`);
+      else output.write(frameMessage(message));
     };
-    input.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+    const take = () => {
+      if (!framing) framing = detectFraming(buffer);
+      if (!framing) return;
       try {
-        const read = readFrames(buffer);
+        const read = framing === 'ndjson' ? readNdjson(buffer) : readFrames(buffer);
         buffer = read.rest;
         read.messages.forEach((message) => {
           if (message?.[PARSE_ERROR]) write(failure(null, -32700, message[PARSE_ERROR]));
@@ -153,8 +200,19 @@ export function serveMcp(input = process.stdin, output = process.stdout) {
       } catch (error) {
         write(failure(null, -32700, error.message));
       }
+    };
+    input.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+      take();
     });
-    input.on('end', () => resolve());
+    input.on('end', () => {
+      // A last ndjson message may arrive without a trailing newline.
+      if (buffer.length && (framing === 'ndjson' || (!framing && detectFraming(buffer) === 'ndjson'))) {
+        buffer = Buffer.concat([buffer, Buffer.from('\n')]);
+        take();
+      }
+      resolve();
+    });
   });
 }
 

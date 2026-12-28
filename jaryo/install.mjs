@@ -1,6 +1,6 @@
 /** Copy the kit to a clean directory and serve it. The source of a copy is that copy. */
 import { createServer } from 'node:http';
-import { mkdirSync, readFileSync, realpathSync, statSync, cpSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, cpSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -86,8 +86,35 @@ export function assertInstallDest(source, dest) {
   return target;
 }
 
+function pathExists(file) {
+  try { lstatSync(file); return true; }
+  catch (error) {
+    if (error.code === 'ENOENT') return false;
+    // A parent that is a file is not a free destination.
+    if (error.code === 'ENOTDIR') throw new Error(`Refusing to install: a parent of ${file} is a file`);
+    throw error;
+  }
+}
+
+function isKitCopy(target) {
+  try {
+    const text = readFileSync(join(target, 'contract.mjs'), 'utf8');
+    // Header and checkKit are in every kit copy in git history.
+    return text.includes('File-level contract for the kit') && text.includes('export function checkKit');
+  } catch {
+    return false;
+  }
+}
+
 export function installKit(dest, source = here) {
   const target = assertInstallDest(source, dest);
+  // Recognise a kit copy by contract.mjs content, not by the file name.
+  if (!isKitCopy(target)) {
+    const collisions = KIT_FILES.filter((rel) => pathExists(join(target, rel)));
+    if (collisions.length) {
+      throw new Error(`Refusing to overwrite existing files: ${collisions.join(', ')}`);
+    }
+  }
   mkdirSync(target, { recursive: true });
   for (const rel of KIT_FILES) {
     const from = join(source, rel);

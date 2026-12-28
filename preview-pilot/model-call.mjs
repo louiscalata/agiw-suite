@@ -203,9 +203,15 @@ export async function chatCompletion({port, path, payload, timeoutMs, receipt, a
     if (why) receipt.fallbackServerMessage = why;
     receipt.responseFormat = 'json_object';
     receipt.attempts = 2;
-    const raw = await postJSON({port, path, body: {...payload, response_format: {type: 'json_object'}}, timeoutMs: remaining, request});
-    receipt.httpStatus = 200;
-    return raw;
+    try {
+      const raw = await postJSON({port, path, body: {...payload, response_format: {type: 'json_object'}}, timeoutMs: remaining, request});
+      receipt.httpStatus = 200;
+      return raw;
+    } catch (fallbackError) {
+      // A timeout or reset has no status; do not keep the first call's status.
+      receipt.httpStatus = fallbackError?.httpStatus ?? null;
+      throw fallbackError;
+    }
   }
 }
 
@@ -297,8 +303,8 @@ export async function completionGrammarCall({endpoint, messages, schema, maxToke
   }
   const grammar = gbnfFromSchema(schema);
   const base = {prompt, n_predict: maxTokens, temperature: 0, stream: false, cache_prompt: false};
-  const send = (constraint, budget) => {
-    if (budget < 1000) throw Error('MODEL_TIMEOUT');
+  const send = (constraint, budget, minimum = 1000) => {
+    if (budget < minimum) throw Error('MODEL_TIMEOUT');
     receipt.constraint = constraint;
     const body = constraint === 'json_schema' ? {...base, json_schema: schema} : {...base, grammar};
     return postJSON({port, path: completion, body, timeoutMs: budget, maxBytes: 65536, request});
@@ -306,7 +312,7 @@ export async function completionGrammarCall({endpoint, messages, schema, maxToke
   receipt.attempts = 1;
   let raw;
   try {
-    raw = await send(settings.constraint === 'json-schema' ? 'json_schema' : 'grammar', left());
+    raw = await send(settings.constraint === 'json-schema' ? 'json_schema' : 'grammar', left(), 1);
   } catch (e) {
     if (e?.httpStatus) receipt.httpStatus = e.httpStatus;
     if (receipt.constraint !== 'json_schema' || !SCHEMA_REJECT_STATUSES.has(e?.httpStatus) || left() < 1000) throw e;
@@ -315,7 +321,13 @@ export async function completionGrammarCall({endpoint, messages, schema, maxToke
     const why = sanitizeMessage(e.serverMessage);
     if (why) receipt.fallbackServerMessage = why;
     receipt.attempts = 2;
-    raw = await send('grammar', left());
+    try {
+      raw = await send('grammar', left());
+    } catch (fallbackError) {
+      // A timeout or reset has no status; do not keep the first call's status.
+      receipt.httpStatus = fallbackError?.httpStatus ?? null;
+      throw fallbackError;
+    }
   }
   receipt.httpStatus = 200;
   const body = parse(raw);
