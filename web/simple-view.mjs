@@ -1,4 +1,4 @@
-import { modelControlView } from '/model-control-view.mjs';
+import { modelControlView, submitModelControl } from '/model-control-view.mjs';
 import {getMonitorStore, localModelCounts} from '/monitor-store.mjs';
 
 const BUS_SEGMENT = 12;
@@ -60,7 +60,7 @@ export function controlSchematic({ model, control, controlKnown, decision, confi
   // The last operation's outcome belongs to the model it was about; another chosen model starts from idle.
   // 'running' is global (one operation at a time), so it is always shown.
   const aboutThis = typeof control?.modelId !== 'string' || [model?.id, model?.instanceId, model?.modelKey].includes(control.modelId);
-  const status = control?.status === 'running' || aboutThis ? control?.status : 'idle';
+  const status = control?.status === 'running' || (aboutThis && !confirming) ? control?.status : 'idle';
   const settlement = aboutThis ? control?.settlement : undefined;
   const action = String((status === 'idle' ? decision?.action : control?.action) || 'control').toUpperCase();
   let marks, state;
@@ -136,7 +136,7 @@ export function zoomSwap({ window, document }, change) {
   return true;
 }
 
-/** Compact read-only face for the store edition: local inventory, memory, and one confirmed unload. */
+/** Compact face for the store edition: local inventory, memory, and one confirmed unload. */
 export function mountSimpleView({ window, document, fetch, setInterval, clearInterval, now, store = getMonitorStore(),
   setTimeout: schedule = globalThis.setTimeout, clearTimeout: cancel = globalThis.clearTimeout }) {
   const root = document.documentElement;
@@ -147,7 +147,7 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
   let snapshotFresh = false;
   let control = null;
   let controlKnown = false;
-  let confirming = false;
+  let review = null, notice = '', posting = false, controlRevision = 0;
   let stopped = false;
   const post = message => window.webkit?.messageHandlers?.monitor?.postMessage(message);
   const readView = () => (window.agiwPrefs?.view === 'simple' ? 'simple' : 'advanced');
@@ -220,16 +220,47 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
     return snapshotFresh && Number.isFinite(at) && Number.isFinite(age) && age >= -1 && age <= 3;
   };
 
+  const unloadTarget = (model, decision) => {
+    if (decision.action !== 'unload' || posting) return null;
+    const instance = model.source === 'lmstudio-api' ? model.loadedInstanceIds?.[0] : model.instanceId;
+    if (![model.id, model.modelKey, instance].every(id => typeof id === 'string' && id.trim())
+        || (model.instanceId != null && model.instanceId !== instance)) return null;
+    const operation = JSON.stringify([control.operationId, control.action, control.modelId, control.status]);
+    return {id: model.id, key: model.modelKey, instance, operation};
+  };
+  const confirmUnload = async reviewed => {
+    if (stopped || review !== reviewed) return;
+    redraw();
+    if (review !== reviewed) return;
+    review = null;
+    posting = true;
+    controlRevision++;
+    controlKnown = false;
+    notice = 'Submitting request…';
+    draw();
+    const response = await submitModelControl(fetch, 'unload', reviewed.instance, reviewed.key);
+    if (stopped) return;
+    posting = false;
+    notice = response.ok ? '' : response.result.message || 'Unload request rejected.';
+    control = controlRecord(response.result);
+    controlKnown = control !== null;
+    controlAt = controlKnown ? readNow() : null;
+    redraw();
+    tick();
+  };
+
   const draw = () => {
     body.replaceChildren();
-    if (root.dataset.view !== 'simple') return;
+    if (root.dataset.view !== 'simple') { review = null; return; }
     if (!snapshot) {
+      const cancelled = !!review;
+      review = null;
       const unknown = document.createElement('div');
       unknown.className = 'sv-row';
       unknown.setAttribute('data-row', 'lmstudio');
       unknown.setAttribute('data-tone', 'muted');
       const copy = document.createElement('p');
-      copy.textContent = 'Inventory unknown. Control is unavailable.';
+      copy.textContent = (cancelled ? 'Unload cancelled. ' : '') + 'Inventory unknown. Control is unavailable.';
       unknown.append(copy);
       body.append(unknown);
       return;
@@ -280,30 +311,47 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
       : confirmedNone ? 'No local model'
       : 'Model state unknown';
     models.append(state);
+    const decision = modelControlView(model, {
+      host: 'mac',
+      feedFresh: inventoryTrusted && controlKnown && !posting,
+      supported: snapshot.modelControl?.supported === true,
+      reason: snapshot.modelControl?.reason || '',
+      status: control,
+      models: snapshot.models || [],
+      unloadMode: snapshot.modelControl?.unloadMode || null,
+    });
+    const target = unloadTarget(model, decision);
+    if (review && (!target || review.id !== target.id || review.key !== target.key ||
+        review.instance !== target.instance || review.operation !== target.operation)) {
+      review = null;
+      notice = 'Unload cancelled. The model, instance or control state changed.';
+    }
+    if (notice) {
+      const message = document.createElement('p');
+      message.setAttribute('role', 'status');
+      message.textContent = notice;
+      models.append(message);
+    }
     if (model) {
-      const decision = modelControlView(model, {
-        host: 'mac',
-        feedFresh: fresh && controlKnown && snapshot.demo !== true && studioLive(),
-        supported: snapshot.modelControl?.supported === true,
-        reason: snapshot.modelControl?.reason || '',
-        status: control,
-        models: snapshot.models || [],
-        unloadMode: snapshot.modelControl?.unloadMode || null,
-      });
-      if (decision.action === 'unload' && !confirming) {
-        const unload = document.createElement('button');
-        unload.type = 'button';
-        unload.textContent = `Unload ${model.name || model.id}`;
-        unload.addEventListener('click', () => { confirming = true; draw(); });
-        models.append(unload);
-      }
-      if (confirming) {
+      const button = (label, click) => {
+        const node = document.createElement('button');
+        node.type = 'button';
+        node.textContent = label;
+        node.addEventListener('click', click);
+        models.append(node);
+      };
+      if (review) {
+        const reviewed = review;
         const confirm = document.createElement('p');
         confirm.className = 'sv-confirm';
-        confirm.textContent = "AGIW can't see whether it's answering right now. Unloading stops it.";
+        confirm.textContent = `${reviewed.key} · instance ${reviewed.instance}. AGIW can't see whether it's answering right now. Unloading stops it.`;
         models.append(confirm);
+        button('Cancel', () => { if (review === reviewed) { review = null; draw(); } });
+        button('Confirm action', () => confirmUnload(reviewed));
+      } else if (target) {
+        button(`Unload ${model.name || model.id}`, () => { review = target; notice = ''; redraw(); });
       }
-      const path = controlSchematic({ model, control, controlKnown, decision, confirming });
+      const path = controlSchematic({ model, control, controlKnown, decision, confirming: !!review });
       const schematic = document.createElement('pre');
       schematic.className = 'j-bus sv-control';
       schematic.setAttribute('role', 'img');
@@ -357,12 +405,12 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
   );
   const redraw = () => {
     if (controlAt === null || readNow() - controlAt > 3) controlKnown = false;
-    if (!(sampleIsFresh(snapshot) && controlKnown && snapshot?.demo !== true && studioLive())) confirming = false;
     draw();
     drawBus();
   };
   const tick = async () => {
-    if (stopped || inFlight || !sampleIsFresh(snapshot)) return;
+    if (stopped || posting || inFlight || !sampleIsFresh(snapshot)) return;
+    const revision = controlRevision;
     inFlight = true;
     const controller = new AbortController();
     request = controller;
@@ -375,12 +423,12 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
         const reply = await fetch('/api/models/control', {cache: 'no-store', signal: controller.signal});
         return reply?.ok === true ? controlRecord(await reply.json()) : null;
       })()]);
-      if (stopped) return;
+      if (stopped || revision !== controlRevision) return;
       control = nextControl;
       controlKnown = nextControl !== null;
       controlAt = controlKnown ? readNow() : null;
     } catch (_) {
-      if (stopped) return;
+      if (stopped || revision !== controlRevision) return;
       control = null;
       controlKnown = false;
       controlAt = null;

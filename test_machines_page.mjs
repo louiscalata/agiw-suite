@@ -224,6 +224,11 @@ test('Machines DOM reads membership and state words from the shared fleet fixtur
   assert.ok(all.some(node => node.textContent === 'Configured endpoint: http://127.0.0.1:21003'));
   assert.ok(all.some(node => node.textContent === 'Last successful probe: Unknown'));
   assert.ok(all.some(node => node.textContent === 'Last probe: 1 s ago'));
+  paintMachines(document, snapshot, {fresh: false, now: shared.now + 4});
+  const past = flatten(els.machinesBody).map(node => node.textContent).join(' ');
+  assert.match(past, /Answering count unknown/);
+  assert.doesNotMatch(past, /endpoint answering|lanes answering/);
+  assert.match(past, /last known/i);
 });
 
 test('Machines expires each fact independently while keeping membership and unknown counts', () => {

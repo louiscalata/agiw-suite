@@ -229,12 +229,57 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+fn publish_catalog(staged: &Path, appiconset: &Path, backup: &Path) -> Result<()> {
+    let parent = appiconset.parent().unwrap();
+    mkdir(parent)?;
+    let folder = urandom::mkdtemp_in("tmp", parent)
+        .map_err(|(e, path)| error(path.as_deref().unwrap_or(parent), e))?;
+    let ready = folder.join("AppIcon.appiconset");
+    let publish = (|| {
+        copy_dir(staged, &ready)?;
+        if backup.try_exists().map_err(|e| error(backup, e))? {
+            fs::remove_dir_all(backup).map_err(|e| error(backup, e))?;
+        }
+        let previous = appiconset.try_exists().map_err(|e| error(appiconset, e))?;
+        if previous {
+            fs::rename(appiconset, backup).map_err(|e| error(appiconset, e))?;
+        }
+        if let Err(e) = fs::rename(&ready, appiconset) {
+            if previous {
+                fs::rename(backup, appiconset).map_err(|e| error(backup, e))?;
+            }
+            return Err(error(appiconset, e));
+        }
+        if previous {
+            fs::remove_dir_all(backup).map_err(|e| error(backup, e))?;
+        }
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(&folder);
+    publish?;
+    cleanup.map_err(|e| error(&folder, e))
+}
+
 // brand/build-icons.py: def main()
 fn macos(root: &Path, tmp: &Path, ag: &Glyph, run: &mut Run<'_>) -> Result<()> {
     let master = root.join("brand/agiw-app-icon-macos.svg");
     let iconset = tmp.join("AppIcon.iconset");
     let staged = tmp.join("AppIcon.appiconset");
     let appiconset = root.join("wrapper-patch/app-icon/AppIcon.appiconset");
+    let backup = appiconset.with_extension("appiconset.previous");
+    if appiconset.is_symlink() || backup.is_symlink() {
+        return Err("OSError: Cannot call rmtree on a symbolic link".into());
+    }
+    for path in [&appiconset, &backup] {
+        if path.try_exists().map_err(|e| error(path, e))? && !path.is_dir() {
+            return Err("NotADirectoryError: Expected an icon catalog directory".into());
+        }
+    }
+    if backup.try_exists().map_err(|e| error(&backup, e))?
+        && !appiconset.try_exists().map_err(|e| error(&appiconset, e))?
+    {
+        fs::rename(&backup, &appiconset).map_err(|e| error(&backup, e))?;
+    }
     let mut images = Vec::new();
     for base in [16, 32, 128, 256, 512] {
         let size = format!("{base}x{base}");
@@ -267,13 +312,7 @@ fn macos(root: &Path, tmp: &Path, ag: &Glyph, run: &mut Run<'_>) -> Result<()> {
     if !staged.join("Contents.json").is_file() {
         return Err("icon catalog replacement is incomplete".into());
     }
-    if appiconset.try_exists().map_err(|e| error(&appiconset, e))? {
-        if appiconset.is_symlink() {
-            return Err("OSError: Cannot call rmtree on a symbolic link".into());
-        }
-        fs::remove_dir_all(&appiconset).map_err(|e| error(&appiconset, e))?;
-    }
-    copy_dir(&staged, &appiconset)?;
+    publish_catalog(&staged, &appiconset, &backup)?;
     let mac = root.join("brand/macos");
     mkdir(&mac)?;
     run(&[

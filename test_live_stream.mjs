@@ -335,6 +335,7 @@ test('fresh envelopes, diagnostic publications and one recovered lane never rene
   await h.advance(4000);
   assert.equal(h.store.getState().snapshotStatus.fresh, false);
   assert.equal(h.store.getState().snapshot.fleetState.facts[0].state, 'stale');
+  assert.equal(h.store.getState().snapshot.fleetState.facts[1].state, 'stale');
   h.store.destroy();
 });
 

@@ -144,10 +144,14 @@ function element(document, tag) {
   return node;
 }
 
-test('compact face keeps three rows, confirms unload, and posts no control fetch', { skip: !webDir }, async () => {
-  const controlURL = `data:text/javascript;base64,${Buffer.from(readFileSync(join(webDir, 'model-control-view.mjs'))).toString('base64')}`;
-  const source = readFileSync(join(webDir, 'simple-view.mjs'), 'utf8').replace("'/model-control-view.mjs'", JSON.stringify(controlURL));
-  const { mountSimpleView } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+test('compact face keeps three rows and waits for explicit unload confirmation', { skip: !webDir }, async () => {
+  const url = name => 'data:text/javascript;base64,' + Buffer.from(readFileSync(join(webDir, name), 'utf8')
+    .replace(/from '\/([^']+)'/g, (_, dep) => 'from ' + JSON.stringify(url(dep)))).toString('base64');
+  const { mountSimpleView } = await import(url('simple-view.mjs'));
+  const store = snapshot => ({
+    subscribe(fn) { fn({snapshot, snapshotStatus: {fresh: true, available: true}}); return () => {}; },
+    start() {},
+  });
   const fetches = [];
   const posted = [];
   const document = { nodes: [], listeners: {}, documentElement: { dataset: {} }, body: { append() {} } };
@@ -171,14 +175,14 @@ test('compact face keeps three rows, confirms unload, and posts no control fetch
     models: [{ id: 'google/gemma-3-4b', name: 'Gemma 3 4B', host: 'mac', state: 'loaded', loaded: true,
       source: 'lmstudio-api', modelKey: 'google/gemma-3-4b', loadedInstanceIds: ['instance-1'] }],
   };
-  const fetch = async path => {
-    fetches.push(`GET ${path}`);
+  const fetch = async (path, options) => {
+    fetches.push(`${options.method || 'GET'} ${path}`);
     const body = path === '/api/snapshot' ? snapshot : { status: 'idle' };
     return { ok: true, json: async () => body };
   };
   const timers = [];
   mountSimpleView({
-    window, document, fetch, now: () => clock,
+    window, document, fetch, store: store(snapshot), now: () => clock,
     setInterval: fn => { timers.push(fn); return timers.length; },
     clearInterval() {},
   });
@@ -194,6 +198,10 @@ test('compact face keeps three rows, confirms unload, and posts no control fetch
   unload.listeners.click[0]();
   assert.match(body.textContent, /AGIW can't see whether it's answering right now/);
   assert.deepEqual(fetches.filter(call => call.startsWith('POST')), []);
+  const actions = body.children[1].children.filter(node => node.tag === 'button');
+  assert.deepEqual(actions.map(node => node.textContent), ['Cancel', 'Confirm action']);
+  await actions[1].listeners.click[0]();
+  assert.deepEqual(fetches.filter(call => call.startsWith('POST')), ['POST /api/models/control']);
   const unavailable = { ...snapshot, demo: false, sources: [{ id: 'lmstudio-api', state: 'unavailable' }] };
   const second = [];
   const document2 = { nodes: [], listeners: {}, documentElement: { dataset: {} }, body: { append() {} } };
@@ -205,7 +213,7 @@ test('compact face keeps three rows, confirms unload, and posts no control fetch
   const window2 = { agiwPrefs: { view: 'simple' }, webkit: { messageHandlers: { monitor: { postMessage: message => posted2.push(message) } } }, addEventListener() {} };
   const timers2 = [];
   mountSimpleView({
-    window: window2, document: document2, now: () => clock,
+    window: window2, document: document2, store: store(unavailable), now: () => clock,
     fetch: async path => { second.push(path); return { ok: true, json: async () => (path === '/api/snapshot' ? unavailable : { status: 'idle' }) }; },
     setInterval: fn => { timers2.push(fn); return 1; }, clearInterval() {},
   });

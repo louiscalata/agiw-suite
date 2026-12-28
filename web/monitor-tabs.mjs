@@ -994,7 +994,7 @@ function withEvidence(snapshot, monitors, options) {
 }
 
 export function mapEvidence(source, {feedUnavailable = false, fictional = false, now} = {}) {
-  const nodes = fleetFacts(source, {now}).filter(fact => fact.scope === 'lane' && fact.state === 'endpoint answering');
+  const nodes = fleetFacts(source, {now, fresh: !feedUnavailable}).filter(fact => fact.scope === 'lane' && fact.state === 'endpoint answering');
   const process = feedUnavailable
     ? {word: 'DISCONNECTED', matrix: 'Untested', detail: 'Monitor feed unavailable.'}
     : !source

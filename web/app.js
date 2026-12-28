@@ -126,8 +126,8 @@ function modelFreshness(m,elapsed=snapshot?Math.max(0,Date.now()/1000-snapshot.s
 function models(){const elapsed=snapshot?Math.max(0,Date.now()/1000-snapshot.sampledAt):0;return(snapshot?.models||[]).filter(m=>!(snapshot?.host==='mac'&&registryPc()&&m.host==='windows')).map(m=>{const evidence=modelFreshness(m,elapsed);return evidence.expired?{...m,state:'stale',loaded:null,queued:null}:evidence.activityExpired&&['idle','busy','generating'].includes(m.state)?{...m,state:'loaded',source:'llama-models',metadata:{...m.metadata,slotsBusy:null,liveTokensPerSecond:null}}:m;});}
 function localActivityKnown(rows){return snapshot?.activityKnown===true&&rows.every(m=>typeof m.loaded==='boolean'&&(snapshot?.host!=='windows'||!m.loaded||modelFreshness(m).current&&!modelFreshness(m).activityExpired&&['idle','busy','generating'].includes(m.state)));}
 function localRuntimeCounts(){
-  const rows=models().filter(m=>m.host===(snapshot?.host||'mac')&&m.representedByInstances!==true),fact=fleetMachines(snapshot).find(item=>item.evidence?.trust==='local'||item.id===snapshot?.host),evidence=fact?.evidence;
-  const current=fact?.state==='reported'&&fact?.completeness==='complete'&&evidence?.state==='up',valid=value=>Number.isSafeInteger(value)&&value>=0;
+  const rows=models().filter(m=>m.host===(snapshot?.host||'mac')&&m.representedByInstances!==true),fact=fleetMachines(snapshot,{fresh:liveNow()}).find(item=>item.evidence?.trust==='local'||item.id===snapshot?.host),evidence=fact?.evidence;
+  const current=!fact?.lastKnown&&fact?.state==='reported'&&fact?.completeness==='complete'&&evidence?.state==='up',valid=value=>Number.isSafeInteger(value)&&value>=0;
   const loadedCount=current&&evidence?.modelsComplete===true&&valid(evidence.loadedCount)?evidence.loadedCount:null;
   const busyCount=liveNow()&&snapshot?.activityKnown===true&&loadedCount!==null&&valid(evidence?.busyCount)?evidence.busyCount:null;
   return{rows,inventoryLive:current,loadedCount,busyCount,observedBusy:busyCount};
@@ -141,8 +141,7 @@ function addNode(id,label,x,y,options={}){const n={id,label,x,y,color:'currentCo
 function edge(a,b,color,dim=false,bend=0,flow=false){graph.edges.push({a,b,color,dim,bend,flow});}
 function addLabel(label){graph.labels.push(label);}
 function hasRegistry(){return Boolean(snapshot?.fleetState);}
-// A full sample older than the live window is not current lane evidence, even when a PC fact has not expired.
-function fleetView(){if(!snapshot||fresh()||!snapshot.fleetState)return snapshot;return{...snapshot,fleetState:{...snapshot.fleetState,facts:(snapshot.fleetState.facts||[]).map(fact=>fact&&(fact.state==='endpoint answering'||fact.state==='endpoint unavailable')?{...fact,state:'stale'}:fact)}};}
+function fleetView(){return snapshot&&fleetState(snapshot,{fresh:liveNow()});}
 function registryViews(){return registryOverviewMachines().filter(machine=>!machine.isLocal);}
 function registryPc(){return registryViews().find(machine=>machine.row.replaces==='legacy-pc')||null;}
 function registryOverviewMachines(){
@@ -175,7 +174,7 @@ function renderRegistryTable(){
     children.forEach((lane,index)=>{
       const row=el('tr');if(lane)row.dataset.laneId=lane.id;
       if(index===0){const name=el('th');name.setAttribute('scope','rowgroup');name.setAttribute('rowspan',String(children.length));name.append(el('strong',null,machine.label),el('small','fleet-id',machine.row.host),el('span','fleet-machine-coverage',`${machine.glyph} ${machine.word}`),el('small','fleet-host-detail',machine.detail));
-        const peers=fleetState({schemaVersion:1,facts:machine.fact.evidence?.peerReports||[]})?.facts||[];
+        const peers=fleetState({schemaVersion:1,facts:machine.fact.evidence?.peerReports||[]},{fresh:liveNow()})?.facts||[];
         for(const peer of peers)name.append(el('small','fleet-peer-source',`Extra source: ${peer.label||peer.id} (${peer.id}) · peer report · ${fleetWord(peer)} · ${fleetAge(peer)}`));
         row.append(name);}
       const laneCell=el('td');laneCell.append(el('span',null,lane?.label||'No configured lanes'));if(lane)laneCell.append(el('small','fleet-id',lane.id));
@@ -592,7 +591,24 @@ function modelActionState(m){if(!modelControlStatus||typeof modelControlStatus.s
 function renderModelAction(){const dock=$('modelActionDock'),n=inspectorNodeFor(selected);if(view!=='runtime'||n?.kind!=='model'||n.model?.host!==snapshot?.host){dock.hidden=true;return;}dock.hidden=false;const m=n.model,state=modelActionState(m);$('modelActionTitle').textContent=m.name||name(m.id);$('modelActionStatus').textContent=modelControlError||(modelControlStatus?.settlement==='unconfirmed'?state.reason:modelControlPosting?'Submitting request…':(modelControlStatus?.modelId===m.id&&modelControlStatus.status!=='idle')?`${modelControlStatus.status}${modelControlStatus.message?` · ${modelControlStatus.message}`:''}`:state.reason);const button=$('modelAction');button.textContent=state.action==='unload'?'Unload':'Load';button.disabled=modelControlPosting||!state.action;button.dataset.action=state.action||'';button.setAttribute('aria-label',`${state.action==='unload'?'Unload':'Load'} ${m.id}`);}
 // Model control status matters only while its Load/Unload footer shows or a request is posting or running.
 const modelControlPollWanted=()=>!$('modelActionDock').hidden||modelControlPosting||modelControlStatus?.status==='running';
-async function pollModelControl(){try{const response=await fetch('/api/models/control',{cache:'no-store'});if(!response.ok)throw new Error('Control status unavailable');const result=await response.json();if(result&&typeof result.status==='string')modelControlStatus=result;else throw new Error('Control status unavailable');}catch(_){if(modelControlStatus?.settlement!=='unconfirmed'&&modelControlStatus?.status!=='running')modelControlStatus={status:'unavailable'};}renderModelAction();}
+let modelControlEpoch=0;
+async function pollModelControl(){
+  if(modelControlPosting)return;
+  const epoch=++modelControlEpoch;
+  try{
+    const response=await fetch('/api/models/control',{cache:'no-store'});
+    if(epoch!==modelControlEpoch)return;
+    if(!response.ok)throw new Error('Control status unavailable');
+    const result=await response.json();
+    if(epoch!==modelControlEpoch)return;
+    if(result&&typeof result.status==='string')modelControlStatus=result;
+    else throw new Error('Control status unavailable');
+  }catch(_){
+    if(epoch!==modelControlEpoch)return;
+    if(modelControlStatus?.settlement!=='unconfirmed'&&modelControlStatus?.status!=='running')modelControlStatus={status:'unavailable'};
+  }
+  renderModelAction();
+}
 function validAutoUnloadState(value){return value&&typeof value==='object'&&typeof value.enabled==='boolean'&&(value.configError==null||typeof value.configError==='string')&&!(typeof value.blocked==='string'&&value.blocked.startsWith('state unavailable ('));}
 function renderAutoUnload(){
   const button=$('autoUnloadToggle'),known=validAutoUnloadState(autoUnloadState),enabled=known&&autoUnloadState.enabled,invalid=known&&Boolean(autoUnloadState.configError);
@@ -656,7 +672,7 @@ async function requestModelAction({reviewedModelId,reviewedAction,reviewedKey}={
     return openActionReview({title:action==='unload'?'Unload model':'Load model',target:`${snapshot?.host==='windows'?'This PC':'This Mac'} · ${target}`,effects:action==='unload'?'Unloads this model from the local runtime, subject to the existing idle and ownership guards.':'Loads this model into local runtime memory, subject to the existing capacity and ownership guards.',duration:'Completion time is not measured. Closing this view does not cancel the request.'},()=>requestModelAction({reviewedModelId:modelId,reviewedAction:action,reviewedKey:modelKey}));
   }
   if(reviewedModelId!==n.model.id||reviewedAction!==state.action||reviewedKey!==modelKey)return;
-  modelControlPosting=true;modelControlError='';renderModelAction();try{const response=await submitModelControl(fetch,state.action,n.model.id,reviewedKey),result=response.result;if(!response.ok){modelControlError=result.message||`Request rejected (${response.statusCode}).`;modelControlStatus=result;}else if(result.status==='running'){modelControlStatus=result;}else{modelControlError=result.message||'The server did not confirm a running operation.';modelControlStatus=result;}}catch(_){modelControlError=MODEL_CONTROL_UNKNOWN;}finally{modelControlPosting=false;}renderModelAction();pollModelControl();}
+  modelControlEpoch++;modelControlPosting=true;modelControlError='';renderModelAction();try{const response=await submitModelControl(fetch,state.action,n.model.id,reviewedKey),result=response.result;if(!response.ok){modelControlError=result.message||`Request rejected (${response.statusCode}).`;modelControlStatus=result;}else if(result.status==='running'){modelControlStatus=result;}else{modelControlError=result.message||'The server did not confirm a running operation.';modelControlStatus=result;}}catch(_){modelControlError=MODEL_CONTROL_UNKNOWN;}finally{modelControlPosting=false;}renderModelAction();pollModelControl();}
 function headlessText(h,view){if(!view||view.headless.label==='Headless unknown')return'Unknown';return[view.headless.label,typeof h?.grantedBy==='string'?`granted by ${h.grantedBy}`:null,typeof h?.reason==='string'?h.reason:null].filter(Boolean).join(' · ');}
 const INSPECTOR_EYEBROW={model:'LOCAL MODEL',afm:'ON-DEVICE ADVISOR',jev:'ROUTE ADVISOR','model-overflow':'INSTALLED MODEL INVENTORY',call:'MODEL RECEIPT',run:'ROUTE RECORD',pipeline:'SHARED ROUTE','windows-worker':'PC WORKER','windows-lane':'PC MODEL LANE','mac-peer':'MAC PRESENCE','mac-model':'MODEL ON THE MAC',client:'CLIENT MODEL IDENTITY','client-model':'CLIENT MODEL IDENTITY',clients:'CLIENT MODEL IDENTITY'};
 // The drawer is built off-page on every render and compared with what is shown, never keyed on raw aged objects:
@@ -980,9 +996,9 @@ function diagnosticsView(input,{feedFresh=false,paused=false,now=Date.now()/1000
     const stale=!live&&!['error','unavailable'].includes(s.state);
     return {scope:`Source ${s.label||s.id||'unnamed'} (${s.id||'id unknown'})`,code:stale?'stale':diagCode(s.reasonCode||s.state),time:since(sourceObservationAge(s)),
       detail:stale?`Current state unknown (${paused?'view paused':'feed stale'}); last sample said ${diagCode(s.state)}.`:String(s.detail||'No detail recorded.')};});
-  const contract=fleetState(data,{now});
+  const contract=fleetState(data,{now,fresh:live});
   const lanes=!contract?[{scope:'Lanes',code:DIAG_UNAVAILABLE,time:'time unknown',detail:'No fleet contract in this sample; lane reasons are unknown.'}]
-    :fleetLanes(data,{now}).filter(fact=>fact.state!=='endpoint answering').map(fact=>({scope:`Lane ${fact.label||fact.id} (${fact.id})`,code:diagCode(fact.reason||fact.state),
+    :fleetLanes(data,{now,fresh:live}).filter(fact=>fact.state!=='endpoint answering').map(fact=>({scope:`Lane ${fact.label||fact.id} (${fact.id})`,code:diagCode(fact.reason||fact.state),
       time:typeof fact.observedAt==='string'&&fact.observedAt?fact.observedAt:'time unknown',detail:`${fleetWord(fact)} · ${fact.source||'source unknown'}`}));
   const journal=data.windowsJobs,journalKnown=journal?.schemaVersion===1&&Array.isArray(journal.recent);
   const jobs=journalKnown?journal.recent.filter(job=>job&&DIAG_JOB_FAILURES.has(job.state)).map(job=>({

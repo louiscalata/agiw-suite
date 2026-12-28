@@ -199,3 +199,19 @@ test('registry completeness follows its original valid clock', () => {
   registry.expiresAt = '2026-11-12T11:59:58Z';
   assert.equal(fleetSummary(contract, {now: fixture.now - 2}).completeness, 'partial');
 });
+
+test('an old feed keeps a current machine report as last known and withdraws live totals', () => {
+  const machine = sample.fleetState.facts.find(fact => fact.id === 'mac');
+  const lane = sample.fleetState.facts.find(fact => fact.id === 'mac:lmstudio');
+  const options = {now: fixture.now, fresh: false};
+  for (const state of ['endpoint answering', 'endpoint unavailable', 'unknown']) {
+    const input = {schemaVersion: 1, facts: [machine, {...lane, state, evidence: {endpointAnswered: true}}]};
+    const past = fleetState(input, options);
+    assert.equal(fleetWord(past.facts[0]), 'reported · last known');
+    assert.equal(past.facts[0].evidence.loadedCount, 1);
+    assert.equal(past.facts[1].evidence.endpointAnswered, undefined);
+    const {counts} = fleetSummary(past, {now: fixture.now});
+    assert.deepEqual([counts.answering, counts.loaded, counts.busy], [null, null, null]);
+    assert.equal(fleetLanes(input, {now: fixture.now})[0].state, state);
+  }
+});
