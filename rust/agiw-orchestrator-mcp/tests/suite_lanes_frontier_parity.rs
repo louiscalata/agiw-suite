@@ -636,6 +636,16 @@ fn codex_discovery_and_activity() {
     ];
     ledger(&session, &rows, b"", 0);
     check_frontier_files(&mut oracle, "old start, event at cutoff");
+    fs::write(
+        &session,
+        b"{\"timestamp\":\"2020-01-01T00:00:00Z\"}\n{\"type\":",
+    )
+    .unwrap();
+    let (lane, _) =
+        lanes::codex_from_files(std::slice::from_ref(&session), false, MICROS, &mut vec![])
+            .unwrap();
+    assert_eq!(lane.get("state"), Some(&s("unknown")));
+    check_frontier_files(&mut oracle, "old start, damaged tail");
     for delay in [0, 86_401] {
         ledger(&session, &[], b"{}\n", delay);
         check_frontier_files(&mut oracle, &format!("undated record, delay {delay}"));

@@ -851,9 +851,10 @@ class AutoUnloader:
                 if not isinstance(row, dict) or row.get("host") != "mac" or row.get("source") != "lms-ps":
                     continue
                 instance = row.get("id")
-                if isinstance(instance, str) and instance in self._tracks and not self._known_idle(row):
+                if isinstance(instance, str) and instance in self._tracks:
                     track = self._tracks[instance]
-                    track["lastActive"] = max(track["lastActive"], mono)
+                    if not self._known_idle(row) or track["modelKey"] != row.get("modelKey"):
+                        track["lastActive"] = max(track["lastActive"], mono)
             self._candidates = []
         else:
             self._candidates = self._observe(snapshot, mono, threshold, normal)
@@ -973,9 +974,9 @@ class AutoUnloader:
             queued = row.get("queued")
             known_idle = self._known_idle(row)
             track = self._tracks.get(instance)
-            if track is None:
-                # Startup and newly loaded instances: active now, never unloaded on sight.
-                track = {"lastActive": mono, "lastSeen": mono, "ttl": None}
+            if track is None or track["modelKey"] != key:
+                # An alias can be reused for another model.
+                track = {"modelKey": key, "lastActive": mono, "lastSeen": mono, "ttl": None}
                 self._tracks[instance] = track
             # A request resets LM Studio's idle TTL: evidence of use the 1 Hz sampler can miss.
             ttl = ttls.get((key, instance)) if key_ok else None

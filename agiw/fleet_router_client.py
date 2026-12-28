@@ -203,9 +203,16 @@ class FleetRouterClient:
             busy = ready.get("busy")
             if busy is not True and busy is not False:
                 continue
+            # Older workers expose only the loaded models.
+            expected = self.workers[name].get("model")
+            matches = expected is None or (
+                isinstance(expected, str)
+                and bool(expected)
+                and (ready["model"] == expected if "model" in ready else ready.get("models") == [expected])
+            )
             workers[name] = routing.WorkerEvidence(
                 observed_at=now,
-                local_model_ready=ready.get("model_ready") is True,
+                local_model_ready=ready.get("model_ready") is True and matches,
                 authenticated=True,
                 lease_available=not busy,
                 busy=busy,
@@ -256,6 +263,8 @@ class FleetRouterClient:
         if payload is not None:
             body["payload"] = payload
         row = self.workers[name]
+        if row.get("model") is not None:
+            body["expected_model"] = row["model"]
         if row.get("model_timeout_s") is not None:
             body["model_timeout_s"] = row["model_timeout_s"]
         if row.get("max_tokens") is not None:

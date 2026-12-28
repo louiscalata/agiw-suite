@@ -298,6 +298,7 @@ fn ready(busy: Value, worker_id: &str, model_ready: bool) -> Value {
             Value::object(vec![
                 ("worker_id", s(worker_id)),
                 ("busy", busy),
+                ("model", s("model-a")),
                 ("model_ready", Value::Bool(model_ready)),
             ]),
         ),
@@ -313,6 +314,7 @@ fn ready_named(busy: bool) -> Value {
             Value::object(vec![
                 ("worker_id", s("$WORKER")),
                 ("busy", Value::Bool(busy)),
+                ("model", s("model-a")),
                 ("model_ready", Value::Bool(true)),
             ]),
         ),
@@ -1503,6 +1505,28 @@ fn refresh_expired_evidence() {
         None,
         "none",
     );
+    for (model, ids, count) in [
+        (Some("other"), vec![s("model-a"), s("other")], 1),
+        (None, vec![s("model-a"), s("other")], 1),
+        (None, vec![s("model-a")], 2),
+    ] {
+        let mut body = ready_named(false).get("body").unwrap().clone();
+        if let Some(model) = model {
+            body.set("model", s(model));
+        } else {
+            drop_key(&mut body, "model");
+        }
+        body.set("models", Value::Array(ids));
+        let mut check = sample.clone();
+        let reply = status_body(200, body);
+        let script = script_get(&["m5-macbook-pro"], reply, Some(post_ok()));
+        check.set("script", script);
+        let answer = compare(&mut oracle, &root, &check);
+        let Some(Value::Array(calls)) = answer.get("calls") else {
+            panic!("missing calls")
+        };
+        assert_eq!(calls.len(), count, "{answer:?}");
+    }
     for (delay, expected) in [(30.0, 2), (31.0, 3)] {
         sample.set(
             "now",

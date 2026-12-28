@@ -139,15 +139,19 @@ def _tail_covers(path: Path, times: list[dt.datetime], cutoff: dt.datetime) -> b
     return bool(older) and (stat.st_size <= _TAIL or (older[0] and older == sorted(older, reverse=True)))
 
 
-def _parsed(lines):
-    """Yield the JSON objects among these lines, skipping anything else."""
-    for line in lines:
+def _parsed(lines, *, check_tail=None):
+    """Yield JSON objects and optionally mark unreadable records."""
+    for index, line in enumerate(lines):
         try:
             obj = json.loads(line)
         except (UnicodeError, ValueError):
-            continue
+            obj = None
         if isinstance(obj, dict):
             yield obj
+        elif check_tail is not None and line.strip():
+            # A bounded read can start mid-record.
+            if index or check_tail.stat().st_size <= _TAIL:
+                yield None
 
 
 def _tail_lines(path: Path) -> list[bytes]:
@@ -157,9 +161,9 @@ def _tail_lines(path: Path) -> list[bytes]:
         return []
 
 
-def _records(path: Path):
+def _records(path: Path, *, report_invalid=False):
     """Yield parsed JSON objects; callers inspect only known metadata keys."""
-    yield from _parsed(_tail_lines(path))
+    yield from _parsed(_tail_lines(path), check_tail=path if report_invalid else None)
 
 
 def _record_time(obj: dict) -> dt.datetime | None:
@@ -191,7 +195,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             counts_complete = False
     for path in files[:500]:
         try:
-            records = list(_records(path))
+            records = list(_records(path, report_invalid=True))
             start = None
             session_start = None
             task_starts = 0
@@ -201,6 +205,9 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             cwd = None
             times = []
             for obj in records:
+                if obj is None:
+                    counts_complete = False
+                    continue
                 timestamp = _iso(obj.get("timestamp") or obj.get("time") or obj.get("created_at"))
                 typ = _event_type(obj)
                 if timestamp:

@@ -320,6 +320,21 @@ class StartupGraceTests(Base):
         self.drive(unloader, 1 * MINUTE + 5, make)
         self.assertEqual(self.control.calls, [OTHER])
 
+    def test_reused_instance_resets_idle_clock(self):
+        unloader = self.make()
+
+        def sample(key):
+            return snapshot(self.clock, self.pair_and(row(key, instance="slot")))
+
+        self.drive(unloader, 20 * MINUTE, lambda: sample("embed-a"))
+        self.clock.advance(5)
+        [candidate] = unloader.tick(sample("embed-b"))["candidates"]
+        self.assertEqual(self.control.calls, [])
+        self.assertEqual(candidate["idleSeconds"], 0)
+        self.drive(unloader, 20 * MINUTE, lambda: sample("embed-b"))
+        self.assertEqual(self.control.calls, ["slot"])
+        self.assertEqual(self.journal_rows()[0]["model"], "embed-b")
+
     def test_generation_and_queued_work_restart_the_idle_clock(self):
         for busy in (
             row(OTHER, state="generating"),

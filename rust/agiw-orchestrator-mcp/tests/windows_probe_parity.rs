@@ -204,7 +204,22 @@ fn fuzz(rng: &mut XorShift64Star) -> Value {
 #[test]
 // windows_probe.py: def probe_answered(output)
 fn standalone_ready_word() {
+    assert!(!probe::probe_answered(&s("I am not at all ready.")));
+    assert!(!probe::probe_answered(&s("READY?")));
     let mut oracle = Oracle::new(include_str!("windows_probe.pyfragment"));
+    for answer in [
+        " ready\n",
+        "READY.",
+        "Ready!",
+        "\"READY\"",
+        "**READY**",
+        "`READY`",
+        "\u{2003}'_ReAdY!_'\u{1c}",
+        "**READY**.",
+    ] {
+        assert!(probe::probe_answered(&s(answer)), "{answer}");
+        compare(&mut oracle, case(s(answer)));
+    }
     for answer in [
         "READY",
         "ready",
@@ -335,6 +350,10 @@ fn windows_probe_parity() {
 fn negative_answer_regression() {
     let mut oracle = Oracle::new(include_str!("windows_probe.pyfragment"));
     for answer in [
+        ".READY",
+        "READY!!",
+        "ＲＥＡＤＹ",
+        "READY\u{200b}",
         "NOT-READY",
         "Not yet ready.",
         "READY, but not quite ready",

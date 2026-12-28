@@ -390,6 +390,21 @@ fn router_residency() {
 #[test]
 // fleet_local_pilot.py: def readiness(url, model, getter=get)
 fn probes() {
+    let (models, source) = p::detect_models("base", |url| {
+        Ok(match url {
+            "base/health" => V::Null,
+            "base/v1/models" => json::loads_with_message(r#"{"data":[{"id":"demo"}]}"#).unwrap(),
+            "base/api/v0/models" => {
+                json::loads_with_message(r#"{"data":[{"id":"demo","state":"not-loaded"}]}"#)
+                    .unwrap()
+            }
+            _ => panic!("unexpected path"),
+        })
+    })
+    .unwrap();
+    assert_eq!(source, "lm-studio");
+    assert!(models.is_empty());
+
     let (mut seed, n) = l18::fuzz();
     let mut cases = vec![];
     let mut expected = vec![];
