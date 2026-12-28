@@ -119,6 +119,7 @@ fn probes_keep_large_ports() {
 fn accept_peer_field() {
     compare_main(|_| {
         vec![
+            ("accept", "refused", V::Null),
             ("accept", "", V::object(vec![])),
             ("accept", "", V::object(vec![("peer", V::Null)])),
         ]

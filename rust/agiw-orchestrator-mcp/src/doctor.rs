@@ -71,10 +71,8 @@ agiw changes no firewall settings.")
 }
 
 // agiw/doctor.py: def _secret_files(state_dir)
-fn trusted_entries(state_dir: &Path) -> Vec<fs::DirEntry> {
-    fs::read_dir(state_dir.join("trusted"))
-        .and_then(Iterator::collect)
-        .unwrap_or_default()
+fn trusted_entries(state_dir: &Path) -> std::io::Result<Vec<fs::DirEntry>> {
+    fs::read_dir(state_dir.join("trusted")).and_then(Iterator::collect)
 }
 
 // agiw/doctor.py: def _secret_files(state_dir)
@@ -85,6 +83,7 @@ pub fn secret_files(state_dir: &Path) -> PathResult<Vec<PathBuf>> {
     ];
     names.extend(
         trusted_entries(state_dir)
+            .unwrap_or_default()
             .into_iter()
             .filter(|e| casefold(&e.file_name().to_string_lossy()).ends_with(".json"))
             .map(|e| e.path()),
@@ -130,8 +129,9 @@ pub fn uuid_matches(text: &str) -> bool {
 }
 
 // agiw/doctor.py: def paired_count(state_dir)
-pub fn paired_count(state_dir: &Path) -> usize {
-    trusted_entries(state_dir)
+pub fn paired_count(state_dir: &Path) -> Option<usize> {
+    let entries = trusted_entries(state_dir).ok()?;
+    let count = entries
         .into_iter()
         .filter(|e| {
             e.file_name()
@@ -139,7 +139,8 @@ pub fn paired_count(state_dir: &Path) -> usize {
                 .strip_suffix(".json")
                 .is_some_and(uuid_matches)
         })
-        .count()
+        .count();
+    Some(count)
 }
 
 // agiw/doctor.py: def check_state_dir(state_dir, home=None)
@@ -240,10 +241,16 @@ the control token and sets such pairings aside (pair those machines again)"
             .into(),
         ));
     }
-    rows.push((
-        "info",
-        format!("{} paired machine(s) on record", paired_count(state_dir)).into(),
-    ));
+    rows.push(match paired_count(state_dir) {
+        Some(count) => (
+            "info",
+            format!("{count} paired machine(s) on record").into(),
+        ),
+        None => (
+            "warn",
+            "paired machine count unknown (could not list the trust folder)".into(),
+        ),
+    });
     Ok(rows)
 }
 

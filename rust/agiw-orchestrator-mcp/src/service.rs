@@ -997,7 +997,7 @@ impl ServiceManager {
                 self.launchctl(),
                 "print".into(),
                 format!("gui/{}/{LAUNCHD_LABEL}", self.uid_value()),
-            ])?
+            ])
         } else {
             let state = match self
                 .windows_state_command(io)
@@ -1007,15 +1007,17 @@ impl ServiceManager {
                 Err(e) if e.code == "SERVICEERROR" => String::new(),
                 Err(e) => return Err(e),
             };
-            CompletedProcess {
+            Ok(CompletedProcess {
                 stdout: state,
                 ..Default::default()
-            }
+            })
         };
-        Ok(transition_service_observation(
-            out,
-            derive_service_observation(&self.kind, &result),
-        ))
+        let observation = match result {
+            Ok(result) => derive_service_observation(&self.kind, &result),
+            Err(e) if e.code == "TIMEOUTEXPIRED" => ServiceObservation::Unknown,
+            Err(e) => return Err(e),
+        };
+        Ok(transition_service_observation(out, observation))
     }
 }
 

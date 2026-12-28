@@ -500,7 +500,12 @@ class ServiceManager:
         path = self.definition_path()
         out = {"kind": self.kind, "definition": str(path), "installed": path.exists()}
         if self.kind == "mac":
-            result = self._run([self._launchctl(), "print", f"gui/{self._uid_value()}/{LAUNCHD_LABEL}"], check=False)
+            try:
+                result = self._run(
+                    [self._launchctl(), "print", f"gui/{self._uid_value()}/{LAUNCHD_LABEL}"], check=False
+                )
+            except subprocess.TimeoutExpired:
+                return _transition_service_observation(out, ServiceObservation.UNKNOWN)
         else:
             try:
                 result = self._windows_state(self._windows_state_command())

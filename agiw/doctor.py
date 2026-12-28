@@ -72,11 +72,11 @@ def _secret_files(state_dir: Path) -> list[Path]:
     return [p for p in names if p.is_file() and not p.is_symlink()]
 
 
-def paired_count(state_dir: Path) -> int:
+def paired_count(state_dir: Path) -> Optional[int]:
     try:
         return sum(1 for n in os.listdir(state_dir / "trusted") if n.endswith(".json") and pl.UUID_RE.match(n[:-5]))
     except OSError:
-        return 0
+        return None
 
 
 def check_state_dir(state_dir: Path, home: Optional[str] = None) -> list[Row]:
@@ -148,7 +148,10 @@ def check_state_dir(state_dir: Path, home: Optional[str] = None) -> list[Row]:
             )
         )
     count = paired_count(state_dir)
-    rows.append(("info", f"{count} paired machine(s) on record"))
+    if count is None:
+        rows.append(("warn", "paired machine count unknown (could not list the trust folder)"))
+    else:
+        rows.append(("info", f"{count} paired machine(s) on record"))
     return rows
 
 
