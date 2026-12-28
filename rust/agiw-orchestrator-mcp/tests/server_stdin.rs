@@ -1,4 +1,5 @@
 mod checkout_bin;
+mod program_file;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::argparse::Parsed;
@@ -69,7 +70,7 @@ fn monitor_rejects_closed_stdin_before_opening_services() {
     let home = oracle.home.canonicalize().unwrap();
     assert!(agiw_orchestrator_mcp::checkout::find_checkout(&home).is_none());
     let binary = home.join("agiw-monitor");
-    std::fs::copy(env!("CARGO_BIN_EXE_agiw-monitor"), &binary).unwrap();
+    program_file::copy_program(env!("CARGO_BIN_EXE_agiw-monitor"), &binary).unwrap();
     for mode in ["detached-stdin", "detached-stdin-stderr"] {
         compare(&mut oracle, &binary, mode, &["--parent-pid", "parent"]);
     }

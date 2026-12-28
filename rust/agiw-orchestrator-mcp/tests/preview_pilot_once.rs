@@ -1,3 +1,4 @@
+mod program_file;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::{
@@ -497,7 +498,7 @@ fn launch_failure_matches_python_report_and_stderr() {
         fs::copy(checkout.join(name), suite.home.join(name)).unwrap();
     }
     let binary = suite.home.join("tiny-live-once");
-    fs::copy(env!("CARGO_BIN_EXE_tiny-live-once"), &binary).unwrap();
+    program_file::copy_program(env!("CARGO_BIN_EXE_tiny-live-once"), &binary).unwrap();
     let args = [
         "--model-path",
         "~/model é.gguf",

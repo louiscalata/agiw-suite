@@ -2,6 +2,7 @@ mod checkout_bin;
 mod fixture_dir;
 mod fuzz_support;
 mod oracle_batch;
+mod program_file;
 mod python_version;
 
 use agiw_orchestrator_mcp::fleet::{self, worker_url};
@@ -654,7 +655,7 @@ fn copied_server(root: &Path) -> std::io::Result<PathBuf> {
     let bin = root.join("Contents/MacOS");
     fs::create_dir_all(&bin)?;
     let executable = bin.join("agiw-orchestrator");
-    fs::copy(env!("CARGO_BIN_EXE_agiw-orchestrator"), &executable)?;
+    program_file::copy_program(env!("CARGO_BIN_EXE_agiw-orchestrator"), &executable)?;
     Ok(executable)
 }
 

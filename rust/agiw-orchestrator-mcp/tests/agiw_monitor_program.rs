@@ -3,6 +3,7 @@ mod app_layout;
 mod checkout_bin;
 #[path = "agiw_monitor_program/deleted.rs"]
 mod deleted;
+mod program_file;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::agiw_monitor::{finish, Program, Stop};
@@ -143,7 +144,7 @@ fn detached_monitor_reports_missing_checkout_before_binding() {
     let directory = oracle.home.canonicalize().unwrap();
     assert!(agiw_orchestrator_mcp::checkout::find_checkout(&directory).is_none());
     let detached = directory.join("agiw-monitor");
-    fs::copy(env!("CARGO_BIN_EXE_agiw-monitor"), &detached).unwrap();
+    program_file::copy_program(env!("CARGO_BIN_EXE_agiw-monitor"), &detached).unwrap();
     compare_exit(&detached, &mut oracle, 80, &["--help"], 0);
     let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = held.local_addr().unwrap().port().to_string();
