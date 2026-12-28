@@ -102,7 +102,8 @@ fn exchange(socket: &TcpListener, deadline: Instant, expected: &str, reply: &str
 
 // fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
 fn dispatch(socket: &TcpListener, deadline: Instant) -> Value {
-    let ready = format!(r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true}}"#);
+    let ready =
+        format!(r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true,"model":"fixture"}}"#);
     assert!(exchange(socket, deadline, "GET /v1/ready", &ready).is_empty());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

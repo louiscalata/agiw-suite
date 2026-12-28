@@ -826,6 +826,13 @@ fn execution() {
         c.set("options", opts);
         cases.push(c);
     }
+    for model in ["m", "other"] {
+        let mut case = fixture(&dir);
+        let mut job = sample_job();
+        job.set("expected_model", J::string(model));
+        case.set("job", job);
+        cases.push(case);
+    }
     let mut boundary = fixture(&dir);
     let mut job = sample_job();
     job.set(

@@ -9,6 +9,20 @@ fn corpus(default_seed: u64) -> (XorShift64Star, usize) {
 }
 
 #[test]
+fn reused_instance_starts_a_new_idle_clock() {
+    let sample = |key: &str| {
+        let mut model = row("slot");
+        model.set("modelKey", Value::string(key));
+        model.set("metadata", json(r#"{"type":"embedding"}"#));
+        snapshot(vec![model])
+    };
+    compare_ticks(&[case_steps(vec![
+        drive(&sample("embed-a"), 6),
+        drive(&sample("embed-b"), 7),
+    ])]);
+}
+
+#[test]
 // auto_unload.py: def _tight_held(self, memory, mono)
 fn tight_hold_recovers_after_nan() {
     let sample = snapshot(vec![row("x")]);

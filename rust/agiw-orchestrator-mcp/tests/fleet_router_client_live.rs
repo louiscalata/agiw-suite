@@ -476,7 +476,9 @@ fn compare_dispatch(oracle: &mut Oracle, post: impl AsRef<[u8]>, code: u8, marke
     save(&oracle.home, &config(row(&oracle.home, port)));
     let ready = reply(
         200,
-        &format!(r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true}}"#),
+        &format!(
+            r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true,"model":"fixture-model"}}"#
+        ),
     );
     let wire = serve(listener, vec![ready.into_bytes(), post.as_ref().to_vec()]);
     let file = oracle.home.join("config.json");
@@ -609,7 +611,9 @@ fn main_parity() {
     assert!(compare_cli(&mut oracle, &["--config", path], 2).contains("CONFIG_INVALID"));
     let ready = reply(
         200,
-        &format!(r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true}}"#),
+        &format!(
+            r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true,"model":"fixture-model"}}"#
+        ),
     );
     for (replies, code, marker) in [
         (vec![reply(302, "{}")], 2, "no-verified-local-worker"),

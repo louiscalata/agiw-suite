@@ -389,6 +389,7 @@ impl Worker {
                     "git"
                 }),
             ),
+            ("model", Value::string(&self.model)),
             (
                 "model_ready",
                 Value::Bool(models.contains(&Value::string(&self.model))),
@@ -440,6 +441,12 @@ impl Worker {
         )?;
         if !text(program).is_some_and(|s| PROGRAMS.contains(&s)) {
             return Err(refused("PROGRAM_REFUSED"));
+        }
+        if job
+            .get("expected_model")
+            .is_some_and(|expected| expected.as_str() != Some(&self.model))
+        {
+            return Err(refused("MODEL_MISMATCH"));
         }
         self.validate_repo_patch_job(job)?;
         let worker = &self.worker_id;

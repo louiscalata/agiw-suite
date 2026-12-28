@@ -740,6 +740,13 @@ class WindowsProbeScriptTests(unittest.TestCase):
             "Not Ready.",
             "NOT-READY",
             "Not yet ready.",
+            "I am not at all ready.",
+            "READY?",
+            "READY secret",
+            ".READY",
+            "READY!!",
+            "ＲＥＡＤＹ",
+            "READY\u200b",
             "READY, but not quite ready",
             "NOT: READY",
             "I am NOT READY today",
@@ -764,10 +771,13 @@ class WindowsProbeScriptTests(unittest.TestCase):
         for output in ("ALREADY", "UNREADY", "NOTREADY", "READYMADE", "READINESS", "already"):
             with self.subTest(output=output):
                 self.assertIs(windows_probe.probe_answered(output), False)
-        self.assertIs(windows_probe.probe_answered("ALREADY\nREADY"), True)
+        self.assertIs(windows_probe.probe_answered("ALREADY\nREADY"), False)
 
-    def test_ready_word_still_counts_when_extra_text_is_hidden(self):
-        for output in ("READY", "ready", "READY secret"):
+    def test_only_the_ready_word_counts(self):
+        for output in (
+            "READY", "ready", "  Ready\n", "READY.", "Ready!", '"READY"',
+            "**READY**", "`READY`", "\u2003'_ReAdY!_'\x1c", "**READY**.",
+        ):
             with self.subTest(output=output):
                 _, value = self.run_probe(
                     self.owner(
@@ -790,7 +800,7 @@ class WindowsProbeScriptTests(unittest.TestCase):
                     "status": "success",
                     "id": PROBE_JOB,
                     "model": "gpt-oss-20b",
-                    "output": "READY secret",
+                    "output": "READY",
                     "elapsed_seconds": 4.5,
                 }
             )

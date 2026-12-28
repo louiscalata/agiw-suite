@@ -489,11 +489,67 @@ fn docker_match(base: &str, args: &[&str]) -> Result<Option<HookMatch>, &'static
     Ok(Some((format!("{prefix} {verb}"), "docker")))
 }
 
+// Split env -S escapes without looking up environment variables.
+fn env_words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(mut ch) = chars.next() {
+        if ch == '\\' {
+            ch = chars.next()?;
+            match (quote, ch) {
+                (Some('\''), c) if !matches!(c, '\'' | '\\') => word.push('\\'),
+                (None, 'c') => break,
+                (None, '_') => ch = ' ',
+                _ => {
+                    word.push(match ch {
+                        'f' => '\x0c',
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'v' => '\x0b',
+                        '_' => ' ',
+                        c => c,
+                    });
+                    started = true;
+                    continue;
+                }
+            }
+        } else if quote == Some(ch) {
+            quote = None;
+            continue;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            started = true;
+            continue;
+        } else if quote.is_none() && ch == '#' && !started {
+            break;
+        }
+        if quote.is_none() && matches!(ch, ' ' | '\t') {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(ch);
+            started = true;
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    quote.is_none().then_some(words)
+}
+
+type Split = fn(&str) -> Option<Vec<String>>;
+
 // mem_guard.py: def _match_simple(tokens, depth)
 fn match_simple(
     mut tokens: &[&str],
     depth: usize,
-    expand: bool,
+    expand: Option<Split>,
 ) -> Result<Option<HookMatch>, &'static str> {
     let (base, args) = loop {
         let Some((&token, rest)) = tokens.split_first() else {
@@ -541,7 +597,7 @@ fn match_simple(
             if option == "--" {
                 break;
             }
-            if expand && wrapper == "env" {
+            if let Some(split) = expand.filter(|_| wrapper == "env") {
                 let operand = if matches!(option, "-S" | "--split-string") {
                     let Some((&value, tail)) = rest.split_first() else {
                         return Ok(None);
@@ -554,7 +610,7 @@ fn match_simple(
                         .or_else(|| option.strip_prefix("--split-string="))
                 };
                 if let Some(value) = operand {
-                    let words = crate::telemetry_live::shell_words(value).ok_or(VALUE_ERROR)?;
+                    let words = split(value).ok_or(VALUE_ERROR)?;
                     if depth >= 3 || words.len() + tokens.len() > 4096 {
                         return Err(VALUE_ERROR);
                     }
@@ -649,31 +705,43 @@ fn match_simple(
 
 // mem_guard.py: def _match_command(command, depth=0)
 pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &'static str> {
-    let original = match_pass(command, depth, false)?;
-    if !command.contains(['<', '>'])
-        && !command.contains("-S")
-        && !command.contains("--split-string")
-    {
-        return Ok(original);
+    let mut best = match_pass(command, depth, None)?;
+    let split_env = command.contains("-S") || command.contains("--split-string");
+    if !split_env && !command.contains(['<', '>']) && !command.contains("$(") {
+        return Ok(best);
     }
-    // Splitting at redirects can also expose commands. Keep those matches.
-    match (original, match_pass(command, depth, true)) {
-        (None, extra) => extra,
-        (Some(old), Ok(Some(new))) if hook_needs(new.1).0 > hook_needs(old.1).0 => Ok(Some(new)),
-        (old, _) => Ok(old),
+    // Preserve matches from both earlier parses.
+    let splitters: &[Split] = if split_env {
+        &[crate::telemetry_live::shell_words, env_words]
+    } else {
+        &[crate::telemetry_live::shell_words]
+    };
+    for &split in splitters {
+        match match_pass(command, depth, Some(split)) {
+            Err(error) if best.is_none() => return Err(error),
+            Ok(Some(new))
+                if best
+                    .as_ref()
+                    .is_none_or(|old| hook_needs(new.1).0 > hook_needs(old.1).0) =>
+            {
+                best = Some(new)
+            }
+            _ => {}
+        }
     }
+    Ok(best)
 }
 
 fn match_pass(
     command: &str,
     depth: usize,
-    expand: bool,
+    expand: Option<Split>,
 ) -> Result<Option<HookMatch>, &'static str> {
     if crate::json::text::codepoints(command).count() > 64 << 10 {
         return Err(VALUE_ERROR);
     }
     let mut strongest: Option<HookMatch> = None;
-    for tokens in parse_commands(command, expand)? {
+    for tokens in parse_commands(command, expand.is_some())? {
         let words: Vec<_> = tokens.iter().map(String::as_str).collect();
         if let Some(found) = match_simple(&words, depth, expand)? {
             if strongest

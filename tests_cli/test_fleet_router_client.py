@@ -127,6 +127,40 @@ class RouterClientTests(unittest.TestCase):
                 self.assertEqual([c.args[1] for c in client.request.call_args_list], methods)
                 self.assertEqual(result["reason"], "no-verified-local-worker" if busy else "DISPATCH_REFUSED")
 
+    def test_reroute_checks_worker_model(self):
+        first, second = "m5-macbook-pro", "dual-gpu-pc"
+        for fields, allowed in (
+            ({"model": "B", "models": ["A", "B"]}, False),
+            ({"models": ["B"]}, False),
+            ({"models": ["A", "B"]}, False),
+            ({}, False),
+            ({"models": ["A"]}, True),
+            ({"model": "A", "models": ["A", "B"]}, True),
+        ):
+            with self.subTest(fields=fields):
+                client = rc.FleetRouterClient(
+                    {first: {}, second: {"model": "A"}},
+                    now_fn=iter([100, 131, 131, 131]).__next__,
+                    jev_preanalysis="off",
+                )
+                ready = {"worker_id": first, "model_ready": True, "busy": False}
+                other = dict(ready, worker_id=second, model="A")
+                client.request = Mock(
+                    side_effect=[
+                        (200, ready),
+                        (200, other),
+                        (200, dict(ready, busy=True)),
+                        (200, dict(ready, worker_id=second, **fields)),
+                        (409, {}),
+                    ]
+                )
+                result = client.run("job")
+                if allowed:
+                    self.assertEqual(client.request.call_args.args[3]["expected_model"], "A")
+                else:
+                    self.assertEqual(result["reason"], "no-verified-local-worker")
+                    self.assertEqual(client.request.call_count, 4)
+
     def test_expired_route_uses_fresh_worker_settings(self):
         first, second = "m5-macbook-pro", "dual-gpu-pc"
         workers = {first: {"model_timeout_s": 10}, second: {"model_timeout_s": 20}}
@@ -348,7 +382,9 @@ class RouterClientTests(unittest.TestCase):
                 return self.items.pop(0)
 
         def client_for(*payloads):
-            ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False}).encode()
+            ready = json.dumps(
+                {"worker_id": worker, "model_ready": True, "busy": False, "model": "fixture-model"}
+            ).encode()
             return rc.FleetRouterClient(
                 {worker: {"url": "http://127.0.0.1:9", "token": TOKEN, "model": "fixture-model"}},
                 opener=Opener([Body(ready), *(Body(item) for item in payloads)]),
@@ -487,7 +523,7 @@ class RouterClientTests(unittest.TestCase):
             def open(self, _req, timeout=None):
                 return self.items.pop(0)
 
-        ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False}).encode()
+        ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False, "model": "fixture-model"}).encode()
         receipt = {
             "kind": rc.receipts.JOB_KIND,
             "schema_version": rc.receipts.JOB_SCHEMA_VERSION,

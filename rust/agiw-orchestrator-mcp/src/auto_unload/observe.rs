@@ -2,6 +2,7 @@ use super::*;
 use crate::py_int::PyInt;
 
 pub(super) struct Track {
+    model: Option<String>,
     last_active: f64,
     last_seen: f64,
     ttl: Option<String>,
@@ -106,12 +107,13 @@ impl Engine {
         for row in array(field(snapshot, "models")).unwrap_or_default() {
             if string(field(row, "host")) != Some("mac")
                 || string(field(row, "source")) != Some("lms-ps")
-                || known_idle(row)
             {
                 continue;
             }
             if let Some(track) = string(field(row, "id")).and_then(|id| self.tracks.get_mut(id)) {
-                track.last_active = track.last_active.max(mono);
+                if !known_idle(row) || track.model.as_deref() != model_id(field(row, "modelKey")) {
+                    track.last_active = track.last_active.max(mono);
+                }
             }
         }
     }
@@ -147,10 +149,16 @@ impl Engine {
             let queued = field(row, "queued");
             let known_idle = known_idle(row);
             let track = self.tracks.entry(instance.to_owned()).or_insert(Track {
+                model: None,
                 last_active: mono,
                 last_seen: mono,
                 ttl: None,
             });
+            if track.model.as_deref() != key {
+                track.model = key.map(str::to_owned);
+                track.last_active = mono;
+                track.ttl = None;
+            }
             let ttl = key.and_then(|k| inventory.ttl.get(&(k, instance)).copied().flatten());
             let refreshed = ttl
                 .zip(track.ttl.as_deref())

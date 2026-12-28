@@ -63,6 +63,11 @@ class TestMemGuardKnownBypasses(unittest.TestCase):
             "env -S 'npm ci'",
             "env --split-string='npm ci'",
             "env -Snpm ci",
+            r"env -S 'npm\_ci'",
+            r"env -S 'npm ci\cignored'",
+            "env -S 'npm ci # --help'",
+            r"""env -S 'sh -c "npm\_ci"'""",
+            'echo "$(npm ci)"',
             "env -u X -S 'npm' ci",
             "cat <<EOF\n$(npm ci)\nEOF",
             "cat <<< foo\nnpm ci",
@@ -80,6 +85,9 @@ class TestMemGuardKnownBypasses(unittest.TestCase):
             "lms load model > out npm ci",
             'env -S "\'" lms load model',
             "npm ci; env -S 'lms load model'",
+            r"env -S 'lms load \_--help'",
+            r"env -S 'lms load\_model'",
+            r"npm ci; env -S 'lms\_load\_model'",
             "npm ci; cat <<EOF\n$(lms load model)\nEOF",
         ):
             with self.subTest(command=command):
@@ -93,6 +101,9 @@ class TestMemGuardKnownBypasses(unittest.TestCase):
             "cat <<E'OF'\n$(npm ci)\nEOF",
             "cat <<EOF\n\\$(npm ci)\nEOF",
             "cat <<< '$(npm ci)'",
+            "echo '$(npm ci)'",
+            r'echo "\$(npm ci)"',
+            r"""env -S '"npm\_ci"'""",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(mem_guard._match_command(command))

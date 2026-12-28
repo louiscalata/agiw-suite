@@ -1858,6 +1858,9 @@ fn strongest_match_survives_both_parses() {
         "lms load model > out npm ci",
         "env -S \"'\" lms load model",
         "npm ci; env -S 'lms load model'",
+        r"env -S 'lms load \_--help'",
+        r"env -S 'lms load\_model'",
+        r"npm ci; env -S 'lms\_load\_model'",
         "npm ci; cat <<EOF\n$(lms load model)\nEOF",
     ] {
         assert_eq!(
@@ -1871,11 +1874,23 @@ fn strongest_match_survives_both_parses() {
 #[test]
 fn split_string_regression() {
     for command in [
+        r#"env -S '"npm\_ci"'"#,
+        "echo '$(npm ci)'",
+        r#"echo "\$(npm ci)""#,
+    ] {
+        assert_eq!(hooks::match_command(command, 0), Ok(None), "{command}");
+    }
+    for command in [
         "env --split-string npm ci",
         "env -S npm ci",
         "env -S 'npm ci'",
         "env --split-string='npm ci'",
         "env -Snpm ci",
+        r"env -S 'npm\_ci'",
+        r"env -S 'npm ci\cignored'",
+        "env -S 'npm ci # --help'",
+        r#"env -S 'sh -c "npm\_ci"'"#,
+        r#"echo "$(npm ci)""#,
         "env -u X -S 'npm' ci",
     ] {
         assert_eq!(
