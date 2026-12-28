@@ -41,6 +41,7 @@ struct ComponentsPage: Decodable, Sendable {
     let nisi: Nisi
     let node: Node
     let check: NisiCheck
+    var nodeReady: Bool { node.found && check.state != "needs-node" }
 
     private enum CodingKeys: CodingKey {
         case nisi, node, check

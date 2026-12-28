@@ -108,9 +108,9 @@ struct ActivityScreen: View {
             if !named.isEmpty {
                 parts.append(named.map { "\($0.id) is \(stateWord($0.state).lowercased())" }.joined(separator: ". ") + ".")
             }
-            if let clients = evidence.snapshot.clients, !clients.isEmpty {
+            if let clients = evidence.recordedClients, !clients.isEmpty {
                 parts.append("Client identity was recorded and does not show activity.")
-            } else if evidence.snapshot.clients == nil {
+            } else if evidence.recordedClients == nil {
                 parts.append("Client records are not measured.")
             }
             return parts.joined(separator: " ")
@@ -157,7 +157,7 @@ struct ActivityScreen: View {
 
     private var historicalRunValue: String? {
         guard let activity = evidence.snapshot.activity else { return nil }
-        guard let keys = activity.historyKeys else { return "Unknown" }
+        guard let keys = activity.completeHistoryKeys else { return "Unknown" }
         if keys.isEmpty { return unknownRuns.isEmpty ? "0 runs" : "Unknown" }
         return keys.count == recordedRuns.count ? "\(recordedRuns.count) runs" : "Unknown"
     }
@@ -171,7 +171,10 @@ struct ActivityScreen: View {
     }
 
     private var emptyNext: String {
-        let noHistory = evidence.snapshot.activity?.historyKeys?.isEmpty == true && recordedRuns.isEmpty
+        guard let history = evidence.snapshot.activity?.completeHistoryKeys else {
+            return "Current counts are complete. History coverage is unknown."
+        }
+        let noHistory = history.isEmpty && recordedRuns.isEmpty
             && unknownRuns.isEmpty && evidence.snapshot.events?.isEmpty == true
         return noHistory
             ? "Counts are complete and no history was recorded."
@@ -262,12 +265,13 @@ struct ActivityScreen: View {
     private var clientsBlock: some View {
         VStack(alignment: .leading, spacing: 0) {
             StatusLabel(
-                title: evidence.snapshot.clients == nil ? "Clients" : "Recorded clients",
-                detail: evidence.snapshot.clients == nil
+                title: evidence.recordedClients == nil ? "Clients" : "Recorded clients",
+                detail: evidence.recordedClients == nil
                     ? "Client records are not measured. Identity alone would not show activity."
                     : "Client identity alone says nothing about activity."
             )
-            LedgerRow(label: "Clients", value: evidence.snapshot.clients.map { "\(Set($0.map(\.id)).count) clients" })
+            LedgerRow(label: "Clients", value: evidence.clientMetadataFailed ? "Unknown" :
+                evidence.recordedClients.map { "\(Set($0.map(\.id)).count) clients" })
             ForEach(filteredClients, id: \.id) { client in recordedRows(client.fields) }
         }
     }
@@ -315,7 +319,7 @@ struct ActivityScreen: View {
     private func workloadFields(_ workload: Evidence.Workload) -> [Field] {
         [("Workload", workload.id), ("Run", workload.runId), ("Attempt", workload.attemptId.map(word) ?? "Unknown"),
          ("Host", workload.host.map(word) ?? "Unknown"), ("Route client", workload.client.map(word) ?? "Unknown"),
-         ("Model", workload.model), ("Bound calls", workload.attemptId?.isEmpty == false ? tokenPhrase(workload.calls) : "Unknown")]
+         ("Model", workload.model), ("Bound calls", workload.run.map(boundPhrase) ?? "Unknown")]
     }
 
     private func callFields(_ index: Int, _ call: Snapshot.Call) -> [Field] {
@@ -387,13 +391,13 @@ struct ActivityScreen: View {
         let model = workload.model.map { "Model \($0)" } ?? "Model not measured"
         let host = workload.host.map { "Host \($0)" } ?? "Host unknown"
         let attempt = workload.attemptId.map { "Attempt \($0)" } ?? "Attempt unknown"
-        let calls = workload.attemptId?.isEmpty == false ? tokenPhrase(workload.calls) : "Calls unknown"
+        let calls = workload.run.map(boundPhrase) ?? "Calls unknown"
         return [model, host, attempt, calls]
     }
 
-    private func tokenPhrase(_ calls: [Snapshot.Call]) -> String {
-        guard !calls.isEmpty else { return "0 calls" }
-        let callUnit = calls.count == 1 ? "call" : "calls"
+    private func tokenPhrase(_ calls: [Snapshot.Call], complete: Bool) -> String {
+        guard !calls.isEmpty else { return complete ? "0 calls" : "Calls unknown" }
+        let callUnit = (complete ? "" : "reported ") + (calls.count == 1 ? "call" : "calls")
         var tokens = 0
         for call in calls {
             guard let total = call.totalTokens, total <= Int.max - tokens else {
@@ -486,7 +490,7 @@ struct ActivityScreen: View {
     }
 
     private var filteredClients: [(id: String, fields: [Field])] {
-        let clients = evidence.snapshot.clients ?? []
+        let clients = evidence.recordedClients ?? []
         var groups = Dictionary(grouping: clients, by: \.id)
         var rows: [(id: String, fields: [Field])] = []
         for client in clients {
@@ -501,7 +505,7 @@ struct ActivityScreen: View {
 
     private func boundPhrase(_ run: Snapshot.Run) -> String {
         guard let attempt = run.attemptId, !attempt.isEmpty else { return "Unknown" }
-        return tokenPhrase(run.boundCalls)
+        return tokenPhrase(run.boundCalls, complete: run.callsComplete)
     }
 
     private func word(_ text: String) -> String {

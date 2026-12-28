@@ -57,15 +57,8 @@ enum ControlAction: Sendable, Equatable {
 
     // web/map-layout.mjs: function windowsLaneView(worker, jobs, { feedFresh, snapshotAge = 0 } = {})
     static func headlessAction(snapshot: Snapshot, now: Double) -> Self? {
-        guard snapshot.host == "mac", Evidence(snapshot: snapshot, now: now).workerFresh,
-              let worker = snapshot.windowsWorker, let state = worker.state,
-              state == "advertised",
-              let age = worker.ageSeconds, age >= 0, let lease = worker.headless else { return nil }
-        let elapsed = age + (now - snapshot.sampledAt)
-        guard elapsed <= 60 else { return nil }
-        if lease.state == "off" { return .headless(true) }
-        guard lease.state == "on", let seconds = lease.expiresInSeconds, seconds >= 0 else { return nil }
-        return .headless(floor(Double(seconds) - elapsed) <= 0)
+        guard snapshot.host == "mac", let on = Evidence(snapshot: snapshot, now: now).headlessOn else { return nil }
+        return .headless(!on)
     }
 
     fileprivate func target(in snapshot: Snapshot, now: Double) -> String? {
@@ -147,7 +140,7 @@ private struct ModelStatus: Decodable {
     let operationId: String?
     let action: String?
     let modelId: String?
-    let workerActive: Bool?
+    let workerActive, cleanupConfirmed: Bool?
 
     func matches(_ requested: ControlAction) -> Bool {
         guard let modelId else { return false }
@@ -211,6 +204,7 @@ struct Controls: Sendable {
 
     private var step: Step?
     private var pending: ControlRequest?
+    private var modelPolls = 0
     private(set) var message: String?
     private static let unknown = "Outcome unknown. The request may have taken effect. No retry was sent."
     private static let changed = "The target changed or is no longer current. Review fresh evidence before trying again."
@@ -236,6 +230,7 @@ struct Controls: Sendable {
     private mutating func finish(_ result: String) {
         step = nil
         pending = nil
+        modelPolls = 0
         message = result
     }
 
@@ -254,10 +249,13 @@ struct Controls: Sendable {
     mutating func begin(_ action: ControlAction, snapshot: Snapshot, generation: UInt64, now: Double,
                         l2Open: Bool = false) -> ControlRequest? {
         guard !busy else { return nil }
-        let post = action.post()
+        var post = action.post()
         if !l2Open && (post.route == .repair || post.route == .headless) {
             finish(Self.locked)
             return nil
+        }
+        if case .unload(let id) = action {
+            post.fields["modelKey"] = snapshot.models.first { $0.host == "mac" && $0.id == id }?.modelKey
         }
         guard let target = action.target(in: snapshot, now: now),
               let body = try? JSONSerialization.data(withJSONObject: post.fields), (2...1024).contains(body.count) else {
@@ -399,6 +397,14 @@ struct Controls: Sendable {
         }
         switch progress {
         case .waiting(let status):
+            if case .model = operation {
+                modelPolls += 1
+                // Allow the load and inventory verification windows.
+                if modelPolls >= 150 {
+                    finish(Self.unknown)
+                    return nil
+                }
+            }
             message = status
             return request(plan, step: .poll(plan, operation, recovering: false), delay: 1)
         case .done(let result):
@@ -499,6 +505,8 @@ private extension Plan {
             guard model.operationId == id, model.matches(action) else { return .lost }
             switch (model.status, model.settlement) {
             case ("running", "pending"): return .waiting("Model operation in progress…")
+            case ("failed", "unconfirmed") where model.workerActive == false && model.cleanupConfirmed == false:
+                return .lost
             case ("failed", "unconfirmed"): return .waiting("Outcome unknown. Waiting for fresh inventory.")
             case ("succeeded", "confirmed"), ("failed", "confirmed"):
                 return .done("Fresh inventory confirms the requested model state.")

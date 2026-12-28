@@ -14,6 +14,12 @@ struct MonitorModelTests {
         }
     }
 
+    private final class Helper: Process, @unchecked Sendable {
+        var stops = 0
+        override var isRunning: Bool { true }
+        override func terminate() { stops += 1 }
+    }
+
     private actor Script {
         let data: Data
         let suite: Data
@@ -177,7 +183,10 @@ struct MonitorModelTests {
         model.review(.nisiCheck)
         expect(model.controls.review == nil && model.controlNotice != nil, "no review while paused")
         model.show(nil)
+        let helper = Helper()
+        model.configurationHelper = helper
         model.quit()
+        expect(helper.stops == 1 && model.configurationHelper == nil, "quit releases the owned helper")
         child.receiver?(child.generation, .exited(1))
         expect(model.display.live.phase == .stopped && stops.withLock { $0 } == 3, "owned process stopped exactly once")
         expect(await script.gets == Array(repeating: "/api/snapshot", count: 3) + ["/api/suite"], "one poll and only visible pages")

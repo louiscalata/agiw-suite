@@ -172,7 +172,7 @@ struct SetupScreen: View {
             if page.node.requirement.isEmpty {
                 return SetupMark(word: "Unknown", detail: "Node requirement was not measured.")
             }
-            return page.node.found
+            return page.nodeReady
                 ? SetupMark(word: "Done", detail: page.node.requirement)
                 : SetupMark(word: "Not yet", detail: page.node.requirement)
         }

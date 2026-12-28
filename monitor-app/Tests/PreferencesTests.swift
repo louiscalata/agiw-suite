@@ -48,6 +48,8 @@ struct PreferencesTests {
         let own = Instance(bundle: "local.codemode.inference-monitor", executable: "InferenceMonitor", pid: 20, terminated: false)
         let peer = Instance(bundle: "com.louiscalata.agiw.inference-monitor.mas", executable: "AgiwInferenceMonitor", pid: 10, terminated: false)
         let helper = Instance(bundle: own.bundle, executable: "JevKeychain", pid: 1, terminated: false)
+        let contender = Instance(bundle: own.bundle, executable: own.executable, pid: 5, terminated: false)
+        expect(own.admitted(among: [contender]), "same edition lock holder wins regardless of PID")
         expect(own.admitted(among: [own, helper]), "exclude helper")
         expect(!own.admitted(among: [peer]) && peer.admitted(among: [own]), "deterministic winner")
         let screens = [NSMakeRect(0, 0, 800, 600), NSMakeRect(800, 0, 1000, 700)]

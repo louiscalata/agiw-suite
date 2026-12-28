@@ -35,6 +35,8 @@ struct HTTPTests {
             expect(get.httpMethod == "GET" && get.httpBody == nil, "read only")
             expect(get.value(forHTTPHeaderField: "X-AGIW-Control") == nil, "GET has no capability")
         }
+        expect(try client.request(.suite).timeoutInterval > 7.1, "allow the full Suite collection window")
+        expect(try client.request(.snapshot).timeoutInterval == 1, "retain snapshot timeout")
         do {
             _ = try await client.read(.autoUnload, body: body)
             expect(false, "timeout must not settle")

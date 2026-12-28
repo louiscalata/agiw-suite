@@ -147,6 +147,11 @@ struct Snapshot: Decodable, Sendable {
         let endpoint, configuredEndpoint, probeState, thinking: String?
         let generationTokensPerSecond, promptTokensPerSecond, probeTimeoutSeconds: Double?
         let queueDepth, contextUsed, contextLimit, contextTokens, slotsBusy, slotsTotal: Int?
+
+        var measuredContext: String? {
+            guard let used = contextUsed, let limit = contextLimit, limit > 0, used >= 0, used <= limit else { return nil }
+            return "\(used) of \(limit) tokens"
+        }
     }
 
     struct Machine: Decodable, Sendable, Identifiable {
@@ -243,6 +248,15 @@ struct Snapshot: Decodable, Sendable {
         let runs: [Run]
         let currentKeys, historyKeys: [String]?
         let currentEvidence: CurrentRuns?
+        let historyBound: HistoryBound?
+
+        var completeHistoryKeys: [String]? {
+            historyBound?.truncated == false ? historyKeys : nil
+        }
+    }
+
+    struct HistoryBound: Decodable, Sendable {
+        let truncated: Bool?
     }
 
     struct CurrentRuns: Decodable, Sendable {
@@ -256,11 +270,23 @@ struct Snapshot: Decodable, Sendable {
         let attemptId, traceKey, host, layout, source, status, stage, client, activity: String?
         let recordedAt, livenessObservedAt: Double?
         private let calls: [Call]?
+        private let usageCoverage: UsageCoverage?
+
+        var callsComplete: Bool {
+            guard !runId.isEmpty, attemptId?.isEmpty == false, let calls, let coverage = usageCoverage,
+                  coverage.complete == true, coverage.expectedCallCount == calls.count else { return false }
+            return boundCalls.count == calls.count
+        }
 
         var boundCalls: [Call] {
             guard let attemptId, !attemptId.isEmpty, !runId.isEmpty else { return [] }
             return calls?.filter { $0.parentRunId == runId && $0.attemptId == attemptId } ?? []
         }
+    }
+
+    private struct UsageCoverage: Decodable, Sendable {
+        let complete: Bool?
+        let expectedCallCount: Int?
     }
 
     struct Call: Decodable, Sendable {
@@ -293,6 +319,7 @@ struct Snapshot: Decodable, Sendable {
 
     struct Jobs: Decodable, Sendable {
         let inFlight: [Job]?
+        let unsettled: Int?
         let sampledAt, observationAgeSeconds: Double?
         let liveAvailable, complete, truncated, projectionComplete, inFlightTruncated: Bool?
         let availability: Availability?
@@ -305,6 +332,7 @@ struct Snapshot: Decodable, Sendable {
     struct Job: Decodable, Sendable {
         let id: String
         let attemptId, model, client, lane: String?
+        let ageSeconds, timeoutSeconds: Double?
     }
 
     struct Diagnostic: Decodable, Sendable {

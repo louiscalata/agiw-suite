@@ -46,6 +46,7 @@ final class MonitorModel: ObservableObject {
     private let send: ObserverClient.Transport
     private let wait: @Sendable (Double) async throws -> Void
     private var child: ObserverProcess.Handle?
+    var configurationHelper: Process?
     private let retirement = DispatchGroup()
     private var preparation: DispatchWorkItem?
     private(set) var ownerActionsOpen = false
@@ -76,7 +77,11 @@ final class MonitorModel: ObservableObject {
     }
 
     func start() { execute(supervisor.start()) }
-    func quit() { execute(supervisor.quit()) }
+    func quit() {
+        if let helper = configurationHelper, helper.isRunning { helper.terminate() }
+        configurationHelper = nil
+        execute(supervisor.quit())
+    }
 
     func togglePause() {
         cancelReview()

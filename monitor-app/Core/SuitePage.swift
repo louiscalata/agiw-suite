@@ -5,6 +5,7 @@ struct SuitePage: Decodable, Sendable {
         let order: [[String]]
         let tierLabels: [String]
         let routes: [RouteRecord]
+        var latestRoute: RouteRecord? { routes.first }
 
         private enum CodingKeys: String, CodingKey {
             case order, routes

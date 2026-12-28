@@ -127,7 +127,8 @@ struct MachinesScreen: View {
                 "Generation", rate(live?.generationTokensPerSecond) ?? "Not measured",
                 "Prompt", rate(live?.promptTokensPerSecond) ?? "Not measured",
                 "Queue depth", count(live?.queueDepth, "requests") ?? "Not measured",
-                "Context size", count(live?.contextTokens, "tokens") ?? "Not measured",
+                "Measured context", live?.measuredContext ?? "Not measured",
+                "Configured context", count(live?.contextTokens, "tokens") ?? "Not measured",
                 "Slots busy", count(live?.slotsBusy, "slots") ?? "Not measured",
                 "Slots total", count(live?.slotsTotal, "slots") ?? "Not measured"
             ]
@@ -195,7 +196,8 @@ struct MachinesScreen: View {
                     LedgerRow(label: "Generation", value: probeLive(lane) ? rate(lane.fact.evidence?.generationTokensPerSecond) : nil)
                     LedgerRow(label: "Prompt", value: probeLive(lane) ? rate(lane.fact.evidence?.promptTokensPerSecond) : nil)
                     LedgerRow(label: "Queue depth", value: probeLive(lane) ? count(lane.fact.evidence?.queueDepth, "requests") : nil)
-                    LedgerRow(label: "Context size", value: probeLive(lane) ? count(lane.fact.evidence?.contextTokens, "tokens") : nil)
+                    LedgerRow(label: "Measured context", value: probeLive(lane) ? lane.fact.evidence?.measuredContext : nil)
+                    LedgerRow(label: "Configured context", value: probeLive(lane) ? count(lane.fact.evidence?.contextTokens, "tokens") : nil)
                     LedgerRow(label: "Slots busy", value: probeLive(lane) ? count(lane.fact.evidence?.slotsBusy, "slots") : nil)
                     LedgerRow(label: "Slots total", value: probeLive(lane) ? count(lane.fact.evidence?.slotsTotal, "slots") : nil)
                 }
@@ -229,7 +231,7 @@ struct MachinesScreen: View {
         let worker = evidence.workerFresh ? evidence.snapshot.windowsWorker : nil
         StatusLabel(title: "Worker", detail: worker?.state ?? "Unknown")
         LedgerRow(label: "Worker age", value: seconds(worker?.ageSeconds))
-        LedgerRow(label: "Headless", value: worker?.headless?.state ?? "Unknown")
+        LedgerRow(label: "Headless", value: evidence.headlessOn.map { $0 ? "on" : "off" } ?? "Unknown")
         if let gpus = worker?.gpus, !gpus.isEmpty {
             ForEach(gpus, id: \.index) { gpu in
                 LedgerRow(label: "Worker GPU \(gpu.index) utilization", value: finite(gpu.utilizationPercent, "%"))

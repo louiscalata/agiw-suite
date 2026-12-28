@@ -98,8 +98,29 @@ struct EvidenceTests {
         ] {
             expect((try? Snapshot.decode(Data(malformed.utf8))) == nil, "malformed snapshot")
         }
+        changed = object
+        changed["clients"] = []
+        changed["sources"] = sources + [["id": "client-metadata", "state": "error"]]
+        let failed = try sample(changed)
+        expect(failed.clientMetadataFailed && failed.recordedClients == nil, "collector failure is not zero clients")
+        changed["sources"] = sources
+        expect(try sample(changed).recordedClients?.isEmpty == true, "preserve recorded empty list")
         try coverage(object)
         try workloads(object, evidence)
+        var jobs: Object = ["sampledAt": now, "liveAvailable": true, "complete": true, "inFlight": []]
+        changed = object
+        changed["sources"] = sources + [["id": "windows-jobs", "state": "recorded", "ageSeconds": 0]]
+        for unsettled in [nil, 1, 0] as [Int?] {
+            jobs["unsettled"] = unsettled
+            changed["windowsJobs"] = jobs
+            expect(try sample(changed).inFlightJobCount == (unsettled == 0 ? 0 : nil), "require all waiters for zero")
+        }
+        jobs["unsettled"] = 1
+        jobs["inFlight"] = [["id": "pc", "ageSeconds": 30.5, "timeoutSeconds": 1]]
+        changed["windowsJobs"] = jobs
+        expect(try sample(changed, after: 0.5).inFlightJobCount == 1, "inclusive job deadline")
+        let late = try sample(changed, after: 1)
+        expect(late.inFlightJobCount == nil && late.workloads.last?.state == "unknown", "expired job is unresolved")
     }
 
     static func coverage(_ object: Object) throws {
@@ -107,9 +128,13 @@ struct EvidenceTests {
         var lane: Object = ["id": "mac:lmstudio", "scope": "lane", "state": "endpoint unavailable",
                             "completeness": "complete", "observedAt": "2026-11-12T11:59:59.123456Z",
                             "expiresAt": "2026-11-12T12:00:02+00:00"]
+        lane["evidence"] = ["contextUsed": 512, "contextLimit": 8192, "contextTokens": 4096]
         var contract: Object = ["schemaVersion": 1, "facts": [lane]]
         changed["fleetState"] = contract
         let complete = try sample(changed)
+        let details = complete.lanes.first?.fact.evidence
+        expect(details?.measuredContext == "512 of 8192 tokens" && details?.contextTokens == 4096,
+               "measured context separate from configured size")
         expect(complete.complete && complete.answering == 0 && complete.badge.text == "0/1", "complete zero")
         contract["registry"] = ["reason": "registry_invalid", "completeness": "unknown"]
         changed["fleetState"] = contract
@@ -122,7 +147,7 @@ struct EvidenceTests {
         expect(try sample(changed).answering == 0, "complete registry")
         expect(try sample(changed, after: 1.5).answering == nil, "registry expires before lane")
         contract.removeValue(forKey: "registry")
-        for stamp in ["bad", "2026-11-12T12:00:01Z", "2026-11-12T11:59:58"] {
+        for stamp in ["bad", "2026-11-12T11:59:59ZjunkZ", "2026-11-12T12:00:01Z", "2026-11-12T11:59:58"] {
             lane["observedAt"] = stamp
             contract["facts"] = [lane]
             changed["fleetState"] = contract
@@ -142,10 +167,12 @@ struct EvidenceTests {
         guard let run = evidence.snapshot.activity?.runs.first,
               let item = evidence.workloads.first else { throw CocoaError(.fileReadCorruptFile) }
         expect(evidence.currentRunCount == 1 && evidence.isCurrent(run), "lock observed separately from checkpoint")
+        expect(item.state == "running", "current run matches live route")
         expect(item.id == "route:mac:run-0" && item.attemptId == "attempt-0", "stable session and attempt")
         expect(item.calls.first?.totalTokens == 5, "bound call usage")
         let aged = Evidence(snapshot: evidence.snapshot, now: now + 2.5)
         expect(!aged.isCurrent(run) && aged.currentRunCount == nil, "expired liveness")
+        expect(aged.workloads.first?.state == "unknown", "pipeline cannot renew expired run")
         var changed = object
         guard var activity = object["activity"] as? Object else { throw CocoaError(.fileReadCorruptFile) }
         activity["currentEvidence"] = ["complete": true, "count": 1, "queued": 0, "running": 1,
@@ -156,14 +183,31 @@ struct EvidenceTests {
                                        "observedAt": now, "expiresAt": now + 3]
         changed["activity"] = activity
         expect(try sample(changed).currentRunCount == nil, "active row contradicts zero")
+        guard var row = (activity["runs"] as? [Object])?.first else { throw CocoaError(.fileReadCorruptFile) }
+        row["calls"] = []
+        row["usageCoverage"] = ["complete": false, "expectedCallCount": NSNull()] as Object
+        activity["runs"] = [row]
+        changed["activity"] = activity
+        expect(try sample(changed).workloads.first?.run?.callsComplete == false, "unknown call coverage")
+        row["usageCoverage"] = ["complete": true, "expectedCallCount": 0] as Object
+        activity["runs"] = [row]
+        changed["activity"] = activity
+        expect(try sample(changed).workloads.first?.run?.callsComplete == true, "verified zero calls")
         activity["currentKeys"] = []
         activity["runs"] = []
         changed["activity"] = activity
         expect(try sample(changed).currentRunCount == 0, "current inventory proves zero")
+        for truncated in [true, false] {
+            activity["historyBound"] = ["truncated": truncated]
+            changed["activity"] = activity
+            let keys = try sample(changed).snapshot.activity?.completeHistoryKeys
+            expect(keys == (truncated ? nil : []), "history count requires complete coverage")
+        }
         changed = object
         changed["pipeline"] = ["pipelines": [["runId": "run-0", "host": "mac", "layout": "per-run",
                                               "live": true, "status": "running", "attemptId": "retry"]]]
         let retry = try sample(changed).workloads.first
+        expect(retry?.state == "unknown", "a different attempt cannot prove this route is running")
         expect(retry?.id == item.id && retry?.calls.isEmpty == true, "attempt change detaches old calls")
         changed["activity"] = ["runs": [["runId": "run-0", "attemptId": "retry", "calls": [
             ["parentRunId": "run-0", "attemptId": "attempt-0", "servedModel": "served"]
