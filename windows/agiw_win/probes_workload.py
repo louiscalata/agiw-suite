@@ -294,7 +294,11 @@ def codemode_jobs(runs_root: Path, specs: list[dict[str, Any]], now: float) -> t
     Each stage's rate is completion tokens over the stage's whole request time, prompt included,
     so it is published as approxPerSecond, never as a decode rate (predictedPerSecond stays null).
     """
-    ports = {spec["port"]: spec["id"] for spec in specs}
+    ports = {
+        spec["port"]: spec["id"]
+        for spec in specs
+        if isinstance(spec, dict) and not spec.get("undeclared") and type(spec.get("port")) is int
+    }
     empty = {
         "schemaVersion": 1,
         "journal": "codemode-runs",

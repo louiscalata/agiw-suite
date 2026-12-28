@@ -935,6 +935,9 @@ pub fn snapshot_lmstudio(snapshot: &Value, clock: fn() -> f64) -> Outcome<Value>
     let models = rows(snapshot, "models")?
         .iter()
         .filter(|row| text(field(row, "host")) == Some("mac"));
+    let observations = rows(snapshot, "localInstanceObservations")?
+        .iter()
+        .filter(|row| text(field(row, "host")) == Some("mac"));
     if !finite_number(sampled)
         || !(-2.0..=3.0).contains(&(clock() - number(Some(sampled)).expect("sample time")))
     {
@@ -942,7 +945,7 @@ pub fn snapshot_lmstudio(snapshot: &Value, clock: fn() -> f64) -> Outcome<Value>
     }
     let mut known = vec![];
     let mut unknown = false;
-    for row in models {
+    for row in models.chain(observations) {
         if let Bool(loaded) = field(row, "loaded") {
             if !number(row.get("ageSeconds")).is_some_and(|age| (0.0..=3.0).contains(&age)) {
                 return Ok(node);

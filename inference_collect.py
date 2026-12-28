@@ -864,6 +864,9 @@ def _snapshot_lmstudio(snapshot):
         return node
     node["endpoint"] = "http://" + endpoint
     rows = [row for row in snapshot.get("models", []) if row.get("host") == "mac"]
+    observations = snapshot.get("localInstanceObservations")
+    if isinstance(observations, list):
+        rows.extend(row for row in observations if isinstance(row, dict) and row.get("host") == "mac")
     unknown = any(type(row.get("loaded")) is not bool for row in rows)
     rows = [row for row in rows if type(row.get("loaded")) is bool]
     if (

@@ -1016,3 +1016,14 @@ fn surrogate_probe_bodies() {
     }
     cases.check((count + 2) * 4);
 }
+
+#[test]
+// inference_collect.py: def _snapshot_lmstudio(snapshot)
+fn isolated_loaded_instance_is_not_unloaded() {
+    let snapshot = parse(
+        r#"{"sampledAt":1000.0,"sources":[{"id":"lmstudio-api","route":"direct","state":"live","modelsComplete":true,"endpoint":"127.0.0.1:5000","verifiedListener":{"kind":"lmstudio","pid":77,"executable":"fixture"}},{"id":"lms-ps","state":"live","modelsComplete":true}],"models":[{"host":"mac","id":"A","loaded":false,"ageSeconds":0},{"host":"mac","id":"B","loaded":false,"ageSeconds":0}],"localInstanceObservations":[{"host":"mac","id":"A","modelKey":"B","loaded":true,"ageSeconds":0}]}"#,
+    );
+    let node = ic::snapshot_lmstudio(&snapshot, || 1000.0).expect("lmstudio node");
+    assert_eq!(text(get(&node, "modelId")), "B");
+    assert_ne!(get(&node, "reason"), &s("model_not_loaded"));
+}
