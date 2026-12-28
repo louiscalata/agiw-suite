@@ -2857,6 +2857,7 @@ test('the model review names the host the POST acts on, for both hosts', async (
     api.setFeed({...pendingFeed(),host,modelControl:{supported:true},models:[model]});
     api.spyScope();api.setModelScope('all');
     api.select(`model:${host}:fixture/a`);
+    api.setModelControl({status:'idle'});
     await api.requestModelAction();
     assert.equal($('actionReview').open,true,host);
     assert.equal($('actionReviewTarget').textContent,`${word} · fixture/a`);
@@ -2878,6 +2879,7 @@ test('unload review binds the model key through confirmation and submission', as
     api.spyScope();api.setModelScope('all');api.select('model:mac:alias');
   };
   show('vendor/model');
+  api.setModelControl({status:'idle'});
   await api.requestModelAction();
   assert.equal($('actionReviewTarget').textContent,'This Mac · vendor/model · instance alias');
   show('other/model');
@@ -2901,6 +2903,7 @@ test('model review binds exact model and action and rechecks freshness before co
   api.setFeed(feed());
   api.spyScope();api.setModelScope('all');
   api.select('model:mac:fixture/a');
+  api.setModelControl({status:'idle'});
   $('modelAction').focus();
   await api.requestModelAction();
   assert.equal($('actionReview').open,true);

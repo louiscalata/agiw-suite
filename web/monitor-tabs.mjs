@@ -202,6 +202,27 @@ function jobsClaimable(jobs, options) {
   return true;
 }
 
+function jobWithinBudget(row, options) {
+  if (options.fictional === true && !(row && Number.isFinite(row.timeoutSeconds))) return true;
+  if (!row || !Number.isFinite(row.ageSeconds) || row.ageSeconds < 0) return false;
+  if (!Number.isFinite(row.timeoutSeconds) || row.timeoutSeconds < 0) return false;
+  const extra = Number.isFinite(options.snapshotAge) ? Math.max(0, options.snapshotAge) : 0;
+  return row.ageSeconds + extra <= row.timeoutSeconds + 30;
+}
+
+function inFlightJobsMetric(jobs, rows, options) {
+  if (!jobsClaimable(jobs, options)) return 'Unknown · fresh, complete job evidence unavailable';
+  const confirmed = rows.filter(row => jobWithinBudget(row, options)).length;
+  const unknown = rows.length - confirmed;
+  if (unknown === 0) return confirmed;
+  if (confirmed === 0) return 'Unknown';
+  return `${confirmed} confirmed · ${unknown} unknown`;
+}
+
+function jobLive(row, jobs, options) {
+  return jobsClaimable(jobs, options) && jobWithinBudget(row, options);
+}
+
 function routeFace(row, options) {
   if (!row) return presentation('unknown', 'No route row.');
   if (row.recoveryRequired === true) return cap(presentation('blocked', 'Recovery is required on this route.'), options);
@@ -252,7 +273,7 @@ function workerFace(worker, jobs, options) {
   if (!worker || typeof worker !== 'object') return presentation('unknown', 'No PC worker record in this sample.');
   const state = worker.state;
   if (!liveView(options)) return cap(presentation(state === 'stopped' ? 'stopped' : 'live', 'PC worker.'), options);
-  if (jobsClaimable(jobs, options) && jobRows({windowsJobs: jobs}).length) {
+  if (jobRows({windowsJobs: jobs}).some(row => jobLive(row, jobs, options))) {
     return presentation('live', 'A PC job is in flight in this sample.');
   }
   if (state === 'stopped') return presentation('stopped', text(worker.detail) || 'The worker reports it has stopped.');
@@ -423,12 +444,12 @@ function pcMonitor(snapshot, options) {
       declared: rows.length > 0,
       incomplete: jobs?.complete === false,
       note: rows.length ? 'In-flight PC job records in this sample. Settled history stays on Activity.' : jobsClaimable(jobs, options) ? 'No in-flight PC job in this fresh, complete sample.' : 'PC job count unknown: fresh, complete job evidence is unavailable.',
-      steps: rows.map(row => jobStep(row, jobsClaimable(jobs, options))),
+      steps: rows.map(row => jobStep(row, jobLive(row, jobs, options))),
     },
     metrics: [
       metric('Worker', text(worker?.state) || 'unknown'),
       metric('Lanes', laneMetric(worker)),
-      metric('In-flight jobs', jobsClaimable(jobs, options) ? rows.length : 'Unknown · fresh, complete job evidence unavailable'),
+      metric('In-flight jobs', inFlightJobsMetric(jobs, rows, options)),
       metric('Route list', list.incomplete ? 'incomplete' : 'present'),
       ...laneModelMetrics(worker),
     ],
@@ -497,7 +518,7 @@ function attributed(snapshot, clientId, options) {
   const routes = routeRows(snapshot).filter(row => row.client === clientId).map(row => ({kind: 'route', face: routeFace(row, options), row}));
   const jobs = jobRows(snapshot).filter(row => row.client === clientId).map(row => ({
     kind: 'job',
-    face: jobsClaimable(snapshot.windowsJobs, options) ? presentation('live', 'In-flight job attributed to this client.') : presentation('unknown', 'Job attributed to this client. Liveness was not claimable.'),
+    face: jobLive(row, snapshot.windowsJobs, options) ? presentation('live', 'In-flight job attributed to this client.') : presentation('unknown', 'Job attributed to this client. Liveness was not claimable.'),
     row,
   }));
   return [...routes, ...jobs];
@@ -531,7 +552,7 @@ function clientMonitor(snapshot, client, options) {
         : 'No route or in-flight PC job in this sample names this client. A recorded model is not live generation.',
       steps: work.map(item => item.kind === 'route'
         ? routeStep(item.row, options)
-        : jobStep(item.row, jobsClaimable(snapshot.windowsJobs, options))),
+        : jobStep(item.row, jobLive(item.row, snapshot.windowsJobs, options))),
     },
     metrics: [
       metric('Model identity', model),
@@ -586,9 +607,9 @@ function sessionMonitors(snapshot, options) {
       ],
     }));
   }
-  const claimable = jobsClaimable(snapshot.windowsJobs, options);
   for (const row of jobRows(snapshot)) {
-    const face = cap(claimable ? presentation('live', 'In-flight PC job.') : presentation('unknown', 'In-flight row present. Liveness was not claimable.'), options);
+    const live = jobLive(row, snapshot.windowsJobs, options);
+    const face = cap(live ? presentation('live', 'In-flight PC job.') : presentation('unknown', 'In-flight row present. Liveness was not claimable.'), options);
     const models = modelPair(row);
     const attemptId = attemptToken(row);
     const workloadId = `job:${row.id}`;
@@ -615,7 +636,7 @@ function sessionMonitors(snapshot, options) {
         declared: true,
         incomplete: snapshot.windowsJobs?.complete === false,
         note: 'One in-flight PC job. This view does not cancel it.',
-        steps: [jobStep(row, claimable)],
+        steps: [jobStep(row, live)],
       },
       metrics: [
         metric('Job', row.id),
@@ -1000,7 +1021,7 @@ export function deriveMonitors(snapshot, options = {}) {
   if (options.fictional === true && !Number.isFinite(options.snapshotAge)) options={...options,snapshotAge:0};
   if (!Number.isFinite(options.snapshotAge) && Number.isFinite(snapshot?.sampledAt)) {
     const now=Number.isFinite(options.now)?options.now:Date.now()/1000;
-    options={...options,snapshotAge:now-snapshot.sampledAt};
+    options={...options,snapshotAge:Math.max(0, now-snapshot.sampledAt)};
   }
   if (!snapshot || snapshot.schemaVersion !== 1) {
     const only = overview([], null, options);

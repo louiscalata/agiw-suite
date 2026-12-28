@@ -75,8 +75,8 @@ test('jaryo replacements apply where a legacy anchor was superseded', () => {
   ]) assert.equal(problems.some((problem) => problem.includes(anchor)), false, anchor);
   assert.match(text, /const web=null;/);
   assert.match(text, /'M '\+geometry\.sx/);
-  assert.match(text, /Math\.max\(74,heading\.bottom-box\.top\+16,tableBottom\)/);
-  assert.doesNotMatch(text, /bannerBottom/);
+  assert.match(text, /Math\.max\(74,heading\.bottom-box\.top\+16\)/);
+  assert.doesNotMatch(text, /bannerBottom|tableBottom|machineLanes/);
   assert.match(text, /setInterval\(updateFreshness,1000\);openStream\(\)/);
   assert.doesNotMatch(text, /bindMonitorTabs\(/);
 
@@ -120,6 +120,32 @@ test('a symlink to the build script still runs it', () => {
     assert.match(result.stderr, /usage: node scripts\/web-edition\/build\.mjs/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the components screen reports a loaded count only from fresh complete residency', async () => {
+  const {runInNewContext} = await import('node:vm');
+  const files = new Map([
+    ['app.js', readFileSync(join(web, 'app.js'), 'utf8')],
+    ['map-layout.mjs', readFileSync(join(web, 'map-layout.mjs'), 'utf8')],
+    ['model-control-view.mjs', readFileSync(join(web, 'model-control-view.mjs'), 'utf8')],
+    ['usage-format.mjs', readFileSync(join(here, '..', '..', 'usage-format.mjs'), 'utf8')],
+    ['index.html', ''],
+  ]);
+  adaptEdition(rules, files);
+  const runtime = rules.js['app.js'].append.find(item => String(item).includes('function paintEditionComponents'));
+  const elements = {componentServer: {}, componentModels: {}};
+  const document = {getElementById: id => elements[id], querySelector: () => null, documentElement: {dataset: {screen: 'components'}}};
+  for (const [fresh, loaded] of [[true, null], [false, true], [true, true]]) {
+    const snap = {schemaVersion: 1, host: 'mac', sampledAt: fresh ? 100 : 90,
+      sources: [{id: 'lms-ps', state: fresh ? 'unavailable' : 'live'}],
+      models: [{host: 'mac', loaded}]};
+    runInNewContext(runtime, {document, window: {agiwFeed: {snapshot: () => snap, fresh: () => fresh}}, setInterval() {}});
+    if (fresh && loaded === true) assert.match(elements.componentModels.textContent, /1 loaded/);
+    else {
+      assert.match(elements.componentModels.textContent, /unknown/i);
+      assert.doesNotMatch(elements.componentModels.textContent, /\b[01] loaded\b/);
+    }
   }
 });
 

@@ -32,7 +32,7 @@ export function jobsView(answer) {
   const data = answer?.http === 200 ? answer.data : null;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return unknown('Check jobs unavailable. Status unknown.');
   const owner = data.owner === true ? 'yes' : data.owner === false ? 'no' : 'unknown';
-  const facts = [['Status', text(data.status)], ['Gate', text(data.gate)], ['Engine owner', owner], ['Reason', text(data.reason)], ['Active job', data.active === null ? 'none recorded' : text(data.active)]];
+  const facts = [['Status', text(data.status)], ['Gate', text(data.gate)], ['Engine owner', owner], ['Reason', text(data.reason)], ['Active job', data.status === 'ok' ? (data.active === null ? 'none recorded' : text(data.active)) : 'unknown']];
   if (!Array.isArray(data.jobs)) return {message: 'Job list unknown.', facts, rows: []};
   const rows = data.jobs.map(job => [text(job?.job_id), text(job?.request?.target), text(job?.request?.model_id), text(job?.request?.sample_set), text(job?.state), text(job?.attempt), text(job?.result?.record_id), text(job?.reason)]);
   return {message: data.status === 'ok' ? null : text(data.reason), facts, rows};

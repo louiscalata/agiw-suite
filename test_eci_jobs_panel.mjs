@@ -27,7 +27,7 @@ const configured = {status:'ok', reason:null, owner:true, gate:'closed', active:
 test('unconfigured observer shows not configured, gate closed and no jobs', () => {
   const view = jobsView({http:200, data:unconfigured});
   assert.equal(view.message, 'Check jobs are not configured.');
-  assert.deepEqual(view.facts, [['Status','unknown'],['Gate','closed'],['Engine owner','no'],['Reason','Check jobs are not configured.'],['Active job','none recorded']]);
+  assert.deepEqual(view.facts, [['Status','unknown'],['Gate','closed'],['Engine owner','no'],['Reason','Check jobs are not configured.'],['Active job','unknown']]);
   assert.deepEqual(view.rows, []);
 });
 
@@ -40,6 +40,13 @@ test('configured status lists each job with target, model, sample set, state, at
   assert.deepEqual(view.rows[1], ['b'.repeat(32),'registry:pc:ornith','ornith-ai/ornith-1.5-9b','screening','finished','2','fc-fixture-1','unknown']);
   const running = jobsView({http:200, data:{...configured, active:'a'.repeat(32)}});
   assert.deepEqual(running.facts[4], ['Active job','a'.repeat(32)]);
+  assert.deepEqual(jobsView({http:200, data:configured}).facts[4], ['Active job','none recorded']);
+});
+
+test('an unreadable journal does not treat a null active job as none recorded', () => {
+  const view = jobsView({http:200, data:{status:'unknown', reason:'The job journal cannot be read.', owner:false, gate:'closed', jobs:[], active:null}});
+  assert.deepEqual(view.facts.at(-1), ['Active job','unknown']);
+  assert.notEqual(view.facts.at(-1)[1], 'none recorded');
 });
 
 test('a 404 from the Windows observer and any other failure stay unknown', () => {
