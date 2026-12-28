@@ -25,14 +25,13 @@ def merge_adapters(nvidia: list[dict[str, Any]], adapters: list[dict[str, Any]])
     adapter name/LUID; other adapters (the AMD card) get load and memory from the Windows counters only. Every row
     keeps the counters' busiest engine and its per-process split (for the hands-off cause)."""
     rows, used = [], set()
+    single_nvidia = len(nvidia) == 1 and sum(a["vendor"] == "nvidia" for a in adapters) == 1
     for adapter in adapters:
         smi = next(
             (
                 g
                 for i, g in enumerate(nvidia)
-                if adapter["vendor"] == "nvidia"
-                and i not in used
-                and (g["name"] == adapter["name"] or len([a for a in adapters if a["vendor"] == "nvidia"]) == 1)
+                if adapter["vendor"] == "nvidia" and i not in used and (g["name"] == adapter["name"] or single_nvidia)
             ),
             None,
         )

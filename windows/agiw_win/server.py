@@ -155,14 +155,29 @@ def activity_is_known(rows: list[dict], source_status: dict[str, str]) -> bool:
     )
 
 
+def _expire_slot_model(row):
+    metadata = row.setdefault("metadata", {})
+    metadata["lastObservation"] = {
+        **{key: row.get(key) for key in ("state", "ageSeconds", "parallel", "context")},
+        **{key: metadata.get(key) for key in ("laneStatus", "slotsBusy", "slotsTotal", "liveTokensPerSecond")},
+    }
+    metadata.update(
+        laneStatus="slots_unknown",
+        slotsBusy=None,
+        slotsTotal=None,
+        liveTokensPerSecond=None,
+        detail="Slot activity unavailable or incomplete",
+    )
+    row.update(
+        state="loaded" if row.get("loaded") is True else "unknown", source="llama-models", parallel=None, context=None
+    )
+
+
 def expire_slot_activity(data):
     """Idle and busy are live only inside the slot window; afterwards they are unknown."""
     for row in data.get("models") or []:
-        if isinstance(row, dict) and row.get("source") == "llama-slots" and row.get("state") in KNOWN_ACTIVITY:
-            metadata = row.setdefault("metadata", {})
-            metadata["lastObservation"] = {"state": row["state"], "ageSeconds": row.get("ageSeconds")}
-            metadata.update(slotsBusy=None, liveTokensPerSecond=None)
-            row.update(state="loaded" if row.get("loaded") is True else "unknown", source="llama-models")
+        if isinstance(row, dict) and row.get("source") == "llama-slots":
+            _expire_slot_model(row)
     for lane in data.get("lanes") or []:
         if isinstance(lane, dict) and lane.get("status") in ("idle", "busy"):
             lane.update(
@@ -181,7 +196,9 @@ def expire_slot_activity(data):
     if isinstance(worker, dict) and isinstance(worker.get("lanes"), dict):
         for lane in worker["lanes"].values():
             if isinstance(lane, dict):
-                lane.update(slotsBusy=None, slotsTotal=None)
+                lane.update(slotsBusy=None, slotsTotal=None, liveTokensPerSecond=None)
+                if lane.get("status") in ("idle", "busy"):
+                    lane["status"] = "slots_unknown"
 
 
 def fleet_inference(data):
@@ -333,15 +350,10 @@ class SnapshotStore:
         rows = data.get("models", [])
         for row in rows:
             age = row.get("ageSeconds")
-            if (
-                row.get("source") == "llama-slots"
-                and row.get("state") in KNOWN_ACTIVITY
-                and (not isinstance(age, (int, float)) or not 0 <= age <= LANE_ACTIVITY_FRESH_SECONDS)
+            if row.get("source") == "llama-slots" and (
+                not isinstance(age, (int, float)) or not 0 <= age <= LANE_ACTIVITY_FRESH_SECONDS
             ):
-                metadata = row.setdefault("metadata", {})
-                metadata["lastObservation"] = {"state": row["state"], "ageSeconds": age}
-                metadata.update(slotsBusy=None, liveTokensPerSecond=None)
-                row.update(state="loaded" if row.get("loaded") is True else "unknown", source="llama-models")
+                _expire_slot_model(row)
         status = {s["id"]: s.get("state") for s in data.get("sources", [])}
         known = activity_is_known(rows, status)
         data["activityKnown"] = known
@@ -408,7 +420,7 @@ class SnapshotStore:
             )
             self.snapshot = data
             self._slot_activity_expires_at = (
-                slot_observed_at + LANE_ACTIVITY_FRESH_SECONDS if known and slot_observed_at is not None else None
+                slot_observed_at + LANE_ACTIVITY_FRESH_SECONDS if slot_observed_at is not None else None
             )
             self.changed.notify_all()
 

@@ -53,6 +53,57 @@ class ActivityExpiry(unittest.TestCase):
     collector = safety.CollectorSafety.collector
     processes = staticmethod(safety.CollectorSafety.processes)
 
+    def test_slot_deadline_clears_all_views_even_with_an_unknown_phase(self):
+        for phase in ("unknown", "idle", "generating"):
+            with self.subTest(phase=phase):
+                specs = [safety.FAST, {"id": "deep", "alias": "deep", "port": 5001}]
+                processes = self.processes()
+                servers = processes.sample.return_value[0]
+                servers["deep"] = dict(servers["fast"], pid=78)
+                collector = self.collector(processes=processes)
+                pollers = []
+                for spec in specs:
+                    busy = phase != "idle" and spec["id"] == "deep"
+                    slot = {"id": 0, "is_processing": busy, "n_ctx": 8192}
+                    if busy and phase == "generating":
+                        slot["n_decoded"] = 10
+                    fetch = mock.Mock(side_effect=[{"status": "ok"}, {"data": [{"id": spec["alias"]}]}, [slot]])
+                    lane = probes.probe_lane(spec, fetch)
+                    if lane["phase"] == "generating":
+                        lane["liveTokensPerSecond"] = 12.5
+                    pollers.append(mock.Mock(**{"read.return_value": (996, lane)}))
+                observed = []
+                with (
+                    mock.patch.object(collect, "LanePoller", side_effect=pollers),
+                    mock.patch.object(probes, "lane_specs", return_value=(specs, dict(safety.LIVE, id="lane-config"))),
+                ):
+                    sample = collector.collect(slot_observations=observed)
+                store = SnapshotStore()
+                store.publish(sample, slot_observed_at=min(observed))
+                with mock.patch("time.time", return_value=1001):
+                    fresh = store.read()
+                self.assertIs(fresh["activityKnown"], phase != "unknown")
+                self.assertEqual(fresh["machines"][0]["busyCount"], int(phase != "idle"))
+                self.assertEqual(fresh["models"][1]["state"], phase)
+                self.assertEqual(fresh["models"][0]["context"], 8192)
+                with mock.patch("time.time", return_value=1002):
+                    expired = store.read()
+                self.assertFalse(expired["activityKnown"])
+                self.assertEqual([lane["status"] for lane in expired["lanes"]], ["slots_unknown"] * 2)
+                self.assertIsNone(expired["machines"][0]["busyCount"])
+                for model in expired["models"]:
+                    self.assertEqual((model["state"], model["loaded"]), ("loaded", True))
+                    self.assertEqual((model["parallel"], model["context"]), (None, None))
+                    meta = model["metadata"]
+                    self.assertEqual(meta["laneStatus"], "slots_unknown")
+                    self.assertEqual(meta["lastObservation"]["slotsTotal"], 1)
+                    self.assertEqual(meta["lastObservation"]["context"], 8192)
+                    worker = expired["windowsWorker"]["lanes"][meta["lane"]]
+                    self.assertEqual((worker["status"], worker["up"]), ("slots_unknown", True))
+                    for row in (meta, worker):
+                        for key in ("slotsBusy", "slotsTotal", "liveTokensPerSecond"):
+                            self.assertIsNone(row[key])
+
     def test_activity_expires_independently_of_slow_probe_and_retains_history(self):
         collector = self.collector(processes=self.processes(), interval=20)
         collector._lane_ownership["fast"] = "allowed"

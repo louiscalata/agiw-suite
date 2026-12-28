@@ -424,10 +424,12 @@ def read_peers(share_root: Path, self_host: str, now: float) -> tuple[list[dict[
             seen_hosts.add(peer["host"].lower())
             peer["verified"] = False  # unsigned share report; authenticated peers arrive with the pairing protocol
             peers.append(peer)
-    if not any(p["platform"] == "macos" and p["fresh"] for p in peers):
-        legacy = _legacy_mac_status(share_root, now, on_refusal=refused)
+    fresh_macs = [p for p in peers if p["platform"] == "macos" and p["fresh"]]
+    if not any(p["host"].lower() == "mac" for p in fresh_macs):
+        # A failed fallback must not invalidate fresh presence.
+        legacy = _legacy_mac_status(share_root, now, on_refusal=None if fresh_macs else refused)
         if legacy:
-            # Every candidate is stale here; show whichever report for that host is newest.
+            # Keep one report per host. The configured name is selected later.
             same = [peer for peer in peers if peer["host"].lower() == legacy["host"].lower()]
             if all(legacy["ageSeconds"] <= peer["ageSeconds"] for peer in same):
                 peers = [peer for peer in peers if peer not in same]
