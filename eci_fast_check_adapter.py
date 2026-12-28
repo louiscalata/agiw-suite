@@ -771,11 +771,11 @@ class OpenAIAdapter:
         total = served.get("total_slots")
         if type(total) is not int or total != len(slots):
             raise ResponseError("slot count is missing from /props or disagrees with /slots")
+        if any(slot["is_processing"] for slot in slots):
+            raise ResponseError("lane is busy: a slot is processing")
         ids = [slot.get("id") for slot in slots]
         if any(type(i) is not int or not 0 <= i < total for i in ids) or len(set(ids)) != total:
             raise ResponseError("slot IDs must cover every advertised slot exactly once")
-        if any(slot["is_processing"] for slot in slots):
-            raise ResponseError("lane is busy: a slot is processing")
         if reports_available_memory(slots):
             raise ResponseError("server reports available memory outside the recognized hardware facts")
         return dict(
