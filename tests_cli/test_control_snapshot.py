@@ -288,7 +288,7 @@ class ControlSnapshot(unittest.TestCase):
         peer, key, nonce, ts = "peer-node", b"k" * 32, "d" * 32, str(NOW)
         self.link.trusted = lambda: {peer: {"key": key}}
         path = pl.PREFIX + "/status"
-        signed = "\n".join(("GET", path, peer, self.link.node, ts, nonce)).encode()
+        signed = "\n".join(("GET", path, peer, self.link.node, ts, nonce, "203.0.113.1:8768")).encode()
         keys = pl.Subkeys(key)
         handler = self.handler(
             path,
@@ -300,6 +300,7 @@ class ControlSnapshot(unittest.TestCase):
                 "X-Agiw-Sig": hmac.new(keys.request, signed, hashlib.sha256).hexdigest(),
             },
         )
+        handler.connection = SimpleNamespace(getsockname=lambda: ("203.0.113.1", 8768))
         expected = pl.canonical(pl.project_status(pl.validate_status(self.document, "linux", NOW)))
         # Obtain the new control document first, then exercise the existing LAN handler.
         self.assertIn("selfStatus", self.link.snapshot(include_self_status=True))

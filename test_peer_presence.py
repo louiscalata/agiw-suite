@@ -501,6 +501,11 @@ class MacPresenceShape(unittest.TestCase):
 
 
 class SharePresence(unittest.TestCase):
+    def test_two_paths_can_publish_the_same_name(self):
+        rows = [{"host": "mac", "id": path, "loaded": True} for path in ("/tmp/a.gguf", "/var/a.gguf")]
+        doc = peer_feed.share_presence(snapshot(models=rows), HOST)
+        self.assertEqual([model["id"] for model in doc["models"]], ["a", "a"])
+
     def test_uses_the_platform_name_the_pc_links_a_mac_by(self):
         doc = peer_feed.share_presence(snapshot(), HOST, version="1.0.0", dashboard_port=8000)
         self.assertEqual((doc["platform"], doc["edition"], doc["host"]), ("macos", "mac", HOST))

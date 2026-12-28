@@ -125,7 +125,7 @@ impl PeerLink {
     }
 
     // peer_link.py: def _status(self)
-    fn status(&self, req: &Request) -> Result<Response, super::Error> {
+    fn status(&self, req: &Request, local: SocketAddr) -> Result<Response, super::Error> {
         let get = |key: &str| header(&req.headers, key).unwrap_or("");
         let (node, ts, nonce, sig) = (
             get("X-Agiw-Node"),
@@ -144,7 +144,7 @@ impl PeerLink {
             return Ok(empty(403));
         }
         let keys = Subkeys::new(&pin.key);
-        let signed = format!("GET\n{PREFIX}/status\n{node}\n{}\n{ts}\n{nonce}", self.node);
+        let signed = super::crypto::status_request(node, &self.node, ts, nonce, local);
         if !verify(sig, &hmac_hex(&keys.request, signed.as_bytes()))?
             || !self.nonces_for(node).fresh(nonce, (self.options.clock)())
         {
@@ -271,13 +271,17 @@ impl PeerLink {
     }
 
     // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
-    pub fn handle_request(&self, req: &Request) -> Result<Response, super::Error> {
+    pub fn handle_request(
+        &self,
+        req: &Request,
+        local: SocketAddr,
+    ) -> Result<Response, super::Error> {
         Ok(match req.method.as_str() {
             "GET"
                 if req.path == format!("{PREFIX}/status")
                     && lan_source(&req.address, self.options.allow_loopback) =>
             {
-                return self.status(req);
+                return self.status(req, local);
             }
             "GET" => return self.get(req),
             // Pairing may have written trust data before unwinding.
@@ -455,8 +459,9 @@ pub fn process_request_thread(
     reader: impl BufRead,
     stream: &mut impl Write,
     address: &str,
+    local: SocketAddr,
 ) -> io::Result<()> {
-    process_request(link, reader, stream, address, None)
+    process_request(link, reader, stream, address, local, None)
 }
 
 // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
@@ -465,6 +470,7 @@ fn process_request(
     mut reader: impl BufRead,
     stream: &mut impl Write,
     address: &str,
+    local: SocketAddr,
     peer: Option<SocketAddr>,
 ) -> io::Result<()> {
     let mut persistent = false;
@@ -549,7 +555,7 @@ fn process_request(
             body,
             limit: 0,
         };
-        let response = match link.handle_request(&req) {
+        let response = match link.handle_request(&req, local) {
             Ok(response) => response,
             Err(error)
                 if matches!(
@@ -664,6 +670,9 @@ fn serve(
         if stream.set_nonblocking(false).is_err() {
             continue;
         }
+        let Ok(local) = stream.local_addr() else {
+            continue;
+        };
         let address = addr.ip().to_string();
         let lan = link.options.allow_loopback_lan;
         if !server.lock().expect("pool").admit(&address, lan) {
@@ -706,7 +715,7 @@ fn serve(
                         end,
                     };
                     if let Err(error) =
-                        process_request(&link, input, &mut output, &slot.address, Some(addr))
+                        process_request(&link, input, &mut output, &slot.address, local, Some(addr))
                     {
                         http::socket_error(addr, &error);
                     }

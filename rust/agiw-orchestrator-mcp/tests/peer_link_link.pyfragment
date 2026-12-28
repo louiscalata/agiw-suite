@@ -35,6 +35,7 @@ def play(root, mode, events):
         if method == "GET":
             handler = p.LinkHandler.__new__(p.LinkHandler)
             handler.server = type("Fixture",(),{"link":link})
+            handler.connection = type("Socket", (), {"getsockname": lambda: (address, link.status_port)})
             handler.headers = headers
             handler.client_address = (address,0)
             replies = []

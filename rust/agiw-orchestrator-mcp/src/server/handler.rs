@@ -681,7 +681,7 @@ impl Handler {
         }
         let lengths = all(headers, "Content-Length");
         let length = match lengths.as_slice() {
-            [raw] if !raw.is_empty() && raw.chars().all(python_str::isdigit) => {
+            [raw] if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) => {
                 python_str::int_from_str(raw).ok_or_else(|| {
                     ControlError::exception("ValueError", "invalid Content-Length")
                 })?

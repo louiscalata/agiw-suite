@@ -18,8 +18,8 @@ attempt and nothing to brute-force afterwards.
     group) and exchange key-confirmation MACs bound to both UUIDs, names and host kinds. Each side
     then stores trusted/<peer-uuid>.json with a fresh 256-bit link key. 3 wrong attempts end the
     invite. Nothing pairs without a typed PIN.
-  * Status. GET /agiw-peer/v2/status, signed with the requester's link key. The reply is signed
-    over the request nonce. Read-only: there is no route that changes models or settings.
+  * Status. GET /agiw-peer/v2/status, signed for the destination IP and port with the requester's
+    link key. The reply is signed over the request nonce. Read-only: there is no route that changes models or settings.
   * Unpair. Delete the trust file; the peer's next request gets 403. A known UUID with a different
     key is refused until the user pairs again.
   * Control. Invite, accept, unpair and the peer list are served only to 127.0.0.1 callers that
@@ -58,6 +58,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid as uuidlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1321,6 +1322,110 @@ def hands_off_flag(value: Any) -> bool | None:
     return value if type(value) is bool else None
 
 
+# Model files publish only their final name.
+MODEL_FILE_SUFFIXES = (
+    ".gguf",
+    ".safetensors",
+    ".bin",
+    ".mlx",
+    ".npz",
+    ".pt",
+    ".pth",
+    ".ckpt",
+    ".onnx",
+    ".mlmodel",
+    ".mlpackage",
+)
+_REGISTRY_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@:+-]{0,119}\Z")
+
+
+def _strip_model_suffix(name: str) -> str:
+    """The name before its first model-file extension, wherever it sits: "q.gguf" and "q.gguf.part" both give "q"
+    (a download in progress keeps the extension in the middle). Extensions are matched as whole dot-separated
+    pieces, so "qwen3.8-27b" or "model.bin-v2" are left as they are."""
+    pieces = name.split(".")
+    for index in range(1, len(pieces)):
+        if "." + pieces[index].lower() in MODEL_FILE_SUFFIXES:
+            return ".".join(pieces[:index])
+    return name
+
+
+# First folders of a path, never of a registry id. Under a home folder the next name is an account name.
+_HOME_ROOTS = ("users", "home")
+_SYSTEM_ROOTS = _HOME_ROOTS + (
+    "private",
+    "var",
+    "tmp",
+    "volumes",
+    "opt",
+    "usr",
+    "etc",
+    "library",
+    "system",
+    "applications",
+    "root",
+    "mnt",
+)
+
+
+_TAG_ID = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$")
+_URI_SCHEMES = frozenset({"file", "http", "https", "ftp", "sftp", "s3", "gs", "hf", "smb", "afp", "nfs", "data"})
+
+
+def _final_name(text: str) -> str | None:
+    """The last usable part of a path-shaped value, cut before a model-file extension; None for account names."""
+    parts = re.split(r"[/\\:]", text)
+    index = next((i for i in range(len(parts) - 1, -1, -1) if parts[i] not in ("", ".", "..")), None)
+    if index is None or (index > 0 and parts[index - 1].lower() in _HOME_ROOTS) or parts[index].startswith("~"):
+        return None
+    name = _strip_model_suffix(parts[index]).strip()
+    return name[:120] if name and name not in (".", "..") and "%" not in name else None
+
+
+def public_id(value: Any) -> str | None:
+    """A model identifier fit to publish to peers. A registry-style id (one name, or publisher/model with at
+    most one "/", safe characters, no model-file extension in any part, a first part that is not a home or system
+    folder such as Users, home, private or var) is published as it is. Anything path-shaped (absolute, Windows or
+    URI-like, more than one "/", an empty, "." or ".." part, a part holding a model-file extension such as .gguf,
+    even mid-name as in .gguf.part, or a home or system first folder) is published only as its final name cut
+    before that extension; a final name that is an account name (the one right after Users or home, or ~name)
+    or no usable final name drops the value. A two-part relative path shaped like publisher/model (alice/models)
+    cannot be told from a registry id and is published as it is."""
+    if not isinstance(value, str) or not value.isprintable():
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if "%" in text:
+        # Percent-encoded separators ('file:%2FUsers%2Falice%2F...') are judged by what they decode to, and an id
+        # with any '%' (even a malformed escape) is never a registry id: only a safe final name is published.
+        decoded = urllib.parse.unquote(text)
+        return _final_name(decoded) if decoded.isprintable() else None
+    if ":" in text and (not _TAG_ID.match(text) or text.split(":", 1)[0].split("/")[-1].lower() in _URI_SCHEMES):
+        # URI schemes and other colon forms; only (publisher/)name:tag ids pass on to the registry rules below
+        return _final_name(text)
+    unified = text.replace("\\", "/")
+    parts = unified.split("/")
+    path_shaped = (
+        "\\" in text
+        or ":/" in unified
+        or unified.startswith(("/", "~"))
+        or len(parts) > 2
+        or any(not part or part in (".", "..") or _strip_model_suffix(part) != part for part in parts)
+        or (
+            len(parts) == 2
+            and (parts[0].lower() in _SYSTEM_ROOTS or not all(_REGISTRY_PART.match(part) for part in parts))
+        )
+    )
+    if not path_shaped:
+        return text[:120]
+    index = next((i for i in range(len(parts) - 1, -1, -1) if parts[i] not in ("", ".", "..")), None)
+    if index is None or (index > 0 and parts[index - 1].lower() in _HOME_ROOTS) or parts[index].startswith("~"):
+        return None
+    name = _strip_model_suffix(parts[index]).strip()
+    return name[:120] if name and name not in (".", "..") else None
+
+
 def _project_models(doc: dict, out: dict) -> None:
     # The publisher's uncapped model count, so a reader can tell a whole list from a capped one.
     if type(doc.get("modelsTotal")) is int and 0 <= doc["modelsTotal"] <= 1 << 16:
@@ -1329,7 +1434,15 @@ def _project_models(doc: dict, out: dict) -> None:
         if type(doc.get(key)) is bool:
             out[key] = doc[key] and len(doc["models"]) <= MAX_MODELS
     for model in doc["models"][:MAX_MODELS]:
-        row = {"id": model["id"][:256], "loadedState": model["loadedState"]}
+        name = public_id(model["id"])
+        if name is None:
+            # Presence readers infer completeness from the total when the flag is absent.
+            if "modelsComplete" in doc or doc.get("kind") == "agiw-peer":
+                out["modelsComplete"] = False
+            if "loadedListComplete" in doc:
+                out["loadedListComplete"] = False
+            continue
+        row = {"id": name, "loadedState": model["loadedState"]}
         for key in ("host", "activity", "lane", "servedModel"):
             if _scalar(model.get(key), str, 64) is not None:
                 row[key] = _scalar(model[key], str, 64)
@@ -1461,7 +1574,7 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
             eligible = [item for item in data if item.get("type") in (None, "llm", "vlm")]
             for item in eligible[:MAX_MODELS]:
                 state = {"loaded": "loaded", "not-loaded": "inactive"}.get(item.get("state"), "unknown")
-                models.append({"id": item["id"][:256], "host": host, "loadedState": state})
+                models.append({"id": item["id"], "host": host, "loadedState": state})
             omitted = len(eligible) - len(models)
             complete = not omitted and all(model["loadedState"] != "unknown" for model in models)
         else:
@@ -1474,7 +1587,7 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
                     status = item.get("status")
                     value = status.get("value") if isinstance(status, dict) else "loaded"
                     state = {"loaded": "loaded", "unloaded": "inactive"}.get(value, "unknown")
-                    models.append({"id": item["id"][:256], "host": host, "loadedState": state})
+                    models.append({"id": item["id"], "host": host, "loadedState": state})
             omitted = sum(map(clean_id, data[MAX_MODELS:]))
         now = time.time()
         doc = {
@@ -1813,7 +1926,11 @@ class LinkHandler(BaseHTTPRequestHandler):
         if pin is None or len(nonce) != 32 or not math.isfinite(stamp) or abs(now - stamp) > CLOCK_WINDOW:
             return self._send(403)
         keys = Subkeys(pin["key"])
-        signed = "\n".join(("GET", PREFIX + "/status", node, link.node, ts, nonce)).encode()
+        try:
+            address, port = self.connection.getsockname()[:2]
+            signed = _status_request(node, link.node, ts, nonce, address, port)
+        except (OSError, ValueError):
+            return self._send(403)
         expected = hmac.new(keys.request, signed, hashlib.sha256).hexdigest()
         if not _matches_digest(sig, expected) or not link.nonces_for(node).fresh(nonce, time.monotonic()):
             return self._send(403)
@@ -1973,6 +2090,14 @@ def _http(
             conn.close()
 
 
+def _status_request(client: str, server: str, ts: str, nonce: str, address: str, port: int) -> bytes:
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    endpoint = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
+    return "\n".join(("GET", PREFIX + "/status", client, server, ts, nonce, endpoint)).encode()
+
+
 def _reply_header(nonce: str, server: str, client: str) -> bytes:
     return "\n".join(("200", PREFIX + "/status", server, client, nonce, "")).encode()
 
@@ -1980,7 +2105,7 @@ def _reply_header(nonce: str, server: str, client: str) -> bytes:
 def fetch_status(link_key: bytes, me: str, address: str, port: int, peer_node: str, peer_host: str, now: float) -> dict:
     keys = Subkeys(link_key)
     nonce, ts = secrets.token_hex(16), f"{now:.3f}"
-    signed = "\n".join(("GET", PREFIX + "/status", me, peer_node, ts, nonce)).encode()
+    signed = _status_request(me, peer_node, ts, nonce, address, port)
     status, headers, body = _http(
         address,
         port,
@@ -2398,8 +2523,11 @@ class PeerLink:
         }
 
     def on_start(self, body: dict) -> tuple[int, dict]:
+        invite = body.get("invite")
+        if not isinstance(invite, str):
+            return 404, {"error": "no such invite"}
         with self._lock:
-            record = self._outbound.get(body.get("invite"))
+            record = self._outbound.get(invite)
             joiner = record and record["peer"]
             if (
                 not record
@@ -2431,13 +2559,16 @@ class PeerLink:
         return 200, {"y": _hex(spake.public), "confirm": keys["inviterConfirm"], "attempt": attempt}
 
     def on_finish(self, body: dict) -> tuple[int, dict]:
+        invite = body.get("invite")
+        if not isinstance(invite, str):
+            return 404, {"error": "no such invite"}
         confirm = str(body.get("confirm", ""))
         with self._lock:
             # One critical section decides between "retry of a finished exchange" and "this request
             # finishes it", so two identical finishes cannot both miss the completion and one get a 404.
-            done = self._completed.get(body.get("invite"))
+            done = self._completed.get(invite)
             if done is None:
-                record = self._outbound.get(body.get("invite"))
+                record = self._outbound.get(invite)
                 if (
                     not record
                     or not record.get("spake")

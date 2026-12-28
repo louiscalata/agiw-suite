@@ -924,7 +924,9 @@ class Hardening(PeerLinkCase):
     def signed_headers(self, ts):
         key = pl.Subkeys(self.mac.link.trusted()[self.pc.link.node]["key"])
         nonce = "a" * 32
-        signed = "\n".join(("GET", pl.PREFIX + "/status", self.mac.link.node, self.pc.link.node, ts, nonce)).encode()
+        signed = pl._status_request(
+            self.mac.link.node, self.pc.link.node, ts, nonce, "127.0.0.1", self.pc.link.status_port
+        )
         return {
             "X-Agiw-Node": self.mac.link.node,
             "X-Agiw-Ts": ts,
@@ -1009,6 +1011,12 @@ class LmStudioCap(unittest.TestCase):
 
         with mock.patch.object(pl.urllib.request, "urlopen", urlopen):
             return pl.lmstudio_status()()
+
+    def test_public_name_uses_the_whole_model_path(self):
+        raw = "/Users/example/" + "parent/" * 40 + "model.gguf"
+        for path in ("/api/v0/models", "/v1/models"):
+            doc = self.status(path, [{"id": raw, "state": "loaded"}])
+            self.assertEqual(pl.project_status(doc)["models"][0]["id"], "model")
 
     def test_complete_lmstudio_list_reports_loaded_count(self):
         from agiw.contract import status_document
@@ -1373,8 +1381,7 @@ class Regressions(PeerLinkCase):
             self.assertEqual(me.link.snapshot()["peers"][0]["state"], "connected")
 
     def test_control_reads_multiple_statuses_larger_than_64_kib_total(self):
-        # Outgoing statuses are projected (ids capped at 256 chars), so one peer can no longer exceed
-        # ~14 KiB; a full table of MAX_PEERS peers can. Simulate that table on the control route.
+        # Simulate a large table from an older peer link on the control route.
         mac, pc = self.nodes()
         mac.link.poll_once()
         real = mac.link.snapshot

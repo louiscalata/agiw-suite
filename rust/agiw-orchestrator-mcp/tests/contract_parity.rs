@@ -11,6 +11,39 @@ use Value::{Array, Bool, Float, Null};
 
 const NOW: f64 = 1_700_000_000.0;
 
+#[test]
+fn omitted_models_keep_status_without_counts() {
+    let doc = json::loads_with_message(
+        r#"{
+        "schemaVersion":1,"kind":"agiw-peer","host":"pc","platform":"windows",
+        "health":"ok","observedAt":"2023-11-14T22:13:20Z","loadedListComplete":true,
+        "modelsTotal":1,"models":[{"id":"/home/example","loadedState":"loaded"}]
+    }"#,
+    )
+    .unwrap();
+    let mut projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    assert_eq!(projected.get("models"), Some(&Array(vec![])));
+    for status in [&doc, &projected] {
+        let row = contract::row(
+            "pc",
+            &Null,
+            &Value::string("windows"),
+            Some(status),
+            &Float(NOW),
+            "authenticated",
+            None,
+        )
+        .unwrap();
+        assert_eq!(row.get("state"), Some(&Value::string("up")));
+        assert_eq!(row.get("loadedCount"), Some(&Null));
+        assert_eq!(row.get("busyCount"), Some(&Null));
+    }
+    projected.set("modelsTotal", Value::integer(0));
+    let feed =
+        agiw_orchestrator_mcp::peer_feed::summary(&projected, "lan", NOW, "windows").unwrap();
+    assert_eq!(feed.get("modelsComplete"), Some(&Bool(false)));
+}
+
 // agiw/contract.py: def _report(document)
 fn document(i: usize, rng: &mut XorShift64Star) -> Value {
     let producers = [
@@ -216,6 +249,20 @@ fn envelope_and_rows() {
     let extra = (0..count + 2).map(|i| (Some(0), Some(i)));
     for (i, surrogate_case) in original.chain(extra) {
         let mut doc = document(i.unwrap_or(0), &mut rng);
+        if i == Some(1) || i == Some(2) {
+            let mut rows = vec![Value::object(vec![
+                ("id", Value::string("/tmp/model.gguf")),
+                ("loadedState", Value::string("loaded")),
+            ])];
+            if i == Some(2) {
+                rows.push(Value::object(vec![
+                    ("id", Value::string("model")),
+                    ("loadedState", Value::string("inactive")),
+                ]));
+            }
+            doc.set("modelsTotal", Value::integer(rows.len() as i128));
+            doc.set("models", Array(rows));
+        }
         if i.is_none() {
             let lone = json::loads_with_message(r#""\udfff""#).unwrap();
             doc.set(

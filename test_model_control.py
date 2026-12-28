@@ -144,6 +144,24 @@ class SelectionTest(unittest.TestCase):
 
 
 class OperationTest(unittest.TestCase):
+    def test_control_length_requires_ascii_digits(self):
+        handler = Handler.__new__(Handler)
+        handler.path = "/api/models/control"
+        handler.server = Mock(control_capability="fixture", server_address=("127.0.0.1", 0))
+        handler.headers = HTTPMessage()
+        handler.headers["Host"] = "127.0.0.1:0"
+        handler.headers["Origin"] = "http://127.0.0.1:0"
+        handler.headers["Content-Type"] = "application/json"
+        handler.headers["X-AGIW-Control"] = "fixture"
+        handler.reply = lambda status, data, mime: status
+        for length, code in (("²", 411), ("２", 411), ("2²", 411), ("", 411), ("1025", 413), ("2", 400)):
+            with self.subTest(length=length):
+                del handler.headers["Content-Length"]
+                handler.headers["Content-Length"] = length
+                handler.rfile = io.BytesIO(b"{}")
+                self.assertEqual(handler.do_POST(), code)
+                self.assertEqual(handler.rfile.tell(), 2 if length == "2" else 0)
+
     def test_reviewed_unload_rechecks_alias_before_admission_and_dispatch(self):
         row = inventory(model_id="alias")
         row["models"][0]["modelKey"] = "vendor/model"

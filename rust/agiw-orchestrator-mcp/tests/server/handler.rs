@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 const SCRIPT: &str = include_str!("../server_handler.pyfragment");
 const RAW: &str = include_str!("../server_raw.pyfragment");
-const DIGIT_LENGTHS: [&str; 3] = ["⁴", "①", "₂"];
+const DIGIT_LENGTHS: [&str; 5] = ["⁴", "①", "₂", "²", "２"];
 const CONTROL: &str = "/api/models/control";
 const AUTO: &str = "/api/models/auto-unload";
 const NISI: &str = "/api/components/nisi/check";
@@ -1134,7 +1134,7 @@ fn post_with_length(length: &str) -> Value {
 
 #[test]
 // server.py: def do_POST(self)
-fn unicode_digit_lengths_write_nothing() {
+fn unicode_digit_lengths_require_ascii() {
     python_version::require_python();
     let temp = Temp::new();
     let handler = Handler::new(0, Arc::new(SnapshotStore::new()), options(&temp.0, "on"));
@@ -1153,25 +1153,36 @@ fn unicode_digit_lengths_write_nothing() {
         .zip(lengths)
         .zip(oracle(SCRIPT, &temp.0, &cases))
     {
-        let message = format!("invalid literal for int() with base 10: '{length}'");
-        assert_eq!(answer, Array(vec![s("VALUEERROR"), s(&message)]));
         let headers = as_headers(&array(case)[3]);
-        let response = handler.dispatch("POST", CONTROL, &headers, |_| unreachable!());
-        assert!(response.is_none(), "{length}");
+        let response = handler
+            .dispatch("POST", CONTROL, &headers, |_| unreachable!())
+            .expect("411 reply");
+        assert_eq!(response.status, 411, "{length}");
+        assert_eq!(array(&answer)[0], num(411));
+        assert_eq!(
+            array(&answer)[2],
+            s(std::str::from_utf8(&response.payload).unwrap())
+        );
     }
 }
 
 #[test]
 // server.py: def do_POST(self)
-fn raw_utf8_digit_lengths_are_read_as_latin1() {
+fn raw_non_ascii_lengths_require_ascii() {
     python_version::require_python();
     let temp = Temp::new();
     let handler = Handler::new(0, Arc::new(SnapshotStore::new()), options(&temp.0, "on"));
-    let cases = DIGIT_LENGTHS.map(|length| {
-        let latin1: String = length.bytes().map(char::from).collect();
-        post_with_length(&latin1)
-    });
-    let inputs = cases.each_ref().map(|case| raw_input(Bool(true), case));
+    let mut cases = DIGIT_LENGTHS
+        .map(|length| {
+            let latin1: String = length.bytes().map(char::from).collect();
+            post_with_length(&latin1)
+        })
+        .to_vec();
+    cases.extend(["¹", "²", "³", "¹2", "0³", "2²", "¹²³"].map(post_with_length));
+    let inputs: Vec<_> = cases
+        .iter()
+        .map(|case| raw_input(Bool(true), case))
+        .collect();
     for (case, answer) in cases.iter().zip(oracle(RAW, &temp.0, &inputs)) {
         let response = raw_dispatch(&handler, case).unwrap();
         assert_eq!(response.status, 411);
@@ -1193,14 +1204,10 @@ fn no_reply_cases(home: &Path) -> Vec<Value> {
         (get("on", "/api/snapshot"), nonfinite.to_owned()),
         (get("on", "/api/inference"), nonfinite.to_owned()),
     ];
-    for length in ["¹", "²", "³", "¹2", "0³", "2²", "¹²³", &"1".repeat(4301)] {
-        let message = if length.len() == 4301 {
-            "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit".to_owned()
-        } else {
-            format!("invalid literal for int() with base 10: '{length}'")
-        };
-        cases.push((post_with_length(length), message));
-    }
+    cases.push((
+        post_with_length(&"1".repeat(4301)),
+        "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit".to_owned(),
+    ));
     let inputs: Vec<_> = cases
         .iter()
         .map(|(case, _)| raw_input(Bool(true), case))

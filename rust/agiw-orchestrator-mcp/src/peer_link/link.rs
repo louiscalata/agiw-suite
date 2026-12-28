@@ -171,16 +171,6 @@ fn lookup(kind: &str, peer: &PyStr) -> Error {
 }
 
 // peer_link.py: def on_start(self, body)
-fn invite_id(body: &Value) -> Result<Option<&str>, Error> {
-    match field(body, "invite") {
-        Value::String(id) => Ok(id.as_str()),
-        Value::Array(_) => Err(Error::new("TYPEERROR", "unhashable type: 'list'")),
-        Value::Object(_) => Err(Error::new("TYPEERROR", "unhashable type: 'dict'")),
-        _ => Ok(None),
-    }
-}
-
-// peer_link.py: def on_start(self, body)
 fn refused(status: u16, message: impl Into<PyStr>) -> (u16, Value) {
     (status, Value::object(vec![("error", s(message))]))
 }
@@ -806,7 +796,7 @@ impl PeerLink {
 
     // peer_link.py: def on_start(self, body)
     pub fn on_start(&self, body: &Value) -> Result<(u16, Value), Error> {
-        let Some(id) = invite_id(body)? else {
+        let Some(id) = text(body, "invite") else {
             return Ok(refused(404, "no such invite"));
         };
         self.on_start_id(body, id)
@@ -923,7 +913,7 @@ impl PeerLink {
 
     // peer_link.py: def on_finish(self, body)
     pub fn on_finish(&self, body: &Value) -> Result<(u16, Value), Error> {
-        let Some(id) = invite_id(body)? else {
+        let Some(id) = text(body, "invite") else {
             return Ok(refused(404, "no such invite"));
         };
         self.on_finish_id(body, id)

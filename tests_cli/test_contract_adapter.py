@@ -339,6 +339,23 @@ class ContractAdapter(unittest.TestCase):
         row = self.row(snapshot([peer(legacy)]))
         self.assertEqual((row["id"], row["host"], row["platform"]), (NODE, NODE, "windows"))
 
+    def test_omitted_models_keep_status_without_counts(self):
+        hidden = {"id": "/home/example", "loadedState": "loaded"}
+        good = {"id": "model", "loadedState": "inactive"}
+        for kept in ([], [good]):
+            doc = document(models=[hidden, *kept], modelsTotal=1 + len(kept), loadedListComplete=True)
+            for status in (doc, pl.project_status(doc)):
+                source = snapshot([peer(status)], self_status=status)
+                for node in (LOCAL_NODE, NODE):
+                    row = self.row(source, node)
+                    self.assertEqual(row["state"], "up")
+                    self.assertFalse(row["modelsComplete"])
+                    self.assertIsNone(row["loadedCount"])
+                    self.assertIsNone(row["busyCount"])
+                    published = self.adapt(source, full=True)["documents"][node]
+                    self.assertEqual(published["models"], kept)
+                    self.assertIs(published["loadedListComplete"], False)
+
     def test_full_has_projected_documents_outside_rows_and_no_input_mutation(self):
         local_doc = document("mac", privatePath="do not publish")
         peer_doc = document(privatePath="do not publish", health="down")

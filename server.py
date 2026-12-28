@@ -871,7 +871,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_all('Content-Type', []) != ['application/json']:
             return self.control_error(415, 'Content-Type must be application/json.')
         lengths = self.headers.get_all('Content-Length', [])
-        if len(lengths) != 1 or not lengths[0].isdigit():
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
             return self.control_error(411, 'A valid Content-Length is required.')
         length = int(lengths[0])
         if length < 2 or length > 1024:

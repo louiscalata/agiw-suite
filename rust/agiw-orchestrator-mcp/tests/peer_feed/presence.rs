@@ -590,7 +590,7 @@ fn projection_length_boundaries() {
         ("", "health", 64),
         ("", "producer", 64),
         ("", "version", 32),
-        ("models", "id", 256),
+        ("models", "id", 120),
         ("models", "host", 64),
         ("models", "activity", 64),
         ("models", "lane", 64),

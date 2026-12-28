@@ -720,10 +720,10 @@ pub(super) fn slice_error(value: &Value, end: usize) -> FeedError {
 
 // peer_feed.py: def _projection_keeps(doc)
 fn projection_exception(error: crate::peer_link::Error) -> FeedError {
-    let class = if error.code == "KEYERROR" {
-        "KeyError"
-    } else {
-        "TypeError"
+    let class = match error.code {
+        "KEYERROR" => "KeyError",
+        "VALUEERROR" => "ValueError",
+        _ => "TypeError",
     };
     FeedError::new(class, error.message)
 }
@@ -757,10 +757,7 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
             ("", "observedAt") | ("model ", "loadedState") => {
                 !matches!(value, Float(n) if n.is_nan())
             }
-            ("model ", "id") => match value {
-                Array(ids) => ids.len() <= 256,
-                _ => value.as_pystr().is_some_and(|s| s.len() <= 256),
-            },
+            ("model ", "id") => public_id(value).as_deref() == value.as_str(),
             ("model ", "slotsBusy" | "slotsTotal") => {
                 finite_number(value)
                     && crate::mem_guard_common::number(Some(value)).is_some_and(|n| n >= 0.0)
@@ -781,7 +778,7 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
 // peer_feed.py: def _projection_keeps(doc)
 pub fn projection_keeps(doc: &Value) -> FeedResult<()> {
     let required = |key| inference_stats::required(doc, key).map_err(row_error);
-    crate::peer_link::project_status(doc).map_err(projection_exception)?;
+    let projected = crate::peer_link::project_status(doc).map_err(projection_exception)?;
     let bad_rows = || FeedError::new("ValueError", "presence rows fail the link projection");
     let models: &[Value] = match required("models")? {
         Array(items) => items,
@@ -801,7 +798,7 @@ pub fn projection_keeps(doc: &Value) -> FeedResult<()> {
             "observedUnix",
         ],
     )?;
-    if models.len() > MAX_MODELS {
+    if !matches!(projected.get("models"), Some(Array(rows)) if rows.len() == models.len()) {
         return Err(bad_rows());
     }
     let gpus: &[Value] = match required("gpus")? {
