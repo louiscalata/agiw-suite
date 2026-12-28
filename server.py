@@ -235,7 +235,8 @@ def host_liveness(machines):
         host = machine.get('host')
         if platform and isinstance(host, str):
             entry = {key: machine.get(key) for key in ('state', 'reasonCode', 'ageSeconds')}
-            entry['freshForSeconds'] = FRESH_SECONDS[platform]
+            limit = machine.get('freshForSeconds') if machine.get('trust') != 'local' else None
+            entry['freshForSeconds'] = limit if finite_number(limit) and limit > 0 else FRESH_SECONDS[platform]
             table[f'{platform}:{host}'] = entry
             table[host] = (entry if host not in seen else
                            {'state': 'unknown', 'reasonCode': 'identity_mismatch', 'freshForSeconds': None})
@@ -257,14 +258,22 @@ def host_liveness(machines):
     return table
 
 
-def row_is_live(row, liveness):
+def row_is_live(row, liveness, elapsed=0):
     key = f"{row['platform']}:{row.get('host')}" if row.get('platform') else row.get('host')
     entry = liveness.get(key, {})
     if entry.get('inventoryScope') == 'configured-lanes':
         return False  # Identity probes cannot establish model residency/activity.
     age, limit = row.get('ageSeconds'), entry.get('freshForSeconds')
-    return (finite_number(age) and finite_number(limit) and 0 <= age <= limit
+    return (finite_number(age) and finite_number(limit) and 0 <= age and age + elapsed <= limit
             and entry.get('state', 'up') == 'up')
+
+
+def withdraw_model(row):
+    row.update(loaded=None, state='unknown', queued=None)
+    if isinstance(row.get('metadata'), dict):
+        for key in ('loadedInstances', 'loadedInstanceCount'):
+            row['metadata'][key] = None
+    row['loadedInstanceIds'] = None
 
 
 def activity_is_known(rows, source_status, liveness=None):
@@ -451,12 +460,8 @@ class SnapshotStore:
         source_status = {s['id']: s.get('state') if s.get('modelsComplete', True) is True else 'incomplete'
                          for s in data.get('sources', [])}
         for row in rows:
-            if not row_is_live(row, host_liveness(data.get('machines', []))):
-                row.update(loaded=None, state='unknown', queued=None)
-                if isinstance(row.get('metadata'), dict):
-                    for key in ('loadedInstances', 'loadedInstanceCount'):
-                        row['metadata'][key] = None
-                row['loadedInstanceIds'] = None
+            if not row_is_live(row, liveness):
+                withdraw_model(row)
         if source_status.get('local-callers') != 'live':
             data['localCallers'] = None
         pipeline = data.get('pipeline')
@@ -486,8 +491,9 @@ class SnapshotStore:
                   for r in rows}
         live = [r for r in rows if row_is_live(r, liveness) and not r.get('representedByInstances')]
         activity_known = activity_is_known(rows, source_status, liveness)
-        inventory_known = ((activity_known or source_status.get('lmstudio-api') == 'live')
-                           and inventory_is_known(rows, source_status))
+        route_evidence = activity_known or source_status.get('lmstudio-api') == 'live'
+        inventory_known = inventory_is_known(rows, source_status) and all(
+            type(r.get('loaded')) is bool for r in rows if not r.get('representedByInstances'))
         local_machine = next((machine for machine in data.get('machines', [])
                               if machine.get('host') == 'mac' and machine.get('platform') == 'mac'), None)
         loaded_count = sum(r.get('loaded') is True for r in live)
@@ -510,7 +516,7 @@ class SnapshotStore:
                         if activity_known and local_machine is not None else
                         sum(r['state'] in ACTIVE for r in live) if activity_known else None)
         data['activityKnown'] = activity_known
-        if not inventory_known:
+        if not inventory_known or not route_evidence:
             for component in data.get('components', []):
                 if component.get('id') == 'nisi' and component.get('state') in ('ready', 'partial'):
                     component.update(state='unknown', detail='Current model inventory is incomplete; route readiness unknown',
@@ -584,8 +590,15 @@ class SnapshotStore:
                     row.setdefault('lastState', state)
                     row.setdefault('lastReasonCode', reason)
             data['liveness'] = host_liveness(data['machines'])
-        if elapsed > FULL_SAMPLE_MAX_AGE:
+        full = data.get('fullSampledAt', data['sampledAt'])
+        expired = (elapsed > FULL_SAMPLE_MAX_AGE or not finite_number(full)
+                   or now - full > FULL_SAMPLE_MAX_AGE)
+        if expired:
             data['activityKnown'] = False
+        for row in data.get('models', []):
+            if (expired and row['host'] == 'mac') or not row_is_live(row, data['liveness'], elapsed):
+                withdraw_model(row)
+                data['activityKnown'] = False
         data['fleetState'] = fleet
         if isinstance(data.get('inference'), dict):
             data['inference']['fleetState'] = fleet

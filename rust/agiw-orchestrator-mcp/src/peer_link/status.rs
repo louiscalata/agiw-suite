@@ -244,11 +244,10 @@ fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
     if let Some(total) = mem_guard_common::int_in(doc.get("modelsTotal"), 0, 1 << 16) {
         out.set("modelsTotal", Value::integer(total));
     }
-    if let Value::Bool(complete) = field(doc, "loadedListComplete") {
-        out.set(
-            "loadedListComplete",
-            Value::Bool(*complete && models.len() <= MAX_MODELS),
-        );
+    for key in ["modelsComplete", "loadedListComplete"] {
+        if let Value::Bool(complete) = field(doc, key) {
+            out.set(key, Value::Bool(*complete && models.len() <= MAX_MODELS));
+        }
     }
     let mut rows = Vec::new();
     for model in models.iter().take(MAX_MODELS) {

@@ -2751,9 +2751,7 @@ def _windows_worker(now: float) -> tuple[dict[str, Any], dict[str, Any]]:
     source = {
         "id": "windows-worker",
         "label": "Windows worker",
-        "state": "error"
-        if probe_paused or probe_error or worker["state"] in ("degraded", "stopped")
-        else ("recorded" if available else "unavailable"),
+        "state": "error" if probe_paused or probe_error else ("recorded" if available else "unavailable"),
         "ageSeconds": age,
         "detail": worker["detail"],
     }

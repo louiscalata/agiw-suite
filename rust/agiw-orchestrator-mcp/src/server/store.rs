@@ -77,6 +77,17 @@ fn prepare_machines(data: &mut Value, now: &Value) -> Outcome<()> {
     Ok(())
 }
 
+fn expire_model(row: &mut Value) {
+    withdraw_model(row);
+    if let Some(metadata @ Object(_)) = field_mut(row, "metadata") {
+        update(
+            metadata,
+            [("loadedInstances", Null), ("loadedInstanceCount", Null)],
+        );
+    }
+    row.set("loadedInstanceIds", Null);
+}
+
 // server.py: def publish(self, data, *, partial=False)
 fn qualify_sources(data: &mut Value) -> Outcome<Value> {
     let mut status = Object(vec![]);
@@ -116,14 +127,7 @@ fn qualify_sources(data: &mut Value) -> Outcome<Value> {
     let liveness = get(data, "liveness").clone();
     for row in rows_mut(data, "models") {
         if !row_is_live(row, &liveness)? {
-            withdraw_model(row);
-            if let Some(metadata @ Object(_)) = field_mut(row, "metadata") {
-                update(
-                    metadata,
-                    [("loadedInstances", Null), ("loadedInstanceCount", Null)],
-                );
-            }
-            row.set("loadedInstanceIds", Null);
+            expire_model(row);
         }
     }
     if string(&status, "local-callers") != Some("live") {
@@ -198,8 +202,11 @@ fn counts(data: &mut Value, status: &Value) -> Outcome<(Value, Value)> {
     }
     let liveness = get(data, "liveness");
     let mut activity = activity_is_known(rows, status, Some(liveness))?;
-    let mut inventory = (activity || string(status, "lmstudio-api") == Some("live"))
-        && inventory_is_known(rows, status)?;
+    let route_evidence = activity || string(status, "lmstudio-api") == Some("live");
+    let mut inventory = inventory_is_known(rows, status)?
+        && rows.iter().all(|row| {
+            get(row, "representedByInstances").truthy() || matches!(get(row, "loaded"), Bool(_))
+        });
     let local = list(data, "machines")
         .iter()
         .find(|row| string(row, "host") == Some("mac") && string(row, "platform") == Some("mac"));
@@ -241,7 +248,7 @@ fn counts(data: &mut Value, status: &Value) -> Outcome<(Value, Value)> {
         Null
     };
     data.set("activityKnown", Bool(activity));
-    if !inventory {
+    if !inventory || !route_evidence {
         if let Some(components) = data.get("components") {
             records(components)?;
         }
@@ -514,7 +521,20 @@ impl SnapshotStore {
             let liveness = host_liveness(rows)?;
             data.set("liveness", liveness);
         }
-        if elapsed > FULL_SAMPLE_MAX_AGE {
+        let full = data.get("fullSampledAt").or_else(|| data.get("sampledAt"));
+        let expired = elapsed > FULL_SAMPLE_MAX_AGE
+            || number(full).is_none_or(|at| !at.is_finite() || now - at > FULL_SAMPLE_MAX_AGE);
+        let liveness = get(&data, "liveness").clone();
+        let mut activity_expired = expired;
+        for row in rows_mut(&mut data, "models") {
+            if (expired && string(row, "host") == Some("mac"))
+                || !row_is_live_after(row, &liveness, elapsed.max(0.))?
+            {
+                expire_model(row);
+                activity_expired = true;
+            }
+        }
+        if activity_expired {
             data.set("activityKnown", Bool(false));
         }
         data.set("fleetState", fleet.clone());

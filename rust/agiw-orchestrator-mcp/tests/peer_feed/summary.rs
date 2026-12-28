@@ -851,3 +851,26 @@ fn merged_identities_and_legacy_fallback() {
     assert_eq!(fixtures.inputs.len(), 13 + cases());
     fixtures.compare();
 }
+
+#[test]
+fn monitor_legacy_inventory_requires_true() {
+    let mut doc = report("windows", "windows");
+    doc.set("kind", Null);
+    doc.set("models", Array(vec![]));
+    for flag in [Null, Value::integer(1), Bool(false), Bool(true)] {
+        doc.set("modelsComplete", flag.clone());
+        let feed = summary(&doc, "share", 0., "windows").unwrap();
+        assert_eq!(feed.get("modelsComplete"), Some(&Bool(flag == Bool(true))));
+    }
+}
+
+#[test]
+fn monitor_unknown_windows_health_keeps_memory() {
+    let doc = change(&report("windows", "pc"), "health", Value::string("unknown"));
+    let entry = summarize_document(&doc, "lan", 0., None, None);
+    let feed = entry.get("feed").unwrap();
+    let memory = feed.get("memory").unwrap();
+    assert_eq!(memory.get("level"), Some(&Value::string("tight")));
+    assert_eq!(memory.get("availablePercent"), Some(&Float(35.)));
+    assert_eq!(feed.get("health"), doc.get("health"));
+}

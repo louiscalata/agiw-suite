@@ -33,11 +33,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 import peer_link
+from machine_state import PEER_FRESH_SECONDS as FRESH_SECONDS
 from machine_state import PEER_FUTURE_SKEW
 from machine_state import utc_iso_milliseconds as _iso
 
 SHARE_STATUS = Path("/Volumes/SharedChami/llm-lab/status")
-FRESH_SECONDS = 30.0
 MAX_FILE = 65536
 SHARE_READ_DEADLINE = 1.5
 CONTROL_DEADLINE = 1.0
@@ -124,6 +124,13 @@ def _text(value: Any, limit: int) -> str | None:
     return value[:limit] if isinstance(value, str) and value.isprintable() else None
 
 
+def _health(doc, platform):
+    health = doc.get("health")
+    if health in ("ok", "degraded", "down") or (platform == "windows" and health == "unknown"):
+        return health
+    return None
+
+
 def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict[str, Any]:
     if not isinstance(doc, dict) or type(doc.get("schemaVersion")) is not int or doc["schemaVersion"] != 1:
         raise ValueError("status document invalid")
@@ -143,7 +150,7 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
         seen.add(model_id)
         valid_models.append(model)
     complete = (
-        doc.get("modelsComplete") is not False
+        doc.get("modelsComplete", doc.get("kind") == "agiw-peer") is True
         and isinstance(raw_models, list)
         and len(raw_models) <= peer_link.MAX_MODELS
         and len(valid_models) == len(raw_models)
@@ -190,7 +197,7 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
     return {
         "via": via,
         "host": _text(doc.get("host"), 63) or "",
-        "health": doc.get("health") if doc.get("health") in ("ok", "degraded", "down") else None,
+        "health": _health(doc, platform),
         "observedAt": doc["observedAt"],
         "ageSeconds": round(max(0.0, age), 1),
         "models": models,
@@ -321,7 +328,7 @@ def summarize_document(doc: Any, via: str, now: float, *, platform: str | None =
             result = _feed_failure(actual, identity, "stale", round(age, 1))
             result["source"]["observedAt"] = canonical["observedAt"]
             return result
-        if doc.get("health") not in ("ok", "degraded", "down"):
+        if _health(doc, actual) is None:
             raise FeedUnavailable("schema_invalid")
         summary = _summary(canonical, via, now, actual)
         # Only the PC has an accepted share-reported health source. Other platforms

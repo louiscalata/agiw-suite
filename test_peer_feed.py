@@ -53,6 +53,35 @@ def presence(age=2.0, platform="windows", **extra):
 
 
 class PerHostFeeds(unittest.TestCase):
+    def test_projected_legacy_inventory_preserves_completeness(self):
+        now = time.time()
+        for complete in (False, True):
+            doc = presence(host="windows", kind=None, models=[], modelsComplete=complete)
+            projected = peer_link.project_status(peer_link.validate_status(doc, "windows", now))
+            self.assertIs(projected.get("modelsComplete"), complete)
+            entry = peer_feed.summarize_document(projected, "lan", now)
+            row = machines_summary({"sampledAt": now}, [entry])[1]
+            self.assertEqual((row["loadedCount"], row["busyCount"]), (0, 0) if complete else (None, None))
+
+    def test_unknown_windows_health_keeps_memory(self):
+        now = int(time.time())
+        doc = pc_probes().peer_presence(
+            {
+                "sampledAt": now,
+                "observedAt": peer_link._iso(now),
+                "sources": [{"id": "mem-guard", "state": "live", "ageSeconds": 0}],
+                "lanes": [{"id": "fast", "status": "unknown"}],
+                "memory": {"level": "tight", "availablePercent": 9},
+            },
+            "pc",
+        )
+        entry = peer_feed.summarize_document(peer_link.project_status(doc), "lan", now)
+        self.assertEqual(entry["source"]["reasonCode"], "ok")
+        self.assertEqual(entry["feed"]["health"], "unknown")
+        self.assertEqual(entry["feed"]["memory"], doc["memory"])
+        row = machines_summary({"sampledAt": now}, [entry])[1]
+        self.assertEqual((row["state"], row["reasonCode"], row["busyCount"]), ("unknown", "not_observed", None))
+
     def test_invalid_mac_share_schema_is_not_hidden_by_unverified_trust(self):
         now = time.time()
         for platform in ("mac", "macos", "linux"):
@@ -884,6 +913,12 @@ class Feed(unittest.TestCase):
         doc = presence()
         del doc["kind"], doc["modelsTotal"]
         doc["host"] = "windows"
+        now = time.time()
+        for fields in ({}, {"modelsComplete": None}, {"modelsComplete": 1}, {"modelsComplete": "true"}):
+            entry = peer_feed.summarize_document(dict(doc, models=[], **fields), "share", now)
+            row = machines_summary({"sampledAt": now}, [entry])[1]
+            self.assertEqual((row["modelsComplete"], row["loadedCount"], row["busyCount"]), (False, None, None))
+        doc["modelsComplete"] = True
         self.assertIs(peer_feed._summary(doc, "share", time.time())["modelsComplete"], True)
         doc["models"] += doc["models"]
         summary = peer_feed._summary(doc, "share", time.time())

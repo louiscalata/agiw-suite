@@ -557,3 +557,15 @@ fn injected_inventory() {
     }
     cases.check(&temp.0);
 }
+
+#[test]
+fn monitor_projects_inventory_completeness() {
+    let mut doc = parse(r#"{"observedAt":"now","models":[]}"#);
+    for flag in [Bool(false), Bool(true)] {
+        doc.set("modelsComplete", flag.clone());
+        assert_eq!(
+            project_status(&doc).unwrap().get("modelsComplete"),
+            Some(&flag)
+        );
+    }
+}

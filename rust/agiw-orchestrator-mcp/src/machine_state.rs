@@ -481,6 +481,7 @@ pub fn machine_summary(
             Some("ok") => "observed",
             Some("degraded") => "reported_degraded",
             Some("down") => "reported_down",
+            Some("unknown") if platform == Some("windows") => "not_observed",
             _ => "schema_invalid",
         }
     };
@@ -800,7 +801,7 @@ pub fn machines_summary(snapshot: &Value, peers: &Value) -> Outcome<Value> {
             now,
             field(source, "trust"),
             reason,
-            &Value::Null,
+            &Value::Float(crate::peer_feed::FRESH_SECONDS),
         )?;
         row.set("id", identity.clone());
         for name in [

@@ -939,3 +939,34 @@ fn repeated_timeouts_bound_workers() {
     );
     assert_eq!(calls.load(SeqCst), 2);
 }
+
+#[test]
+fn monitor_bounds_ledger_rows_and_errors() {
+    use agiw_orchestrator_mcp::eci_fast_check::values::{array, get};
+    let oracle = Oracle::new(SOURCE);
+    let cfg = Value::object(vec![("routes_ledger", s("routes"))]);
+    let row = |task: &str| format!(r#"{{"at":"99","lane":"jev","task":"{task}","outcome":"ok"}}"#);
+    let ledger = format!(
+        "{}{}\n{}",
+        "{}\n".repeat(100),
+        row(&"x".repeat(65536)),
+        row("last")
+    );
+    fs::write(oracle.home.join("routes"), ledger).unwrap();
+    let c: suite::Collector = Arc::new(|_, _| Ok(Default::default()));
+    let result = suite::collect_suite_with(
+        NOW,
+        &cfg,
+        &oracle.home,
+        |_, _| Ok(vec![]),
+        [c.clone(), c],
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let errors = array(get(&result, "errors"));
+    assert_eq!(errors.len(), 1);
+    assert_eq!(get(&errors[0], "count"), &num(101));
+    let routes = array(get(get(&result, "pipeline"), "routes"));
+    assert_eq!(routes.len(), 1);
+    assert_eq!(get(&routes[0], "task"), &s("last"));
+}
