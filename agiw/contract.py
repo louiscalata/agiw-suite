@@ -87,15 +87,17 @@ def _accepted(document):
 
 def _report(document):
     models = document.get("models")
+    ids = pl.PublicIds()
     complete = (
         document.get("loadedListComplete") is True
         and isinstance(models, list)
         and all(
             isinstance(model, dict)
             and model.get("loadedState") in ("loaded", "inactive")
-            and pl.public_id(model.get("id")) is not None
+            and ids.project(model.get("id")) is not None
             for model in models
         )
+        and not ids.collision
         and (
             "modelsTotal" not in document
             or (type(document["modelsTotal"]) is int and document["modelsTotal"] == len(models))

@@ -1819,6 +1819,23 @@ def hook_payload(tool, **tool_input):
 
 
 class HookTests(CliCase):
+    def test_printed_command_substitutions(self):
+        for command, expected in (
+            ("`echo npm ci`", ("npm ci", "build")),
+            ("$(echo 'lms load m')", ("lms load", "model")),
+            ("`printf '%s %s' ollama 'run x'`", ("ollama run", "model")),
+            (r"true && $(printf 'npm ci\n')", ("npm ci", "build")),
+            ("$(echo npm) ci", ("npm ci", "build")),
+            ('git commit -m "$(echo npm ci)"', None),
+            ("echo `echo npm ci`", None),
+            ("echo $(printf 'npm ci')", None),
+            ("'$(echo npm ci)'", None),
+            ("$(echo $cmd ci)", None),
+        ):
+            with self.subTest(command=command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                self.assertEqual(mem_guard.hook_match(payload), expected)
+
     TABLE = [
         (hook_payload("Bash", command="xcodebuild -scheme App test"), TIGHT, 2),
         (hook_payload("Bash", command="ls -la"), CRITICAL, 0),

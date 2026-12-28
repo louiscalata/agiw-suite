@@ -123,7 +123,7 @@ fn heredoc(command: &str) -> Option<(&str, bool, &str)> {
 
 // mem_guard.py: def _shell_text(command)
 pub fn shell_text(command: &str) -> String {
-    shell_input(command, false, &mut Vec::new())
+    shell_input(command, false, &mut Vec::new(), false)
 }
 
 fn backtick_body(body: &str) -> String {
@@ -174,7 +174,63 @@ fn input_substitutions(text: &str, out: &mut String, nested: &mut Vec<String>) {
     }
 }
 
-fn shell_input(mut command: &str, expand: bool, nested: &mut Vec<String>) -> String {
+fn printed_words(body: &str) -> Option<String> {
+    let words = crate::telemetry_live::shell_words(body)?;
+    let (base, args) = words.split_first()?;
+    let output = match base.rsplit('/').next()? {
+        "echo" => if args.first().is_some_and(|arg| arg == "-n") {
+            &args[1..]
+        } else {
+            args
+        }
+        .join(" "),
+        "printf" => {
+            let (mut fmt, mut args) = args.split_first()?;
+            if fmt == "--" {
+                (fmt, args) = args.split_first()?;
+            }
+            let fmt = fmt.replace(r"\n", " ").replace(r"\t", " ");
+            if fmt.replace("%s", "").contains('%') {
+                return None;
+            }
+            let width = fmt.matches("%s").count();
+            let repeats = if width == 0 {
+                1
+            } else {
+                args.len().div_ceil(width).max(1)
+            };
+            if repeats * fmt.chars().count() > 64 << 10 {
+                return None;
+            }
+            let format = fmt.repeat(repeats);
+            let mut parts = format.split("%s");
+            let mut output = parts.next()?.to_owned();
+            for (i, part) in parts.enumerate() {
+                if let Some(value) = args.get(i) {
+                    output.push_str(value);
+                }
+                output.push_str(part);
+            }
+            output
+        }
+        _ => return None,
+    };
+    (!output.is_empty() && !output.contains(['\'', '"', '\\'])).then_some(output)
+}
+
+fn printed_substitution(command: &str) -> Option<(String, &str)> {
+    let (body, end) = if let Some(body) = command.strip_prefix('`') {
+        (body, '`')
+    } else {
+        (command.strip_prefix("$(")?, ')')
+    };
+    let stop = body.find(|ch| "$`();&|<>*?[]{}~#\r\n".contains(ch))?;
+    let rest = body[stop..].strip_prefix(end)?;
+    Some((printed_words(&body[..stop])?, rest))
+}
+
+fn shell_input(mut command: &str, expand: bool, nested: &mut Vec<String>, printed: bool) -> String {
+    let mut changed = false;
     let mut substitutions = String::new();
     let mut backtick: Option<&str> = None;
     let mut quoted = "";
@@ -213,6 +269,15 @@ fn shell_input(mut command: &str, expand: bool, nested: &mut Vec<String>) -> Str
         if ch == '#' && word_start {
             command = &command[command.find('\n').unwrap_or(command.len())..];
             continue;
+        }
+        if printed {
+            if let Some((output, after)) = printed_substitution(command) {
+                out.push_str(&output);
+                changed = true;
+                word_start = false;
+                command = after;
+                continue;
+            }
         }
         if expand && ch == '`' {
             if let Some(body) = backtick.take() {
@@ -278,6 +343,9 @@ fn shell_input(mut command: &str, expand: bool, nested: &mut Vec<String>) -> Str
             }
         }
     }
+    if printed && !changed {
+        return String::new();
+    }
     out.push_str(&substitutions);
     out
 }
@@ -293,7 +361,7 @@ fn parse_commands(
     nested: &mut Vec<String>,
 ) -> Result<Vec<Vec<String>>, &'static str> {
     let mut redirect = false;
-    let text = shell_input(command, expand, nested).replace('\n', " ; ");
+    let text = shell_input(command, expand, nested, false).replace('\n', " ; ");
     let mut chars = text.chars().peekable();
     let mut commands = Vec::new();
     let mut current = Vec::new();
@@ -763,6 +831,17 @@ pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &
     for &split in splitters {
         nested.clear();
         consider(match_pass(command, depth, Some(split), &mut nested))?;
+    }
+    if command.contains("echo") || command.contains("printf") {
+        let printed = shell_input(command, false, &mut Vec::new(), true);
+        if !printed.is_empty() {
+            consider(match_pass(
+                &printed,
+                depth,
+                Some(crate::telemetry_live::shell_words),
+                &mut Vec::new(),
+            ))?;
+        }
     }
     if !nested.is_empty() {
         consider(if depth >= 3 {

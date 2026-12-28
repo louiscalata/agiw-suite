@@ -122,6 +122,25 @@ fn registry_part(part: &str, tag: bool) -> bool {
         })
 }
 
+#[derive(Default)]
+pub(crate) struct PublicIds {
+    sources: HashMap<String, String>,
+    pub(crate) collision: bool,
+}
+
+impl PublicIds {
+    pub(crate) fn project(&mut self, source: &Value) -> Option<String> {
+        let name = public_id(source)?;
+        let raw = string(source)?;
+        self.collision |= self
+            .sources
+            .entry(name.clone())
+            .or_insert_with(|| raw.to_owned())
+            != raw;
+        Some(name)
+    }
+}
+
 // peer_feed.py: def public_id(value)
 pub fn public_id(value: &Value) -> Option<String> {
     let raw = string(value)?;
@@ -494,7 +513,7 @@ fn aliases(group: &[&Value], model_id: &str) -> FeedResult<Value> {
 }
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
-fn model(key: &PyStr, group: &[&Value], known: bool) -> FeedResult<Value> {
+fn model(key: &PyStr, group: &[&Value], known: bool, ids: &mut PublicIds) -> FeedResult<Value> {
     let row = group
         .iter()
         .copied()
@@ -506,9 +525,9 @@ fn model(key: &PyStr, group: &[&Value], known: bool) -> FeedResult<Value> {
     let id = group
         .iter()
         .all(|r| cli_row(r))
-        .then(|| public_id(&Value::string(key)))
+        .then(|| ids.project(&Value::string(key)))
         .flatten()
-        .or_else(|| public_id(field(row, "id")))
+        .or_else(|| ids.project(field(row, "id")))
         .expect("validated model id");
     let loaded: Vec<_> = group
         .iter()
@@ -621,8 +640,9 @@ pub fn mac_presence_values(
     check_inventory(snapshot, known, &sources)?;
     let rows = local_rows(snapshot)?;
     let mut models = Vec::new();
+    let mut ids = PublicIds::default();
     for (key, group) in model_groups(&rows)? {
-        models.push(model(key, &group, known)?);
+        models.push(model(key, &group, known, &mut ids)?);
     }
     let total = models.len();
     let loaded = |m: &Value| string(field(m, "loadedState")) == Some("loaded");
@@ -671,7 +691,13 @@ pub fn mac_presence_values(
     if inventory_complete {
         doc.set("modelsTotal", Value::integer(total as i128));
     }
-    doc.set("loadedListComplete", Bool(loaded_complete));
+    if ids.collision {
+        doc.set("modelsComplete", Bool(false));
+    }
+    doc.set(
+        "loadedListComplete",
+        Bool(loaded_complete && !ids.collision),
+    );
     doc.set("gpus", mac_gpus(field(snapshot, "macGpu"))?);
     doc.set(
         "memory",

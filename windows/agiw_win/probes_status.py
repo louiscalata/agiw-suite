@@ -366,7 +366,8 @@ def pc_status(snapshot: dict[str, Any]) -> dict[str, Any]:
         "health": health,
         "tasks": [],
         "models": models,
-        "modelsComplete": len(models) == len(lanes),
+        "modelsComplete": len(models) == len(lanes)
+        and len({model["id"] for model in models}) == len({lane.get("expectedModel") for lane in lanes}),
         "gpus": gpus,
         "adapters": [a.get("name") for a in snapshot.get("pcAdapters") or []],
         "memory": {"level": memory.get("level"), "availablePercent": memory.get("availablePercent")},

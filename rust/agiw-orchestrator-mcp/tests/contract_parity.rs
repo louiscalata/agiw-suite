@@ -363,3 +363,18 @@ fn envelope_and_rows() {
     }
     oracle.finish();
 }
+
+#[test]
+fn colliding_public_names() {
+    let doc = json::loads_with_message(
+        r#"{"observedAt":"now","loadedListComplete":true,"modelsTotal":2,
+        "models":[{"id":"/a/foo.gguf","loadedState":"loaded"},{"id":"/b/foo.gguf","loadedState":"loaded"}]}"#,
+    ).unwrap();
+    let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    for status in [&doc, &projected] {
+        assert_eq!(
+            contract::report(status).0.get("modelsComplete"),
+            Some(&Bool(false))
+        );
+    }
+}

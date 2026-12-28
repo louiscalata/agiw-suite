@@ -78,14 +78,16 @@ pub fn report(document: &Value) -> (Value, Value) {
     let complete = *field(document, "loadedListComplete") == Value::Bool(true)
         && match models {
             Value::Array(list) => {
+                let mut ids = crate::peer_feed::PublicIds::default();
                 list.iter().all(|model| {
                     matches!(
                         field(model, "loadedState").as_str(),
                         Some("loaded" | "inactive")
-                    ) && crate::peer_feed::public_id(field(model, "id")).is_some()
-                }) && document
-                    .get("modelsTotal")
-                    .is_none_or(|total| *total == Value::integer(list.len() as i128))
+                    ) && ids.project(field(model, "id")).is_some()
+                }) && !ids.collision
+                    && document
+                        .get("modelsTotal")
+                        .is_none_or(|total| *total == Value::integer(list.len() as i128))
             }
             _ => false,
         };

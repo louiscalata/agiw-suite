@@ -250,16 +250,18 @@ fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
         }
     }
     let mut rows = Vec::new();
+    let mut ids = crate::peer_feed::PublicIds::default();
     for model in models.iter().take(MAX_MODELS) {
-        let Some(id) = crate::peer_feed::public_id(required(model, "id")?) else {
+        let id = ids.project(required(model, "id")?);
+        if id.is_none() || ids.collision {
             if doc.contains_key("modelsComplete") || text(doc, "kind") == Some("agiw-peer") {
                 out.set("modelsComplete", Value::Bool(false));
             }
             if doc.contains_key("loadedListComplete") {
                 out.set("loadedListComplete", Value::Bool(false));
             }
-            continue;
-        };
+        }
+        let Some(id) = id else { continue };
         let mut row = Value::object(vec![
             ("id", Value::string(id)),
             ("loadedState", required(model, "loadedState")?.clone()),

@@ -82,6 +82,23 @@ class FakeClock:
 
 
 class MacPresenceShape(unittest.TestCase):
+    def test_colliding_public_names(self):
+        probes = pc_probes()
+        for second, complete in (("/b/foo.gguf", False), ("/a/foo.gguf", True), ("org/model", True)):
+            ids = ("/a/foo.gguf", second)
+            models = [{"id": name, "host": "mac", "loaded": True, "state": "idle"} for name in ids]
+            mac = peer_feed.mac_presence(snapshot(models=models), "example")
+            lanes = [
+                {"id": str(i), "status": "idle", "phase": "idle", "expectedModel": name} for i, name in enumerate(ids)
+            ]
+            pc = probes.peer_presence({"lanes": lanes}, "pc")
+            with self.subTest(second=second):
+                for doc in (mac, pc):
+                    self.assertIs(doc["loadedListComplete"], complete)
+                    self.assertIs(doc.get("modelsComplete", True), complete)
+                    self.assertNotIn("/a/", str(doc["models"]))
+                self.assertIs(probes.pc_status({"lanes": lanes})["modelsComplete"], complete)
+
     def test_carries_every_field_the_pc_presence_carries(self):
         doc = peer_feed.mac_presence(snapshot(), HOST, version="1.0.0", dashboard_port=51234)
         self.assertEqual(

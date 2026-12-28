@@ -374,6 +374,29 @@ fn documents_and_partial_inventories() {
 }
 
 #[test]
+fn conflicting_public_states() {
+    let mut fixtures = Fixtures::default();
+    let mut doc = report("windows", "sample");
+    doc.set("modelsTotal", Value::integer(2));
+    let fast =
+        json::loads_with_message(r#"{"id":"foo","loadedState":"inactive","lane":"fast"}"#).unwrap();
+    let loaded = change(&fast, "loadedState", Value::string("loaded"));
+    for (lane, separate) in [("fast", false), ("deep", true)] {
+        let rows = Array(vec![
+            fast.clone(),
+            change(&loaded, "lane", Value::string(lane)),
+        ]);
+        doc.set("models", rows.clone());
+        let feed = summary(&doc, "lan", 1.0, "windows").unwrap();
+        assert_eq!(feed.get("modelsComplete"), Some(&Bool(separate)));
+        let expected = if separate { rows } else { Array(vec![]) };
+        assert_eq!(feed.get("models"), Some(&expected));
+        check_report(&mut fixtures, doc.clone(), "lan", 1.0, None, None);
+    }
+    fixtures.compare();
+}
+
+#[test]
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
 fn surrogate_model_ids() {
     let mut fixtures = Fixtures::default();

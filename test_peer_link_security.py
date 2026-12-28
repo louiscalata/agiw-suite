@@ -260,8 +260,9 @@ class PairingRevocationSecurity(unittest.TestCase):
                 self.assertEqual(result["models"], expected)
                 self.assertEqual(result["health"], "ok")
                 self.assertEqual(result["modelsTotal"], 2)
-                self.assertIs(result["modelsComplete"], len(expected) == 2)
-                self.assertIs(result["loadedListComplete"], len(expected) == 2)
+                complete = len(expected) == 2 and (first == second or names[0] != names[1])
+                self.assertIs(result["modelsComplete"], complete)
+                self.assertIs(result["loadedListComplete"], complete)
 
     def test_status_destination(self):
         key = b"k" * 32

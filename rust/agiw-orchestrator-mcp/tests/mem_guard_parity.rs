@@ -1987,3 +1987,29 @@ fn reading_backtick_substitutions() {
         Ok(Some(("npm ci".into(), "build")))
     );
 }
+
+#[test]
+fn printed_command_substitutions() {
+    for (command, label, category) in [
+        ("`echo npm ci`", "npm ci", "build"),
+        ("$(echo 'lms load m')", "lms load", "model"),
+        ("`printf '%s %s' ollama 'run x'`", "ollama run", "model"),
+        (r"true && $(printf 'npm ci\n')", "npm ci", "build"),
+        ("$(echo npm) ci", "npm ci", "build"),
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some((label.into(), category))),
+            "{command}"
+        );
+    }
+    for command in [
+        r#"git commit -m "$(echo npm ci)""#,
+        "echo `echo npm ci`",
+        "echo $(printf 'npm ci')",
+        "'$(echo npm ci)'",
+        "$(echo $cmd ci)",
+    ] {
+        assert_eq!(hooks::match_command(command, 0), Ok(None), "{command}");
+    }
+}

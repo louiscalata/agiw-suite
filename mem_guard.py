@@ -1701,7 +1701,40 @@ def _input_substitutions(text: str, nested: list[str]) -> Iterator[str]:
             quote = ch
 
 
-def _shell_text(command: str, *, expand: bool = False, nested: Optional[list[str]] = None) -> str:
+_PRINT_BODY = re.compile(r"[^$`();&|<>*?\[\]{}~#\r\n]*")
+
+
+def _printed_words(body: str) -> str:
+    """Only fold literal arguments and simple printf string formats."""
+    try:
+        words = shlex.split(body)
+    except ValueError:
+        return ""
+    if not words:
+        return ""
+    base, args = words[0].rsplit("/", 1)[-1], words[1:]
+    if base == "echo":
+        output = " ".join(args[1:] if args[:1] == ["-n"] else args)
+    elif base == "printf" and args:
+        if args[0] == "--" and len(args) > 1:
+            args = args[1:]
+        fmt = args[0].replace(r"\n", " ").replace(r"\t", " ")
+        if "%" in fmt.replace("%s", ""):
+            return ""
+        width = fmt.count("%s")
+        repeats = max(1, (len(args) - 2 + width) // width) if width else 1
+        if repeats * len(fmt) > 64 << 10:
+            return ""
+        values = iter(args[1:])
+        output = re.sub("%s", lambda _: next(values, ""), fmt * repeats)
+    else:
+        return ""
+    return "" if any(ch in output for ch in "'\"\\") else output
+
+
+def _shell_text(
+    command: str, *, expand: bool = False, nested: Optional[list[str]] = None, printed: bool = False
+) -> str:
     """The command without what bash never runs: comments (a '#' that starts an unquoted word, to
     the end of its line), heredoc bodies (up to the delimiter line) and backslash-newline line
     continuations. Quotes are kept for shlex; newlines still separate commands."""
@@ -1710,6 +1743,7 @@ def _shell_text(command: str, *, expand: bool = False, nested: Optional[list[str
     substitutions = []
     if nested is None:
         nested = []
+    changed = False
     backtick = None
     quote_start = 0
     quote = ""  # "'", '"' or "$'"
@@ -1746,6 +1780,17 @@ def _shell_text(command: str, *, expand: bool = False, nested: Optional[list[str
             end = command.find("\n", i)
             i = n if end < 0 else end
             continue
+        if printed and (ch == "`" or command.startswith("$(", i)):
+            start = i + (1 if ch == "`" else 2)
+            end = _PRINT_BODY.match(command, start).end()
+            if command.startswith("`" if ch == "`" else ")", end):
+                output = _printed_words(command[start:end])
+                if output:
+                    out.append(output)
+                    changed = True
+                    word_start = False
+                    i = end + 1
+                    continue
         if expand and ch == "`":
             if backtick is None:
                 backtick = i + 1
@@ -1797,6 +1842,8 @@ def _shell_text(command: str, *, expand: bool = False, nested: Optional[list[str
         out.append(ch)
         i += 1
         word_start = ch in _WORD_BREAK
+    if printed and not changed:
+        return ""
     return "\n".join(["".join(out), *substitutions])
 
 
@@ -2091,10 +2138,17 @@ def _match_command(command: Any, depth: int = 0) -> Optional[tuple[str, str]]:
         return best
     # Preserve matches from both earlier parses.
     nested: list[str] = []
-    for split in (shlex.split, _env_words) if split_env else (shlex.split,):
+    passes = [(command, shlex.split, nested)]
+    if split_env:
+        passes.append((command, _env_words, nested))
+    if "echo" in command or "printf" in command:
+        printed = _shell_text(command, printed=True)
+        if printed:
+            passes.append((printed, shlex.split, []))
+    for text, split, bodies in passes:
         try:
-            nested.clear()
-            extra = _match_pass(command, depth, split, nested)
+            bodies.clear()
+            extra = _match_pass(text, depth, split, bodies)
         except ValueError:
             if best is None:
                 raise

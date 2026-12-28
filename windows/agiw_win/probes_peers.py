@@ -112,9 +112,11 @@ def peer_presence(snapshot: dict[str, Any], host: str) -> dict[str, Any]:
         "health": status["health"],
         "modelsTotal": models_total,
         "models": models,
+        **({"modelsComplete": False} if not status["modelsComplete"] else {}),
         # Complete only when every lane is listed (none cut off) and each one has a known residency.
         "loadedListComplete": (
-            models_total <= 32
+            status["modelsComplete"]
+            and models_total <= 32
             and len(models) == models_total
             and all(model["loadedState"] in ("loaded", "inactive") for model in models)
         ),

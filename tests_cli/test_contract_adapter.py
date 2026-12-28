@@ -77,6 +77,18 @@ def snapshot(peers=(), self_status=None, platform="mac", **fields):
 
 
 class ContractAdapter(unittest.TestCase):
+    def test_colliding_public_names(self):
+        for second, complete in (("/b/foo.gguf", False), ("/a/foo.gguf", True), ("org/model", True)):
+            models = [
+                {"id": name, "lane": lane, "loadedState": "loaded"}
+                for name, lane in (("/a/foo.gguf", "fast"), (second, "deep"))
+            ]
+            doc = document(models=models, loadedListComplete=True, modelsTotal=2)
+            for status in (doc, pl.project_status(doc)):
+                row = self.row(snapshot([peer(status)]))
+                self.assertIs(row["modelsComplete"], complete)
+                self.assertEqual(row["loadedCount"], 2 if complete else None)
+
     def setUp(self):
         forbid_real_commands(self)
         blocker = mock.patch("socket.socket", side_effect=AssertionError("No sockets in adapter tests"))
