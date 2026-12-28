@@ -8,10 +8,14 @@ import argparse
 import http.client
 import json
 import os
+import socket
+import threading
 import time
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
+from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -33,6 +37,39 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         fp.close()
         raise Refused("REDIRECT_REFUSED")
+
+
+class _ProbeHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        if req.get_method() != "GET":
+            return super().http_open(req)
+
+        def connect(host, timeout):
+            conn = http.client.HTTPConnection(host, timeout=timeout)
+            conn.connect()
+            sock = conn.sock
+
+            def expire():
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            remaining = req.deadline - monotonic()
+            if remaining <= 0:
+                conn.close()
+                raise TimeoutError
+            timer = threading.Timer(remaining, expire)
+            timer.daemon = True
+            req.cleanup.callback(timer.cancel)
+            try:
+                timer.start()
+            except RuntimeError:
+                conn.close()
+                raise
+            return conn
+
+        return self.do_open(connect, req)
 
 
 TIMEOUT = 3
@@ -162,7 +199,9 @@ class FleetRouterClient:
         self.workers = workers
         self.judge = judge
         self.jev_preanalysis = _jev_mode(jev_preanalysis)
-        self.opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self.opener = opener or urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect(), _ProbeHandler()
+        )
         self.now_fn = now_fn or time.time
 
     def request(self, name, method, path, body=None):
@@ -173,9 +212,14 @@ class FleetRouterClient:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(row["url"] + path, data=data, headers=headers, method=method)
         timeout = row.get("job_timeout_s", JOB_TIMEOUT) if method == "POST" else TIMEOUT
-        with self.opener.open(req, timeout=timeout) as response:
-            # The Rust server reads metadata the same way, so this read stays as it is.
+        with ExitStack() as cleanup:
+            if method == "GET":
+                req.cleanup = cleanup
+                req.deadline = monotonic() + timeout
+            response = cleanup.enter_context(self.opener.open(req, timeout=timeout))
             body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
+            if method == "GET" and monotonic() >= req.deadline:
+                raise TimeoutError
             try:
                 return response.status, receipts.parse_receipt(body)
             except (json.JSONDecodeError, UnicodeDecodeError) as error:

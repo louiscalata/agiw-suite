@@ -1131,6 +1131,21 @@ class JournalTests(EngineCase):
             with self.subTest(index=index):
                 self.assertIsNotNone(jobs.replay(damaged)["problem"])
 
+    def test_recovery_must_fit_before_writing(self):
+        self.submit()
+        self.engine.close()
+        path = self.state / "jobs.jsonl"
+        raw = self.journal() + b"torn"
+        for extra in (0, 1, 350):
+            with self.subTest(extra=extra), mock.patch.object(jobs, "MAX_JOURNAL_BYTES", len(raw) + extra):
+                path.write_bytes(raw)
+                engine = self.open()
+                status = engine.status()
+                engine.close()
+                self.assertEqual(status["status"], "unknown")
+                self.assertIn("size limit", status["reason"])
+                self.assertEqual(path.read_bytes(), raw)
+
     def test_a_linked_or_oversized_journal_refuses(self):
         raw = self.finished()
         target = self.root / "linked"

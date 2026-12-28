@@ -30,6 +30,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -728,8 +729,31 @@ class _NoRedirect(urlrequest.HTTPRedirectHandler):
         return None
 
 
+class _PoolResponse(http.client.HTTPResponse):
+    _interim = 0
+
+    def _read_status(self):
+        version, status, reason = super()._read_status()
+        if status in (100, 102, 103):
+            self._interim += 1
+            if self._interim >= 100:
+                raise urlerror.URLError("too many interim responses")
+            # Let HTTPResponse.begin discard the interim headers.
+            status = 100
+        return version, status, reason
+
+
+class _PoolConnection(http.client.HTTPSConnection):
+    response_class = _PoolResponse
+
+
+class _PoolHandler(urlrequest.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PoolConnection, req, context=self._context)
+
+
 # No environment proxies and no redirects: the bearer key only ever goes to ENDPOINT.
-_urlopen = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirect()).open
+_urlopen = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirect(), _PoolHandler()).open
 
 
 def _credit_error(status, body):

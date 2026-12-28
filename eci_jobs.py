@@ -633,6 +633,8 @@ class Engine:
             self._problem = "The job journal cannot be opened for appending."
             return
         self._size = len(raw)
+        # Stage all recovery records before changing the journal.
+        self._recovery = bytearray()
         try:
             if raw and not raw.endswith(b"\n"):
                 # Terminate a line cut short by a crash so later entries stay line-framed.
@@ -651,8 +653,13 @@ class Engine:
                     self._append(job, "interrupted", {"reason": "The engine stopped while the job was running."})
                 elif job["state"] == "queued":
                     self._append(job, "interrupted", {"reason": "The engine stopped before the job started."})
+            recovery, self._recovery = self._recovery, None
+            if recovery:
+                self._write(recovery)
         except Refused:
             pass
+        finally:
+            self._recovery = None
 
     def _repair(self, tail):
         """Supersede an invalid tail left by a crash; the bytes stay in the file."""
@@ -669,6 +676,12 @@ class Engine:
         self._seq, self._prev = entry["seq"], entry["sha256"]
 
     def _write(self, payload):
+        if self._recovery is not None:
+            if self._size + len(self._recovery) + len(payload) > MAX_JOURNAL_BYTES:
+                self._problem = "The job journal exceeds its size limit."
+                raise Refused("journal_unavailable", self._problem)
+            self._recovery.extend(payload)
+            return
         try:
             if os.write(self._journal, payload) != len(payload):
                 raise OSError("short write")

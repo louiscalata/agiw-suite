@@ -670,8 +670,32 @@ pub fn utc_offset(epoch: i64) -> Option<i64> {
     (!filled.is_null()).then_some(result.tm_gmtoff)
 }
 
+// The fleet worker runs one analyzer at a time, outside its foreground group.
+static ANALYZER_GROUP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub struct AnalyzerGroup(i32);
+
+impl AnalyzerGroup {
+    pub fn track(child: &std::process::Child) -> Self {
+        let group = i32::try_from(child.id()).expect("child pid");
+        ANALYZER_GROUP.store(group, std::sync::atomic::Ordering::Relaxed);
+        Self(group)
+    }
+}
+
+impl Drop for AnalyzerGroup {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _ = ANALYZER_GROUP.compare_exchange(self.0, 0, Relaxed, Relaxed);
+    }
+}
+
 // POSIX.1-2017, unistd.h: void _exit(int status)
 extern "C" fn exit_zero(_sig: i32) {
+    let group = ANALYZER_GROUP.load(std::sync::atomic::Ordering::Relaxed);
+    if group > 1 {
+        unsafe { ffi::kill(-group, SIGINT) };
+    }
     unsafe { ffi::_exit(0) }
 }
 

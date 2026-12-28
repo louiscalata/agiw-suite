@@ -670,6 +670,12 @@ pub fn http_with(
         if body.len() > req.limit {
             return Err(Error::value("peer reply too large"));
         }
+        if length.is_some_and(|n| body.len() < n) {
+            return Err(Error::new(
+                "INCOMPLETEREAD",
+                format!("IncompleteRead({} bytes read)", body.len()),
+            ));
+        }
         body
     };
     let mut headers = Headers::new();

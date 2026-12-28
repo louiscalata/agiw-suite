@@ -2,12 +2,20 @@ use crate::json::PyStr;
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 pub struct ChildGuard(pub Child);
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Inherited,
+    Interruptible,
+    Analyzer,
+}
 
 impl Drop for ChildGuard {
     // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -51,7 +59,14 @@ fn remaining(deadline: Instant) -> Duration {
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs) TimeoutExpired branch
-fn expire<T: Default>(child: &mut Child, interrupted: bool) -> Output<T> {
+fn expire<T: Default>(child: &mut Child, mode: Mode, interrupted: bool) -> Output<T> {
+    if matches!(mode, Mode::Analyzer) {
+        if let Ok(group) = i32::try_from(child.id()) {
+            if group > 1 {
+                drop(agiw_posix_sys::kill(-group, agiw_posix_sys::SIGKILL));
+            }
+        }
+    }
     if let Err(error) = child.kill() {
         return Output::NotStarted(error.kind());
     }
@@ -74,7 +89,7 @@ pub fn run(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), &mut None, decode)
+    capture(cmd, timeout, Mode::Inherited, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -85,7 +100,7 @@ pub fn run_os(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), &mut None, decode)
+    capture(cmd, timeout, Mode::Inherited, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -107,7 +122,7 @@ pub(crate) fn run_inherited_bytes_with_error(
     capture(
         command,
         timeout,
-        false,
+        Mode::Inherited,
         None::<&[(&str, &str)]>,
         spawn_error,
         |bytes| Some(bytes.to_vec()),
@@ -122,10 +137,15 @@ pub fn run_surrogateescape(
     timeout: Duration,
 ) -> SurrogateOutcome {
     let mut cmd = command_os(argv, cwd, env);
-    cmd.stdin(Stdio::null());
-    capture(cmd, timeout, false, Some(env), &mut None, |bytes| {
-        Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines())
-    })
+    cmd.stdin(Stdio::null()).process_group(0);
+    capture(
+        cmd,
+        timeout,
+        Mode::Analyzer,
+        Some(env),
+        &mut None,
+        |bytes| Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines()),
+    )
 }
 
 // CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
@@ -155,7 +175,14 @@ pub fn run_interruptible(
     if let Some(pairs) = env {
         command.env_clear().envs(pairs.iter().copied());
     }
-    capture(command, timeout, true, env, &mut None, decode)
+    capture(
+        command,
+        timeout,
+        Mode::Interruptible,
+        env,
+        &mut None,
+        decode,
+    )
 }
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
@@ -191,7 +218,7 @@ pub(crate) fn executable_list(command: &Command, inherit_env: bool) -> Vec<PathB
 fn capture<T: Default, E: AsRef<OsStr>>(
     mut command: Command,
     timeout: Duration,
-    interruptible: bool,
+    mode: Mode,
     env: Option<&[(E, E)]>,
     spawn_error: &mut Option<std::io::Error>,
     decode: impl Fn(&[u8]) -> Option<T>,
@@ -206,7 +233,7 @@ fn capture<T: Default, E: AsRef<OsStr>>(
         None => agiw_posix_sys::subprocess::spawn(command, &paths, true),
     };
     match child {
-        Ok(child) => capture_child(ChildGuard(child), deadline, interruptible, decode),
+        Ok(child) => capture_child(ChildGuard(child), deadline, mode, decode),
         Err(error) => {
             let kind = error.kind();
             *spawn_error = Some(error);
@@ -219,10 +246,12 @@ fn capture<T: Default, E: AsRef<OsStr>>(
 fn capture_child<T: Default>(
     mut guard: ChildGuard,
     deadline: Instant,
-    interruptible: bool,
+    mode: Mode,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
     let child = &mut guard.0;
+    let analyzer =
+        matches!(mode, Mode::Analyzer).then(|| agiw_posix_sys::AnalyzerGroup::track(child));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Output::NotStarted(ErrorKind::BrokenPipe);
     };
@@ -237,13 +266,13 @@ fn capture_child<T: Default>(
             return Output::NotStarted(error.kind());
         }
     }
-    let cancelled = || interruptible && agiw_posix_sys::interrupted();
+    let cancelled = || matches!(mode, Mode::Interruptible) && agiw_posix_sys::interrupted();
     let (mut bytes, mut errors) = (Vec::new(), Vec::new());
     let (mut out_done, mut err_done) = (false, false);
     let mut buffer = vec![0; 65536];
     while !out_done || !err_done {
         if remaining(deadline).is_zero() || cancelled() {
-            return expire(child, cancelled());
+            return expire(child, mode, cancelled());
         }
         let mut progress = false;
         for (pipe, data, done) in [
@@ -272,6 +301,7 @@ fn capture_child<T: Default>(
             Err(error) => return Output::NotStarted(error.kind()),
         };
         if let Some(status) = status {
+            drop(analyzer);
             let (Some(stdout), Some(stderr)) = (decode(&bytes), decode(&errors)) else {
                 return Output::Undecodable;
             };
@@ -282,7 +312,7 @@ fn capture_child<T: Default>(
             };
         }
         if remaining(deadline).is_zero() || cancelled() {
-            return expire(child, cancelled());
+            return expire(child, mode, cancelled());
         }
         std::thread::sleep(Duration::from_millis(5).min(remaining(deadline)));
     }
@@ -337,7 +367,7 @@ mod tests {
             .spawn()
             .unwrap();
         child.stdout = Some(OwnedFd::from(read).into());
-        let result = capture_child(ChildGuard(child), Instant::now(), false, decode);
+        let result = capture_child(ChildGuard(child), Instant::now(), Mode::Inherited, decode);
         assert_eq!(result, Outcome::TimedOut);
         let observed = match write.write_all(b"x") {
             Ok(()) => "written",

@@ -305,3 +305,33 @@ fn pool_reads_only_response_prefix() {
         compare(&mut oracle, "pool", &[answer]);
     }
 }
+
+#[test]
+fn pool_skips_bounded_interim_responses() {
+    let oracle = fixture();
+    let stub = oracle.home.join("curl-fixture");
+    let run = |prefix: &str| {
+        fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\n/bin/cat >/dev/null\nprintf '{prefix}HTTP/2 200 OK\\r\\n\\r\\n{{}}'\n"
+            ),
+        )
+        .unwrap();
+        Curl::new(&stub).pool(Post {
+            endpoint: pool::ENDPOINT,
+            headers: V::Object(vec![]),
+            source: pool::Source::Free,
+            body: "{}",
+            timeout: 2.,
+            follow_redirects: false,
+        })
+    };
+    let hints = "HTTP/2 103 Early Hints\r\nLink: /example\r\n\r\n";
+    assert!(matches!(run(&hints.repeat(2)),Reply::Success(body) if body == b"{}"));
+    assert!(matches!(run(&hints.repeat(100)), Reply::Network));
+    assert!(matches!(
+        run("HTTP/1.1 101 Switching Protocols\r\n\r\n"),
+        Reply::Http(101, _)
+    ));
+}

@@ -182,15 +182,14 @@ pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec
     if header("transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked")) {
         return Ok((status, chunked(&mut reader, limit)?));
     }
-    let length = header("content-length")
-        .and_then(int_from_str)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(usize::MAX);
-    let amount = if matches!(status, 100..=199 | 204 | 304) {
-        0
+    let length = if matches!(status, 100..=199 | 204 | 304) {
+        Some(0)
     } else {
-        crate::peer_link::client::body_amount(length, limit)
+        header("content-length")
+            .and_then(int_from_str)
+            .and_then(|n| usize::try_from(n).ok())
     };
+    let amount = crate::peer_link::client::body_amount(length.unwrap_or(usize::MAX), limit);
     let mut body = Vec::new();
     reader
         .take(amount)
@@ -198,6 +197,9 @@ pub fn control_response(stream: impl Read, limit: usize) -> FeedResult<(u16, Vec
         .map_err(network_error)?;
     if body.len() > limit {
         return Err(FeedError::new("ValueError", "peer reply too large"));
+    }
+    if length.is_some_and(|n| body.len() < n) {
+        return Err(incomplete_read(body.len()));
     }
     Ok((status, body))
 }

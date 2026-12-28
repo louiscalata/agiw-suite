@@ -42,6 +42,7 @@ struct State {
     snapshot: Replay,
     progress: Option<Value>,
     size: usize,
+    recovery: Option<Vec<u8>>,
 }
 
 // eci_jobs.py: class Engine
@@ -96,6 +97,7 @@ impl State {
         };
         self.journal = Some(file);
         self.size = raw.len();
+        self.recovery = Some(Vec::new());
         if !raw.is_empty() && !raw.ends_with(b"\n") {
             self.write(b"\n")?;
             raw.push(b'\n');
@@ -121,11 +123,23 @@ impl State {
         for (id, message) in pending {
             self.transition(now, &id, "interrupted", explanation(message))?;
         }
+        let recovery = self.recovery.take().expect("staged recovery");
+        if !recovery.is_empty() {
+            self.write(&recovery)?;
+        }
         Ok(())
     }
 
     // eci_jobs.py: def _write(self, payload)
     fn write(&mut self, payload: &[u8]) -> JobResult<()> {
+        if let Some(recovery) = &mut self.recovery {
+            if self.size + recovery.len() + payload.len() > MAX_JOURNAL_BYTES {
+                self.snapshot.problem = Some(journal::TOO_LARGE);
+                return Err(Refused::new("journal_unavailable", journal::TOO_LARGE));
+            }
+            recovery.extend_from_slice(payload);
+            return Ok(());
+        }
         let stream = self
             .journal
             .as_mut()

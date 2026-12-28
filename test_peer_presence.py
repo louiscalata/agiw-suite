@@ -741,6 +741,20 @@ class Publisher(unittest.TestCase):
         self.assertIsNone(pub._thread)
         self.assertFalse((self.root / "llm-lab" / "status" / "agiw-peers").exists())
 
+    def test_failed_start_allows_next_offer(self):
+        pub = self.publisher()
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                pub.offer(snapshot)
+        self.assertTrue(pub.wait_idle(0))
+        self.assertEqual(pub.sources()[0]["state"], "unavailable")
+        self.assertIn("Not written", pub.sources()[0]["detail"])
+        self.assertFalse(pub.offer(snapshot))
+        self.clock.now += peer_feed.PRESENCE_INTERVAL
+        self.assertTrue(pub.offer(snapshot))
+        self.assertTrue(pub.wait_idle(5))
+        self.assertEqual(pub.sources()[0]["state"], "live")
+
     def test_writes_every_interval_from_the_offered_snapshot(self):
         pub = self.publisher()
         self.assertEqual(pub.sources()[0]["state"], "unavailable")  # first write pending

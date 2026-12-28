@@ -136,3 +136,27 @@ fn malformed_delimiter_depth() {
         }
     }
 }
+
+#[test]
+fn wide_object_keeps_first_position_and_last_value() {
+    let mut doc = String::from("{");
+    for index in 0..80_000 {
+        doc.push_str(&format!(r#""x{index:05}":0,"#));
+    }
+    doc.push_str(r#""x00000":1,"x79999":2}"#);
+    let start = std::time::Instant::now();
+    let Parsed::Value(Value::Object(ref rows)) = json::loads(&doc, json::LOADS) else {
+        panic!("object expected");
+    };
+    let elapsed = start.elapsed();
+    assert_eq!(rows.len(), 80_000);
+    assert_eq!(rows[0], ("x00000".into(), Value::integer(1)));
+    assert_eq!(rows[79_999], ("x79999".into(), Value::integer(2)));
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed < std::time::Duration::from_millis(800),
+            "{elapsed:?}"
+        );
+    }
+    assert_eq!(json::loads(&doc, json::LOADS_UNIQUE), Parsed::Invalid);
+}
