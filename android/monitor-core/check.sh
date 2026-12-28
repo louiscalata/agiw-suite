@@ -54,7 +54,7 @@ activity = main / "java/suite/agiw/monitor/MonitorActivity.java"
 manifest = main / "AndroidManifest.xml"
 activity_text = activity.read_text()
 manifest_text = manifest.read_text()
-for needle in ("gate.accepts", "Read cancelled", "adjustResize"):
+for needle in ("gate.accepts", "Read cancelled", "adjustResize", "client.cancel", "addressChanged", "gate.begin(raw)"):
     if needle not in activity_text and needle not in manifest_text:
         raise SystemExit("missing safeguard " + needle)
 if "gate.accepts" not in activity_text or "Read cancelled" not in activity_text:
@@ -162,9 +162,32 @@ if "View" in tags:
 rule = next(node for node in widget_layout.iter() if node.attrib.get("{http://schemas.android.com/apk/res/android}id") == "@+id/widgetRule")
 if rule.attrib.get("{http://schemas.android.com/apk/res/android}importantForAccessibility") != "no":
     raise SystemExit("decorative widget rule is an accessibility target")
+process = next(node for node in widget_layout.iter() if node.attrib.get("{http://schemas.android.com/apk/res/android}id") == "@+id/widgetProcess")
+if process.attrib.get("{http://schemas.android.com/apk/res/android}maxLines") != "2":
+    raise SystemExit("widget process needs two lines for the state word and the time")
+if process.attrib.get("{http://schemas.android.com/apk/res/android}ellipsize"):
+    raise SystemExit("widget process must not ellipsize the state word or the time")
+if process.attrib.get("{http://schemas.android.com/apk/res/android}textSize") != "@dimen/type_title":
+    raise SystemExit("widget process text size drifted")
+if 'android:minWidth="352dp"' not in info or 'android:minHeight="339dp"' not in info:
+    raise SystemExit("widget smallest size is not the published Flex Window size")
+client_java = (android_root / "monitor-core/src/main/java/suite/agiw/monitor/ObserverClient.java").read_text()
+cancel_at = client_java.find("public void cancel()")
+if cancel_at < 0:
+    raise SystemExit("observer client has no cancel")
+cancel_end = client_java.find("private static void disconnectQuietly", cancel_at)
+if cancel_end < 0:
+    raise SystemExit("cancel has no quiet disconnect helper")
+cancel_body = client_java[cancel_at:cancel_end]
+if "new Thread" not in cancel_body or "disconnectQuietly" not in cancel_body:
+    raise SystemExit("cancel must disconnect off the caller thread")
+if ".disconnect()" in cancel_body:
+    raise SystemExit("cancel disconnects on the caller thread")
+if "catch (Exception ignored)" not in client_java[cancel_end:client_java.find("public Result getSnapshot", cancel_end)]:
+    raise SystemExit("disconnect must not throw into the caller")
 for needle in ("setContentDescription(R.id.widgetProcess", "setContentDescription(R.id.widgetConnect",
                "setContentDescription(R.id.widgetDetail", "setContentDescription(R.id.widgetAcceptance",
-               "FLAG_IMMUTABLE", "MonitorActivity.class"):
+               "FLAG_IMMUTABLE", "MonitorActivity.class", "Face.widgetProcess", "alarms.set"):
     if needle not in widget:
         raise SystemExit("status widget missing " + needle)
 if "FLAG_MUTABLE" in widget or "launchDisplayId" in widget:

@@ -66,13 +66,14 @@ public final class StatusWidget extends AppWidgetProvider {
         views.setTextColor(R.id.widgetConnect, ink);
         views.setTextColor(R.id.widgetDetail, ink);
         views.setTextColor(R.id.widgetAcceptance, ink);
-        views.setTextViewText(R.id.widgetProcess, board.process);
+        String process = Face.widgetProcess(board);
+        views.setTextViewText(R.id.widgetProcess, process);
         views.setTextViewText(R.id.widgetConnect, context.getString(R.string.cover_connect, board.connect));
         views.setContentDescription(R.id.widgetRoot,
-                context.getString(R.string.widget_summary, board.process, board.connect, board.acceptance));
+                context.getString(R.string.widget_summary, process, board.connect, board.acceptance));
         views.setTextViewText(R.id.widgetDetail, board.detail);
         views.setTextViewText(R.id.widgetAcceptance, board.acceptance);
-        views.setContentDescription(R.id.widgetProcess, board.process);
+        views.setContentDescription(R.id.widgetProcess, process);
         views.setContentDescription(R.id.widgetConnect, "Connection " + board.connect);
         views.setContentDescription(R.id.widgetDetail, board.detail.isEmpty() ? "No detail" : board.detail);
         views.setContentDescription(R.id.widgetAcceptance, board.acceptance);

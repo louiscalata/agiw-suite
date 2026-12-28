@@ -85,7 +85,7 @@ public final class Board {
         } catch (ArithmeticException ex) {
             return none("Observation time is out of range");
         }
-        boolean live = liveRoute(root) || liveJob(root);
+        boolean live = liveRoute(root) || liveJob(root) || liveModel(root);
         boolean blocked = needsAction(root);
         boolean unsettled = !live && !blocked && !quiet(root);
         Overview.Word word = Overview.word(true, true, false, false, live, blocked, unsettled);
@@ -115,6 +115,30 @@ public final class Board {
         return rows instanceof List<?> list && !list.isEmpty();
     }
 
+    /** Fresh, verified busy or generating activity. Unknown activity is not live. */
+    private static boolean liveModel(Map<?, ?> root) {
+        if (!Boolean.TRUE.equals(root.get("activityKnown"))) return false;
+        Object models = root.get("models");
+        if (!(models instanceof List<?> list)) return false;
+        for (Object row : list) {
+            if (!(row instanceof Map<?, ?> item)) continue;
+            if (!Boolean.TRUE.equals(item.get("loaded"))) continue;
+            Object state = item.get("state");
+            if (!"generating".equals(state) && !"busy".equals(state)) continue;
+            if (!freshAge(item.get("ageSeconds"))) continue;
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean freshAge(Object value) {
+        double age;
+        if (value instanceof Long number) age = number.doubleValue();
+        else if (value instanceof Double number) age = number.doubleValue();
+        else return false;
+        return age >= 0.0 && age <= 30.0 && !Double.isNaN(age);
+    }
+
     private static boolean needsAction(Map<?, ?> root) {
         Object rows = root.get("components");
         if (!(rows instanceof List<?> list)) return false;
@@ -137,7 +161,45 @@ public final class Board {
             if (!"idle".equals(item.get("status"))) return false;
             if (Boolean.TRUE.equals(item.get("live"))) return false;
         }
+        return jobsQuiet(root) && modelsQuiet(root);
+    }
+
+    /**
+     * Idle needs quiet models. Unverified generating or busy, or
+     * activityKnown false, is unknown. No activityKnown and no models
+     * keeps the earlier idle answer.
+     */
+    private static boolean modelsQuiet(Map<?, ?> root) {
+        if (Boolean.FALSE.equals(root.get("activityKnown"))) return false;
+        Object models = root.get("models");
+        if (models == null) return true;
+        if (!(models instanceof List<?> list)) return false;
+        boolean known = Boolean.TRUE.equals(root.get("activityKnown"));
+        for (Object row : list) {
+            if (!(row instanceof Map<?, ?> item)) return false;
+            Object state = item.get("state");
+            if (!"generating".equals(state) && !"busy".equals(state)) continue;
+            if (!known) return false;
+            if (!Boolean.TRUE.equals(item.get("loaded"))) return false;
+            if (!freshAge(item.get("ageSeconds"))) return false;
+        }
         return true;
+    }
+
+    /**
+     * When job data is present, quiet needs a complete available reading and
+     * zero unsettled jobs. A missing journal count is unknown, not idle.
+     */
+    private static boolean jobsQuiet(Map<?, ?> root) {
+        if (!root.containsKey("windowsJobs")) return true;
+        Object jobs = root.get("windowsJobs");
+        if (!(jobs instanceof Map<?, ?> map)) return false;
+        if (!Boolean.TRUE.equals(map.get("complete"))) return false;
+        if (!Boolean.TRUE.equals(map.get("liveAvailable"))) return false;
+        Object unsettled = map.get("unsettled");
+        if (!(unsettled instanceof Long count) || count.longValue() != 0L) return false;
+        Object rows = map.get("inFlight");
+        return rows instanceof List<?> list && list.isEmpty();
     }
 
     // Both lanes are read before a word is chosen. A healthy fast lane must not hide a deep mismatch.
@@ -172,13 +234,22 @@ public final class Board {
         String runId = null;
         Object pipeline = root.get("pipeline");
         if (pipeline instanceof Map<?, ?> pipe) {
-            Object rows = pipe.get("pipelines");
-            if (rows instanceof List<?> list) {
-                for (Object row : list) {
-                    if (row instanceof Map<?, ?> item && item.get("runId") instanceof String id && !id.isBlank()) {
-                        runId = id;
-                        break;
+            runId = text(pipe.get("runId"));
+            if (runId == null) {
+                Object rows = pipe.get("pipelines");
+                if (rows instanceof List<?> list) {
+                    String first = null;
+                    for (Object row : list) {
+                        if (!(row instanceof Map<?, ?> item)) continue;
+                        String id = text(item.get("runId"));
+                        if (id == null) continue;
+                        if (first == null) first = id;
+                        if (Boolean.TRUE.equals(item.get("live")) && "running".equals(item.get("status"))) {
+                            runId = id;
+                            break;
+                        }
                     }
+                    if (runId == null) runId = first;
                 }
             }
         }

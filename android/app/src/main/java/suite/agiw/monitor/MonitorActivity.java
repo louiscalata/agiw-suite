@@ -11,6 +11,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.Window;
@@ -181,6 +183,18 @@ public final class MonitorActivity extends Activity {
                 readOnce();
                 return true;
             });
+            address.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                    onAddressEdited(s == null ? "" : s.toString());
+                }
+            });
         }
         Button receiptsToggle = findViewById(R.id.receiptsToggle);
         if (receiptsToggle != null) receiptsToggle.setOnClickListener(view -> {
@@ -222,9 +236,23 @@ public final class MonitorActivity extends Activity {
         outState.putBoolean(KEY_RECEIPTS, receiptsOpen);
     }
 
+    private void onAddressEdited(String raw) {
+        String next = raw == null ? "" : raw.trim();
+        if (!ReadGate.changed(addressText, next)) return;
+        addressText = next;
+        gate.addressChanged(next);
+        client.cancel();
+        inflight = 0;
+        showReadButton(false);
+        Board cleared = gate.cleared();
+        show(cleared);
+        remember(cleared);
+    }
+
     private void readOnce() {
         if (inflight != 0) {
             gate.cancel();
+            client.cancel();
             inflight = 0;
             showReadButton(false);
             show(Board.none("Read cancelled"));
@@ -245,7 +273,7 @@ public final class MonitorActivity extends Activity {
             show(Board.refused("Address was not read"));
             return;
         }
-        int token = gate.begin();
+        int token = gate.begin(raw);
         inflight = token;
         showReadButton(true);
         new Thread(() -> {
@@ -257,7 +285,9 @@ public final class MonitorActivity extends Activity {
             }
             Board shown = board;
             runOnUiThread(() -> {
-                if (isDestroyed() || !gate.accepts(token)) return;
+                EditText field = findViewById(R.id.address);
+                String current = field != null ? field.getText().toString() : addressText;
+                if (isDestroyed() || !gate.accepts(token, current)) return;
                 inflight = 0;
                 show(shown);
                 remember(shown);
