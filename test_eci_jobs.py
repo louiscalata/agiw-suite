@@ -7,7 +7,9 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -710,6 +712,53 @@ class RunTests(EngineCase):
         self.assertEqual(self.engine.run_next()["job_id"], second["job_id"])
         self.assertEqual(len(self.sink.records), 2)
 
+    def test_close_during_a_run_keeps_ownership_until_the_terminal_entry(self):
+        started, resume = threading.Event(), threading.Event()
+
+        def run(spec, should_stop, progress):
+            started.set()
+            if not resume.wait(5):
+                raise TimeoutError()
+            return self.runner(spec, should_stop, progress)
+
+        for outcome, expected in (
+            ("success", "finished"),
+            ("failure", "failed"),
+            ("cancel", "cancelled"),
+            ("interrupt", "interrupted"),
+            ("sink", "failed"),
+        ):
+            with self.subTest(outcome=outcome), ThreadPoolExecutor(max_workers=1) as pool:
+                state = self.root / outcome
+                started.clear()
+                resume.clear()
+                self.runner.error = {"failure": RuntimeError(), "interrupt": KeyboardInterrupt()}.get(outcome)
+                sink = Sink()
+                if outcome == "sink":
+                    sink.error = OSError("disk")
+                engine = self.open(state, runner=run, sink=sink)
+                job_id = self.submit(engine=engine)["job_id"]
+                future = pool.submit(engine.run_next)
+                try:
+                    self.assertTrue(started.wait(5))
+                    if outcome == "cancel":
+                        engine.cancel(job_id)
+                    engine.close()
+                    engine.close()
+                    self.assertEqual(engine.status()["reason"], "The engine is closed.")
+                    self.refused("not_owner", engine.submit, request(), {})
+                    self.assertFalse(self.open(state).status()["owner"])
+                finally:
+                    resume.set()
+                if outcome == "interrupt":
+                    with self.assertRaises(KeyboardInterrupt):
+                        future.result(timeout=5)
+                else:
+                    self.assertEqual(future.result(timeout=5)["state"], expected)
+                self.assertEqual(len(sink.records), int(expected == "finished"))
+                self.assertEqual(jobs.read_status(state)["jobs"][0]["state"], expected)
+                self.assertEqual(self.open(state).job(job_id)["state"], expected)
+
     def test_a_second_engine_on_the_same_directory_owns_nothing(self):
         review = self.reviewed()
         self.submit()
@@ -1170,6 +1219,10 @@ class JournalTests(EngineCase):
 class DatasetSinkTests(EngineCase):
     def setUp(self):
         super().setUp()
+        if os.name == "nt":
+            local = mock.patch.dict(os.environ, LOCALAPPDATA=str(self.root))
+            local.start()
+            self.addCleanup(local.stop)
         self.folder = self.root / "dataset"
         self.folder.mkdir()
         self.path = self.folder / "dataset.json"
@@ -1193,6 +1246,58 @@ class DatasetSinkTests(EngineCase):
         self.assertEqual(self.store(second), "added")
         data = tuning.ingest([self.path], require_normalized=True)
         self.assertEqual(len(data["fast_checks"]), 2)
+
+    def test_two_sinks_keep_both_records_when_the_first_is_about_to_replace(self):
+        first = make_record()
+        second = make_record(model=dict(MODEL, file_sha256="d" * 64, name="synthetic second"))
+        ready, proceed = threading.Event(), threading.Event()
+        replace, sleep = os.replace, time.sleep
+
+        def pause_first(source, target):
+            if not ready.is_set():
+                ready.set()
+                if not proceed.wait(5):
+                    raise TimeoutError()
+            replace(source, target)
+
+        def waiting(seconds):
+            proceed.set()
+            sleep(seconds)
+
+        with ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(os, "replace", pause_first):
+            future = pool.submit(self.store, first)
+            try:
+                self.assertTrue(ready.wait(5))
+                # Let the first writer finish once the second waits for it or completes.
+                with mock.patch.object(time, "sleep", waiting):
+                    self.assertEqual(jobs.DatasetSink(self.folder)(second), "added")
+            finally:
+                proceed.set()
+            self.assertEqual(future.result(timeout=5), "added")
+        data = tuning.ingest([self.path], require_normalized=True)
+        ids = [row["record_id"] for row in data["fast_checks"]]
+        self.assertCountEqual(ids, [first["record_id"], second["record_id"]])
+        self.assertEqual(list(self.folder.iterdir()), [self.path])
+
+    @unittest.skipIf(os.name == "nt", "Windows locks a file outside the dataset")
+    def test_a_busy_directory_times_out_before_writing(self):
+        import fcntl
+
+        self.store(make_record())
+        before = self.path.read_bytes()
+        second = make_record(model=dict(MODEL, file_sha256="d" * 64))
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch.object(jobs, "time") as clock:
+                clock.monotonic.side_effect = [0, 1, 10]
+                with self.assertRaises(tuning.ValidationError):
+                    self.store(second)
+                clock.sleep.assert_called_once()
+        finally:
+            os.close(fd)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(list(self.folder.iterdir()), [self.path])
 
     def test_an_invalid_record_leaves_the_dataset_untouched(self):
         self.store(make_record())
