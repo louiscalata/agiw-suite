@@ -198,11 +198,64 @@ def _command(script):
     return [script]
 
 
+_KEY_FD_ENV = "OPENAI_FREE_POOL_KEY_FD"
+_KEY_FD_LIMIT = 4096
+
+
+def _close_key_fd(fd):
+    if fd is None:
+        return
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _prepare_key_fd(environ=None):
+    """Put a present free-pool key on a pipe. The child inherits only the read end.
+
+    On Windows the key is not forwarded; the child reads its private file.
+    The write is non-blocking and size-limited so the parent cannot stall.
+    """
+    if os.name == "nt":
+        return None
+    host = os.environ if environ is None else environ
+    key = host.get("OPENAI_FREE_POOL_API_KEY")
+    if not key:
+        return None
+    try:
+        payload = key.encode("utf-8")
+    except UnicodeError:
+        return None
+    if not payload or len(payload) > _KEY_FD_LIMIT:
+        return None
+    read_fd, write_fd = os.pipe()
+    try:
+        os.set_blocking(write_fd, False)
+        written = os.write(write_fd, payload)
+        if written != len(payload):
+            raise OSError("short free-pool key write")
+    except OSError:
+        _close_key_fd(read_fd)
+        _close_key_fd(write_fd)
+        raise
+    _close_key_fd(write_fd)
+    return read_fd
+
+
+def _child_env_with_key_fd(env, read_fd):
+    if read_fd is None:
+        return env
+    child = dict(env)
+    child[_KEY_FD_ENV] = str(read_fd)
+    return child
+
+
 def _child_env(workdir=None, env_file=None, environ=None):
     """Minimal child environment: no extra host secrets, no key on the argv.
 
-    OPENAI_FREE_POOL_API_KEY is forwarded only when already present. OPENAI_API_KEY is
-    the paid key and is never forwarded. Otherwise the script reads
+    OPENAI_FREE_POOL_API_KEY is never copied into the child environment.
+    OPENAI_API_KEY is the paid key and is never forwarded. The child reads
     CODEX_API_FREE_POOL_ENV or its default path.
     """
     host = os.environ if environ is None else environ
@@ -213,8 +266,6 @@ def _child_env(workdir=None, env_file=None, environ=None):
         env["CODEX_API_FREE_POOL_ENV"] = str(env_file)
     elif host.get("CODEX_API_FREE_POOL_ENV"):
         env["CODEX_API_FREE_POOL_ENV"] = host["CODEX_API_FREE_POOL_ENV"]
-    if host.get("OPENAI_FREE_POOL_API_KEY"):
-        env["OPENAI_FREE_POOL_API_KEY"] = host["OPENAI_FREE_POOL_API_KEY"]
     if os.name == "nt":
         root = host.get("SYSTEMROOT") or r"C:\Windows"
         env["SYSTEMROOT"] = root
@@ -362,23 +413,30 @@ class FreePoolLane:
             ]
             if request["tier"] == "hard":
                 args.append("--hard")
+            read_fd = None
             try:
-                proc = subprocess.run(
-                    args,
-                    cwd=workdir,
-                    env=_child_env(workdir, self.env_file),
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=self.timeout_s,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise PoolRefused("CLIENT_TIMEOUT") from exc
-            except OSError as exc:
-                raise PoolRefused("CALLER_UNAVAILABLE") from exc
+                try:
+                    read_fd = _prepare_key_fd()
+                    run_kw = {
+                        "cwd": workdir,
+                        "env": _child_env_with_key_fd(_child_env(workdir, self.env_file), read_fd),
+                        "stdin": subprocess.DEVNULL,
+                        "capture_output": True,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "errors": "replace",
+                        "timeout": self.timeout_s,
+                        "check": False,
+                    }
+                    if read_fd is not None:
+                        run_kw["pass_fds"] = (read_fd,)
+                    proc = subprocess.run(args, **run_kw)
+                except subprocess.TimeoutExpired as exc:
+                    raise PoolRefused("CLIENT_TIMEOUT") from exc
+                except OSError as exc:
+                    raise PoolRefused("CALLER_UNAVAILABLE") from exc
+            finally:
+                _close_key_fd(read_fd)
             if proc.returncode != 0:
                 raise PoolRefused(_map_exit(proc.returncode))
             return _script_fields(_json_object(proc.stdout))

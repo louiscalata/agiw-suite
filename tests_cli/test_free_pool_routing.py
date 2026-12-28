@@ -857,12 +857,103 @@ class GateTests(RoutingBase):
         env_file.write_text("A=1", encoding="utf-8")
         self.assert_gate(str(env_file), "--project", "nisi", "--source", "code", "--lane", "t", "--kind", "review")
 
+    def test_secret_receipt_metadata_is_refused_before_write_or_print(self):
+        secret = "sk-proj-" + "A" * 24
+        code, out = self.run_cli(*self.real("--kind", "docs_text", "--dry-run"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["precheck"], "pass")
+        for flag in ("--source", "--lane"):
+            with self.subTest(flag=flag):
+                args = [
+                    str(self.prompt),
+                    "--project",
+                    "agiw-suite",
+                    "--source",
+                    "code",
+                    "--lane",
+                    "unit-test",
+                    "--kind",
+                    "docs_text",
+                    "--dry-run",
+                ]
+                args[args.index(flag) + 1] = secret
+                code, out = self.run_cli(*args)
+                self.assertEqual(code, fpc.EXIT_GATE, out)
+                self.assertEqual(out["refused"], "SECRET_VALUE_REFUSED")
+                self.assertNotIn(secret, json.dumps(out))
+                self.assertEqual(self.ledger_rows(), [])
+        with self.opener(api_payload()):
+            code, out = self.run_cli(
+                str(self.prompt),
+                "--project",
+                "agiw-suite",
+                "--source",
+                secret,
+                "--lane",
+                "unit-test",
+                "--kind",
+                "docs_text",
+            )
+        self.assertEqual(code, fpc.EXIT_GATE, out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.ledger_rows(), [])
+        self.assertNotIn(secret, json.dumps(out))
+        code, out = self.run_cli(*self.real("--kind", "docs_text", "--dry-run"))
+        self.assertEqual((code, out["precheck"]), (0, "pass"))
+
     def test_key_loader_does_not_recurse_and_reads_env_file(self):
         env_path = self.root / "fp.env"
         env_path.write_text('export OPENAI_API_KEY="from-file-value"\n', encoding="utf-8")
         os.chmod(env_path, 0o600)
         with patch.dict(os.environ, {"CODEX_API_FREE_POOL_ENV": str(env_path)}, clear=True):
             self.assertEqual(fpc.load_api_key({}), "from-file-value")
+
+    def test_key_loader_reads_inherited_descriptor_once_then_falls_back(self):
+        env_path = self.root / "fp.env"
+        env_path.write_text('OPENAI_FREE_POOL_API_KEY="from-file-value"\n', encoding="utf-8")
+        os.chmod(env_path, 0o600)
+        read_fd, write_fd = os.pipe()
+        try:
+            os.write(write_fd, FAKE_KEY.encode("utf-8"))
+        finally:
+            os.close(write_fd)
+        try:
+            with patch.dict(
+                os.environ,
+                {"CODEX_API_FREE_POOL_ENV": str(env_path), "OPENAI_FREE_POOL_KEY_FD": str(read_fd)},
+                clear=True,
+            ):
+                self.assertEqual(fpc.load_api_key({}), FAKE_KEY)
+                self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
+                with self.assertRaises(OSError):
+                    os.fstat(read_fd)
+        finally:
+            try:
+                os.close(read_fd)
+            except OSError:
+                pass
+        empty_r, empty_w = os.pipe()
+        os.close(empty_w)
+        try:
+            with patch.dict(
+                os.environ,
+                {"CODEX_API_FREE_POOL_ENV": str(env_path), "OPENAI_FREE_POOL_KEY_FD": str(empty_r)},
+                clear=True,
+            ):
+                self.assertEqual(fpc.load_api_key({}), "from-file-value")
+                self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
+        finally:
+            try:
+                os.close(empty_r)
+            except OSError:
+                pass
+        with patch.dict(
+            os.environ,
+            {"CODEX_API_FREE_POOL_ENV": str(env_path), "OPENAI_FREE_POOL_KEY_FD": "999999"},
+            clear=True,
+        ):
+            self.assertEqual(fpc.load_api_key({}), "from-file-value")
+            self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
 
 
 PAID_KEY = "paid-fixture-key-value"

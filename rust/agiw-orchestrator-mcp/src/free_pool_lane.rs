@@ -4,7 +4,8 @@ use crate::secret_scan::contains_secret;
 use agiw_posix_sys::tempfile;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{PipeReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -103,13 +104,53 @@ pub(crate) fn resolve_with(
     Ok((explicit.is_none() || path.is_file()).then_some(path))
 }
 
-const CHILD_VARS: [&str; 5] = [
+const HOST_VARS: [&str; 5] = [
     "PATH",
     "HOME",
     "CODEX_API_FREE_POOL_ENV",
     "OPENAI_FREE_POOL_API_KEY",
     "TMPDIR",
 ];
+
+pub const KEY_FD_ENV: &str = "OPENAI_FREE_POOL_KEY_FD";
+const KEY_FD_LIMIT: usize = 4096;
+
+// agiw/free_pool_lane.py: def _prepare_key_fd(environ=None)
+pub struct KeyFd(PipeReader);
+
+impl KeyFd {
+    pub fn open(host: &[(OsString, OsString)]) -> std::io::Result<Option<Self>> {
+        let Some(key) = host
+            .iter()
+            .find(|(name, _)| name == "OPENAI_FREE_POOL_API_KEY")
+            .map(|(_, value)| value)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
+        };
+        let payload = key.as_encoded_bytes();
+        if payload.is_empty() || payload.len() > KEY_FD_LIMIT {
+            return Ok(None);
+        }
+        let (reader, mut writer) = std::io::pipe()?;
+        agiw_posix_sys::set_nonblocking(&writer)?;
+        writer.write_all(payload)?;
+        drop(writer);
+        Ok(Some(Self(reader)))
+    }
+
+    pub fn raw(&self) -> i32 {
+        self.0.as_raw_fd()
+    }
+}
+
+pub fn key_fd_from_env<T: AsRef<std::ffi::OsStr>>(env: &[(T, T)]) -> Option<i32> {
+    env.iter()
+        .find(|(name, _)| name.as_ref() == KEY_FD_ENV)
+        .and_then(|(_, value)| value.as_ref().to_str())
+        .and_then(|text| text.parse().ok())
+        .filter(|fd| *fd >= 3)
+}
 
 // agiw-suite, agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
 pub fn child_env(
@@ -118,7 +159,7 @@ pub fn child_env(
 ) -> Vec<(OsString, OsString)> {
     let get = |key: &str| host.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let mut env = vec![("PATH".into(), get("PATH").unwrap_or_default())];
-    for name in &CHILD_VARS[1..4] {
+    for name in ["HOME", "CODEX_API_FREE_POOL_ENV"] {
         if let Some(value) = get(name).filter(|v| !v.is_empty()) {
             env.push((name.into(), value));
         }
@@ -134,7 +175,7 @@ pub fn child_env(
 
 // agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
 pub fn host_environment() -> Vec<(OsString, OsString)> {
-    CHILD_VARS
+    HOST_VARS
         .iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name.into(), value)))
         .collect()
@@ -529,6 +570,20 @@ mod tests {
 
     #[test]
     // agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
+    fn key_fd_carries_the_parent_key() {
+        let host = vec![(
+            OsString::from("OPENAI_FREE_POOL_API_KEY"),
+            OsString::from("fixture-only-key"),
+        )];
+        let pipe = KeyFd::open(&host).unwrap().expect("pipe");
+        let mut buf = [0_u8; 32];
+        let n = std::io::Read::read(&mut &pipe.0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"fixture-only-key");
+        assert!(pipe.raw() >= 3);
+    }
+
+    #[test]
+    // agiw/free_pool_lane.py: def _child_env(workdir=None, env_file=None, environ=None)
     fn child_env_forwards_free_pool_not_paid_key() {
         let entry = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
         let host = vec![
@@ -545,7 +600,6 @@ mod tests {
                 entry("PATH", "/bin"),
                 entry("HOME", "/Users/me"),
                 entry("CODEX_API_FREE_POOL_ENV", "/tmp/free.env"),
-                entry("OPENAI_FREE_POOL_API_KEY", "sk-free"),
             ]
         );
         let empty = vec![

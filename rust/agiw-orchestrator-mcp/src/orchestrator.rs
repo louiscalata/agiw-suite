@@ -874,12 +874,12 @@ impl Orchestrator {
         fields: &mut Option<Value>,
     ) -> Result<Value, PoolRefused> {
         let host = lane::host_environment();
-        let stdout = match (self.pool.run)(
-            command,
-            Some(workdir),
-            &lane::child_env(Some(workdir), &host),
-            Duration::from_secs(150),
-        ) {
+        let mut env = lane::child_env(Some(workdir), &host);
+        let key_fd = lane::KeyFd::open(&host).map_err(|_| PoolRefused("CALLER_UNAVAILABLE"))?;
+        if let Some(fd) = &key_fd {
+            env.push((lane::KEY_FD_ENV.into(), fd.raw().to_string().into()));
+        }
+        let stdout = match (self.pool.run)(command, Some(workdir), &env, Duration::from_secs(150)) {
             Outcome::TimedOut => return Err(PoolRefused("TIMEOUT")),
             Outcome::Undecodable => return Err(PoolRefused("UNICODEDECODEERROR")),
             Outcome::NotStarted(kind) => return Err(PoolRefused(spawn_error_code(kind))),

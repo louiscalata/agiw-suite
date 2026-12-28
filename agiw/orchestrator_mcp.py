@@ -29,10 +29,13 @@ from agiw.free_pool_lane import (
     PoolRefused,
     _check_text,
     _child_env,
+    _child_env_with_key_fd,
     _cleanup,
+    _close_key_fd,
     _contains_secret,
     _json_object,
     _map_exit,
+    _prepare_key_fd,
     _script_fields,
     _unique_object,
     _write_prompt,
@@ -517,15 +520,22 @@ class Orchestrator:
                 "--max-output",
                 str(MAX_OUTPUT),
             ]
-            completed = subprocess.run(
-                command,
-                cwd=str(workdir),
-                env=_child_env(workdir=str(workdir)),
-                capture_output=True,
-                text=True,
-                timeout=150,
-                check=False,
-            )
+            read_fd = None
+            try:
+                read_fd = _prepare_key_fd()
+                run_kw = {
+                    "cwd": str(workdir),
+                    "env": _child_env_with_key_fd(_child_env(workdir=str(workdir)), read_fd),
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 150,
+                    "check": False,
+                }
+                if read_fd is not None:
+                    run_kw["pass_fds"] = (read_fd,)
+                completed = subprocess.run(command, **run_kw)
+            finally:
+                _close_key_fd(read_fd)
             self._require_guard_success(completed.returncode)
             data = _json_object(completed.stdout)
             if data is None:

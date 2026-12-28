@@ -259,6 +259,10 @@ mod ffi {
         pub fn tzset();
         // POSIX.1-2017, time.h: struct tm *localtime_r(const time_t *restrict timer, struct tm *restrict result)
         pub fn localtime_r(timer: *const i64, result: *mut super::Tm) -> *mut super::Tm;
+        // POSIX.1-2017, unistd.h: ssize_t read(int fildes, void *buf, size_t nbyte)
+        pub fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
+        // POSIX.1-2017, unistd.h: int close(int fildes)
+        pub fn close(fd: i32) -> i32;
         // POSIX.1-2017, unistd.h: void _exit(int status)
         pub fn _exit(status: i32) -> !;
         // POSIX.1-2017, string.h: char *strerror(int errnum)
@@ -499,6 +503,38 @@ where
     use std::os::fd::AsRawFd;
     let fd = descriptor.as_fd().as_raw_fd();
     replace_descriptor_flags(fd, descriptor_flags(fd)? & !FD_CLOEXEC)
+}
+
+// CPython 3.13, Modules/_posixsubprocess.c: child_exec pass_fds
+pub fn keep_inheritable(fd: i32) -> std::io::Result<()> {
+    replace_descriptor_flags(fd, descriptor_flags(fd)? & !FD_CLOEXEC)
+}
+
+pub fn fd_is_open(fd: i32) -> bool {
+    descriptor_flags(fd).is_ok()
+}
+
+// free_pool_call.py: def _read_inherited_key()
+pub fn read_and_close(fd: i32, limit: usize) -> std::io::Result<Vec<u8>> {
+    let result = (|| {
+        let mut data = Vec::new();
+        let mut buf = [0_u8; 512];
+        loop {
+            let count = unsafe { ffi::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if count < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if count == 0 {
+                return Ok(data);
+            }
+            data.extend_from_slice(&buf[..count as usize]);
+            if data.len() > limit {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+            }
+        }
+    })();
+    let _ = unsafe { ffi::close(fd) };
+    result
 }
 
 #[cfg(target_os = "linux")]

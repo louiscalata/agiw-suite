@@ -304,6 +304,43 @@ class FreePoolLaneTests(unittest.TestCase):
         self.assertNotIn("fixture-only-key", json.dumps(record["argv"]))
         self.assertNotIn("fixture-only-key", json.dumps(receipt))
 
+    def test_parent_key_travels_on_a_pipe_and_is_never_written_to_disk(self):
+        script = self.script("ok")
+        observer = Path(script)
+        observer.write_text(
+            observer.read_text(encoding="utf-8").replace(
+                'record = {"argv": argv, "env": {k: os.environ.get(k) for k in ("CODEX_API_FREE_POOL_ENV", "HOME") if k in os.environ}}',
+                "fd_text = os.environ.get('OPENAI_FREE_POOL_KEY_FD')\n"
+                "matched = False\n"
+                "if fd_text:\n"
+                "    try:\n"
+                "        matched = os.read(int(fd_text), 4096).decode() == 'fixture-only-key'\n"
+                "        os.close(int(fd_text))\n"
+                "    except Exception:\n"
+                "        matched = False\n"
+                'record = {"argv": argv, "env": {k: os.environ.get(k) for k in ("CODEX_API_FREE_POOL_ENV", "HOME") if k in os.environ},'
+                ' "free_pool_key_in_env": bool(os.environ.get("OPENAI_FREE_POOL_API_KEY")),'
+                ' "paid_key_in_env": "OPENAI_API_KEY" in os.environ,'
+                ' "key_fd_present": bool(fd_text),'
+                ' "key_fd_matches": matched,'
+                ' "key_written_to_disk": os.path.exists("free-pool.env")'
+                ' or str(os.environ.get("CODEX_API_FREE_POOL_ENV") or "").endswith("free-pool.env")}',
+            ),
+            encoding="utf-8",
+        )
+        with patch.dict("os.environ", {"OPENAI_FREE_POOL_API_KEY": FAKE_KEY, "OPENAI_API_KEY": "paid-fixture"}):
+            receipt = pool.FreePoolLane(free_pool_call=script).run(request(), PROMPT)
+        self.assertEqual((receipt["outcome"], receipt["code"]), ("COMPLETED", "OK"))
+        record = json.loads(Path(script + ".calls.json").read_text(encoding="utf-8"))
+        self.assertFalse(record["free_pool_key_in_env"])
+        self.assertFalse(record["paid_key_in_env"])
+        self.assertTrue(record["key_fd_present"])
+        self.assertTrue(record["key_fd_matches"])
+        self.assertFalse(record["key_written_to_disk"])
+        self.assertNotIn(FAKE_KEY, json.dumps(record["argv"]))
+        self.assertNotIn(FAKE_KEY, json.dumps(receipt))
+        self.assertNotIn("paid-fixture", json.dumps(record))
+
     def test_invalid_timeout_never_invokes_the_script(self):
         script = self.script("ok")
         lane = pool.FreePoolLane(free_pool_call=script)
@@ -318,10 +355,11 @@ class ChildEnvTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", pool._child_env(environ=host))
         self.assertNotIn("paid-fixture", json.dumps(pool._child_env(environ=host)))
 
-    def test_free_pool_key_and_env_file_are_forwarded(self):
+    def test_free_pool_key_stays_out_of_the_child_environment(self):
         host = {"PATH": "/bin", "OPENAI_FREE_POOL_API_KEY": FAKE_KEY, "CODEX_API_FREE_POOL_ENV": "/fixture/fp.env"}
         env = pool._child_env(environ=host)
-        self.assertEqual(env["OPENAI_FREE_POOL_API_KEY"], FAKE_KEY)
+        self.assertNotIn("OPENAI_FREE_POOL_API_KEY", env)
+        self.assertNotIn(FAKE_KEY, json.dumps(env))
         self.assertEqual(env["CODEX_API_FREE_POOL_ENV"], "/fixture/fp.env")
         self.assertEqual(
             pool._child_env(env_file="/explicit.env", environ=host)["CODEX_API_FREE_POOL_ENV"], "/explicit.env"

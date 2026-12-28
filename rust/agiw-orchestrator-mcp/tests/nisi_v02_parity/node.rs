@@ -4,8 +4,9 @@ use agiw_orchestrator_mcp::eci_fast_check::values::{array, s, text};
 use agiw_orchestrator_mcp::json::Value;
 use agiw_orchestrator_mcp::python_str::fsdecode;
 use std::ffi::OsStr;
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 // nisi_v02.py: def _node_binary(override)
@@ -34,7 +35,7 @@ for line in sys.stdin:
     real.chmod(mode)
     def metadata(path):
         info = lstat(path)
-        if path.name == owner:
+        if owner and path.name == owner:
             return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink,
                                    os.getuid() + 1, *info[5:]))
         return info
@@ -66,6 +67,7 @@ fn node_symlinks_match_python() {
         ("denied", "node", 0o755, "", true),
         ("skip denied", "node fallback", 0o755, "", true),
         ("strict resolution", "broken fallback", 0o755, "", false),
+        ("intermediate owner", "chain", 0o755, "node", false),
     ] {
         let reply = oracle.ask(&Value::Array(vec![
             s(case),
@@ -96,6 +98,156 @@ fn node_symlinks_match_python() {
             Err(error) => vec![s(error.code), s(error.message)],
         };
         assert_eq!(actual, array(&array(&reply)[1]), "{case}");
+    }
+}
+
+#[test]
+// nisi_v02.py: def _node_binary(override)
+fn node_parent_write_and_group_layouts_match_python() {
+    let mut oracle = Oracle::new(
+        r#"
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import nisi_v02 as mod
+
+root = Path(sys.argv[2]).resolve()
+real = root / "lib" / "node"
+real.parent.mkdir(mode=0o700)
+real.write_bytes(b"node")
+real.chmod(0o755)
+link = root / "bin" / "node"
+link.parent.mkdir(mode=0o700)
+link.symlink_to(real)
+mod._NODE_CANDIDATES = (link,)
+for line in sys.stdin:
+    kind = json.loads(line)
+    link.parent.chmod(0o700)
+    real.parent.chmod(0o700)
+    if kind == "bin-world":
+        link.parent.chmod(0o707)
+    elif kind == "final-world":
+        real.parent.chmod(0o707)
+    elif kind == "group":
+        link.parent.chmod(0o775)
+    try:
+        result = ["ok", str(mod._node_binary(None))]
+    except mod._InvalidEvidence as exc:
+        result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(result), flush=True)
+"#,
+    );
+    let home = oracle.home.canonicalize().unwrap();
+    let real = home.join("lib/node");
+    let link = home.join("bin/node");
+    for kind in ["bin-world", "final-world", "group"] {
+        let expected = oracle.ask(&s(kind));
+        fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(real.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        match kind {
+            "bin-world" => {
+                fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o707))
+                    .unwrap()
+            }
+            "final-world" => {
+                fs::set_permissions(real.parent().unwrap(), fs::Permissions::from_mode(0o707))
+                    .unwrap()
+            }
+            _ => fs::set_permissions(link.parent().unwrap(), fs::Permissions::from_mode(0o775))
+                .unwrap(),
+        }
+        let result = node_binary_from(
+            None,
+            &[&link],
+            |_, info| info.uid(),
+            agiw_posix_sys::access_executable,
+        );
+        let actual = match result {
+            Ok(path) => vec![s("ok"), Value::string(fsdecode(path.as_os_str()))],
+            Err(error) => vec![s(error.code), s(error.message)],
+        };
+        assert_eq!(actual, array(&expected), "{kind}");
+    }
+}
+
+#[test]
+// nisi_v02.py: def _parents_ok(path)
+fn node_opt_link_holder_directory_matches_python() {
+    let mut oracle = Oracle::new(
+        r#"
+import json, os, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import nisi_v02 as mod
+
+root = Path(sys.argv[2]).resolve()
+real = root / "cellar" / "node" / "26" / "bin" / "node"
+real.parent.mkdir(parents=True, mode=0o700)
+real.write_bytes(b"node")
+real.chmod(0o755)
+holder = root / "opt"
+holder.mkdir(mode=0o700)
+(holder / "node").symlink_to(Path("..") / "cellar" / "node" / "26")
+link = root / "bin" / "node"
+link.parent.mkdir(mode=0o700)
+link.symlink_to(Path("..") / "opt" / "node" / "bin" / "node")
+mod._NODE_CANDIDATES = (link,)
+lstat = Path.lstat
+for line in sys.stdin:
+    kind = json.loads(line)
+    holder.chmod(0o700)
+    def metadata(path):
+        info = lstat(path)
+        if kind == "foreign" and path == holder:
+            return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink,
+                                   os.getuid() + 1, *info[5:]))
+        return info
+    if kind == "world":
+        holder.chmod(0o707)
+    with patch.object(Path, "lstat", metadata):
+        try:
+            result = ["ok", str(mod._node_binary(None))]
+        except mod._InvalidEvidence as exc:
+            result = [type(exc).__name__.upper(), str(exc)]
+    print(json.dumps(result), flush=True)
+"#,
+    );
+    let home = oracle.home.canonicalize().unwrap();
+    let holder = home.join("opt");
+    let link = home.join("bin/node");
+    for kind in ["normal", "world", "foreign"] {
+        let expected = oracle.ask(&s(kind));
+        fs::set_permissions(&holder, fs::Permissions::from_mode(0o700)).unwrap();
+        if kind == "world" {
+            fs::set_permissions(&holder, fs::Permissions::from_mode(0o707)).unwrap();
+        }
+        let result = node_binary_from(
+            None,
+            &[&link],
+            |path, info| {
+                if kind == "foreign" && path == holder {
+                    agiw_posix_sys::getuid() + 1
+                } else {
+                    info.uid()
+                }
+            },
+            agiw_posix_sys::access_executable,
+        );
+        let actual = match result {
+            Ok(path) => vec![s("ok"), Value::string(fsdecode(path.as_os_str()))],
+            Err(error) => vec![s(error.code), s(error.message)],
+        };
+        assert_eq!(actual, array(&expected), "{kind}");
+        if kind == "normal" {
+            assert_eq!(text(&actual[0]), "ok", "{kind}");
+        } else {
+            assert_eq!(
+                actual,
+                vec![s("_INVALIDEVIDENCE"), s("NODE_UNAVAILABLE")],
+                "{kind}"
+            );
+        }
     }
 }
 

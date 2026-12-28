@@ -66,7 +66,10 @@ printf '%s\\000' "$PWD" "$PATH" "$HOME" "$TMPDIR" "$CODEX_API_FREE_POOL_ENV" "$O
         assert env["TMPDIR"] == cwd
         name = "status" if "--budget-only" in command else "plan"
         prefix = [str(neighbour)] if native else [str(interpreter), command[1]]
-        fixture["calls"][name] = dict(argv=prefix + command[3:], env=dict(env, TMPDIR="$work"),
+        recorded = dict(env, TMPDIR="$work")
+        if "OPENAI_FREE_POOL_KEY_FD" in recorded:
+            recorded["OPENAI_FREE_POOL_KEY_FD"] = "inherited"
+        fixture["calls"][name] = dict(argv=prefix + command[3:], env=recorded,
                                       prompt=Path(command[2]).read_bytes().decode("utf-8"),
                                       timeout=timeout)
         if outcome == "slow":

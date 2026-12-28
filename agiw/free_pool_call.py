@@ -183,6 +183,22 @@ def canon_project(name):
     return FOUR_PROJECTS.get(key) or FOUR_PROJECTS.get(key.replace("-", " "))
 
 
+def _screen_receipt_text(value):
+    if value is None or value is False:
+        return
+    text = str(value).strip()
+    if text and _contains_secret(text):
+        raise Refused("SECRET_VALUE_REFUSED", EXIT_GATE)
+
+
+def _drop_secret(value):
+    if isinstance(value, str) and _contains_secret(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _drop_secret(item) for key, item in value.items()}
+    return value
+
+
 def gate(names, text, meta):
     """Raise Refused unless the request may go to the free pool."""
     source = str(meta.get("source") or "").strip().lower()
@@ -190,6 +206,8 @@ def gate(names, text, meta):
         raise Refused("SOURCE_REFUSED", EXIT_GATE, reason="Linear, Notion or Granola content")
     if meta.get("security") or str(meta.get("kind") or "").lower() in _SECURITY_KINDS:
         raise Refused("SECURITY_REFUSED", EXIT_GATE, reason="security work stays off the free pool")
+    for key in ("source", "lane", "kind", "project"):
+        _screen_receipt_text(meta.get(key))
     for name in names:
         check_name(name)
     if text is not None:
@@ -755,7 +773,51 @@ def _read_env_file(path):
     return ""
 
 
+_KEY_FD_ENV = "OPENAI_FREE_POOL_KEY_FD"
+_KEY_FD_LIMIT = 4096
+
+
+def _read_inherited_key():
+    """Read the parent key from OPENAI_FREE_POOL_KEY_FD once, then close it.
+
+    A missing, bad, closed, empty or oversized descriptor yields "" so the
+    private key file is used exactly as when the variable is absent.
+    """
+    raw = os.environ.pop(_KEY_FD_ENV, None)
+    if raw is None or os.name == "nt":
+        return ""
+    fd = None
+    try:
+        fd = int(str(raw).strip())
+        if fd < 3:
+            fd = None
+            return ""
+        chunks = []
+        total = 0
+        while total <= _KEY_FD_LIMIT:
+            piece = os.read(fd, _KEY_FD_LIMIT + 1 - total)
+            if not piece:
+                break
+            chunks.append(piece)
+            total += len(piece)
+        data = b"".join(chunks)
+        if not data or total > _KEY_FD_LIMIT:
+            return ""
+        return data.decode("utf-8").strip()
+    except (OSError, TypeError, ValueError, UnicodeError):
+        return ""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _free_pool_key(machine):
+    inherited = _read_inherited_key()
+    if inherited:
+        return inherited
     if os.environ.get("OPENAI_FREE_POOL_API_KEY", "").strip():
         return os.environ["OPENAI_FREE_POOL_API_KEY"].strip()
     env_file = os.environ.get("CODEX_API_FREE_POOL_ENV") or machine.get("key_env_file") or DEFAULT_KEY_ENV_PATH
@@ -857,6 +919,8 @@ def output_text(data):
 
 def _base_row(cfg, machine, req, key):
     entry = cfg["models"][key]
+    for value in (machine["machine_id"], req["source"], req["lane"], req["kind"], req["project"]):
+        _screen_receipt_text(value)
     return {
         "at": utc_now().isoformat(),
         "utc_day": utc_day(),
@@ -951,8 +1015,11 @@ def call(cfg, machine, req):
 def _record_response(cfg, machine, req, key, reservation_id, route, data):
     incomplete = data.get("status") == "incomplete"
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    billing = data.get("billing") if isinstance(data.get("billing"), dict) else {}
-    payer = billing.get("payer")
+    billing = _drop_secret(data.get("billing") if isinstance(data.get("billing"), dict) else {})
+    payer = _drop_secret(billing.get("payer") if isinstance(billing, dict) else None)
+    resolved = _drop_secret(data.get("model"))
+    response_id = _drop_secret(data.get("id"))
+    service_tier = _drop_secret(data.get("service_tier"))
     total = usage.get("total_tokens")
     if not isinstance(total, int):
         total = req["est_in"] + req["max_out"]
@@ -962,23 +1029,23 @@ def _record_response(cfg, machine, req, key, reservation_id, route, data):
         req,
         key,
         reservation_id,
-        resolved=data.get("model"),
-        response_id=data.get("id"),
+        resolved=resolved,
+        response_id=response_id,
         total_tokens=total,
         input_tokens=usage.get("input_tokens"),
         output_tokens=usage.get("output_tokens"),
         payer=payer,
-        service_tier=data.get("service_tier"),
+        service_tier=service_tier,
         served_model_ok=_served_ok(cfg["models"][key], data.get("model")),
         outcome="INCOMPLETE" if incomplete else "COMPLETED",
     )
     text = output_text(data)
     result = {
         "status": "ok",
-        "model": data.get("model"),
+        "model": resolved,
         "model_key": key,
         "requested_model": cfg["models"][key].get("request_id", key),
-        "response_id": data.get("id"),
+        "response_id": response_id,
         "usage": usage,
         "payer": payer,
         "billing": billing,
@@ -991,7 +1058,7 @@ def _record_response(cfg, machine, req, key, reservation_id, route, data):
         payer = payer if payer != "openai" else "unlisted-snapshot"
     if payer != "openai":
         _append(os.path.join(machine["receipts_dir"], CREDIT_LEDGER_NAME), row)
-        disable_for_day(machine, key, {"response_id": data.get("id"), "source": req["source"], "lane": req["lane"]})
+        disable_for_day(machine, key, {"response_id": response_id, "source": req["source"], "lane": req["lane"]})
         result["status"] = "payer_refused"
         result["guard"] = f"billing.payer={payer}: {key} disabled until 00:00 UTC; stop this run"
         return EXIT_PAYER, result
@@ -1119,6 +1186,10 @@ def _budget_report(cfg, machine):
 
 def _record_external(cfg, machine, args):
     key = resolve_model(cfg, args.record[0])
+    source = args.source or "external-record"
+    lane = args.lane or "external-record"
+    for value in (machine["machine_id"], source, lane):
+        _screen_receipt_text(value)
     row = {
         "kind": "usage",
         "at": utc_now().isoformat(),
@@ -1127,8 +1198,8 @@ def _record_external(cfg, machine, args):
         "model": key,
         "group": cfg["models"][key]["group"],
         "total_tokens": int(args.record[1]),
-        "source": args.source or "external-record",
-        "lane": args.lane or "external-record",
+        "source": source,
+        "lane": lane,
         "entry_id": hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:16],
         "possibly_billed": True,
     }
@@ -1197,6 +1268,7 @@ def run(argv=None):
     meta = load_task_json(args.task_json)
     meta.setdefault("project", args.project)
     meta["source"] = meta.get("source") or args.source
+    meta["lane"] = args.lane
     meta["security"] = meta.get("security") or args.security
     if str(meta.get("kind") or "").lower() not in _SECURITY_KINDS:
         meta["kind"] = args.kind
