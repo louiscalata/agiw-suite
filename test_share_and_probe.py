@@ -794,8 +794,16 @@ class WindowsProbeScriptTests(unittest.TestCase):
 
     def test_only_the_ready_word_counts(self):
         for output in (
-            "READY", "ready", "  Ready\n", "READY.", "Ready!", '"READY"',
-            "**READY**", "`READY`", "\u2003'_ReAdY!_'\x1c", "**READY**.",
+            "READY",
+            "ready",
+            "  Ready\n",
+            "READY.",
+            "Ready!",
+            '"READY"',
+            "**READY**",
+            "`READY`",
+            "\u2003'_ReAdY!_'\x1c",
+            "**READY**.",
         ):
             with self.subTest(output=output):
                 _, value = self.run_probe(
