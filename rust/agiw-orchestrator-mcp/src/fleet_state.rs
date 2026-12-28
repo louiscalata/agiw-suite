@@ -253,6 +253,13 @@ pub fn identity_only(row: &Value) -> bool {
 // fleet_state.py: def _machine_state(fact, row, freshness)
 fn machine_state(fact: &mut Value, row: &Value, freshness: &str) {
     let code = field(row, "reasonCode");
+    if freshness != "fresh" || text(code) == Some("stale") {
+        for key in ["loadedCount", "busyCount"] {
+            if row.contains_key(key) {
+                evidence(fact).set(key, Null);
+            }
+        }
+    }
     let reason = if !row.truthy() || identity_only(row) {
         Value::string("host_not_measured")
     } else if freshness == "invalid_expiry" {

@@ -34,11 +34,37 @@ impl Default for EngineOptions {
     }
 }
 
+struct EngineLock {
+    file: File,
+    path: PathBuf,
+    pid: u32,
+}
+
+impl EngineLock {
+    fn current(&self) -> bool {
+        let (Ok(held), Ok(current)) = (self.file.metadata(), self.path.symlink_metadata()) else {
+            return false;
+        };
+        self.pid == std::process::id()
+            && held.is_file()
+            && (held.dev(), held.ino()) == (current.dev(), current.ino())
+    }
+}
+
+impl Drop for EngineLock {
+    fn drop(&mut self) {
+        // A child between fork and exec still has a copy of the descriptor.
+        if self.pid == std::process::id() {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     callback_owner: Option<ThreadId>,
     journal: Option<File>,
-    owner: Option<File>,
+    owner: Option<Arc<EngineLock>>,
     snapshot: Replay,
     progress: Option<Value>,
     size: usize,
@@ -62,12 +88,14 @@ const NOT_RESUMABLE: Refused = Refused {
 impl State {
     // eci_jobs.py: def _open(self)
     fn open(&mut self, dir: &Path, now: &Now) -> JobResult<()> {
+        let path = dir.join("engine.lock");
         let Ok(lock) = fs::create_dir_all(dir).and_then(|_| {
             OpenOptions::new()
                 .create(true)
                 .append(true)
                 .read(true)
-                .open(dir.join("engine.lock"))
+                .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
+                .open(&path)
         }) else {
             self.snapshot.problem = Some("The job state directory cannot be opened.");
             return Ok(());
@@ -76,9 +104,17 @@ impl State {
             self.snapshot.problem = Some("Another engine owns this job state directory.");
             return Ok(());
         }
-        self.owner = Some(lock);
+        self.owner = Some(Arc::new(EngineLock {
+            file: lock,
+            path,
+            pid: std::process::id(),
+        }));
+        self.check_owner();
+        if self.owner.is_none() {
+            return Ok(());
+        }
         let path = dir.join("jobs.jsonl");
-        let mut raw = match read_journal(&path) {
+        let raw = match read_journal(&path) {
             Ok(raw) => raw,
             Err(problem) => {
                 self.snapshot.problem = Some(problem);
@@ -98,14 +134,23 @@ impl State {
         self.journal = Some(file);
         self.size = raw.len();
         self.recovery = Some(Vec::new());
+        let staged = self.stage_recovery(raw, now);
+        // Leave staging mode even when replay or a recovery record failed.
+        let recovery = self.recovery.take().expect("staged recovery");
+        staged?;
+        if !recovery.is_empty() {
+            self.write(&recovery)?;
+        }
+        Ok(())
+    }
+
+    fn stage_recovery(&mut self, mut raw: Vec<u8>, now: &Now) -> JobResult<()> {
         if !raw.is_empty() && !raw.ends_with(b"\n") {
             self.write(b"\n")?;
             raw.push(b'\n');
         }
         self.snapshot = replay(&raw);
-        if self.snapshot.problem.is_some() {
-            return Ok(());
-        }
+        self.usable()?;
         if !self.snapshot.tail.is_empty() {
             self.repair(now)?;
         }
@@ -123,11 +168,15 @@ impl State {
         for (id, message) in pending {
             self.transition(now, &id, "interrupted", explanation(message))?;
         }
-        let recovery = self.recovery.take().expect("staged recovery");
-        if !recovery.is_empty() {
-            self.write(&recovery)?;
-        }
         Ok(())
+    }
+
+    fn check_owner(&mut self) {
+        if self.owner.as_ref().is_some_and(|lock| !lock.current()) {
+            self.journal = None;
+            self.owner = None;
+            self.snapshot.problem = Some("The job engine lock changed.");
+        }
     }
 
     // eci_jobs.py: def _write(self, payload)
@@ -140,10 +189,9 @@ impl State {
             recovery.extend_from_slice(payload);
             return Ok(());
         }
-        let stream = self
-            .journal
-            .as_mut()
-            .expect("TypeError: 'NoneType' object cannot be interpreted as an integer");
+        self.check_owner();
+        self.usable()?;
+        let stream = self.journal.as_mut().expect("open journal");
         if !matches!(stream.write(payload),Ok(n) if n==payload.len()) || stream.sync_all().is_err()
         {
             let message = "The job journal could not be written; job state is unknown.";
@@ -317,7 +365,7 @@ impl Engine {
         let directory = crate::bundle_nisi::pure_path(dir);
         let mut state = State::default();
         if let Err(error) = state.open(&directory, &options.now) {
-            if error.code != "journal_unavailable" {
+            if !matches!(error.code, "journal_unavailable" | "not_owner") {
                 return Err(JobError::new("RecursionError", error.message));
             }
         }
@@ -333,11 +381,24 @@ impl Engine {
     // eci_jobs.py: def __init__(self, state_dir, *, policy=CLOSED, **options)
     fn lock(&self) -> MutexGuard<'_, State> {
         let caller = thread::current().id();
-        self.ready
-            .wait_while(self.state.lock().unwrap(), |state| {
-                state.callback_owner.is_some_and(|owner| owner != caller)
+        let mut state = self
+            .state
+            .lock()
+            .and_then(|state| {
+                self.ready.wait_while(state, |state| {
+                    state.callback_owner.is_some_and(|owner| owner != caller)
+                })
             })
-            .unwrap()
+            .unwrap_or_else(|error| {
+                let mut state = error.into_inner();
+                *state = State::default();
+                state.snapshot.problem = Some("The job state is unknown.");
+                self.state.clear_poison();
+                self.ready.notify_all();
+                state
+            });
+        state.check_owner();
+        state
     }
 
     // eci_jobs.py: def __init__(self, state_dir, *, policy=CLOSED, **options) using threading.RLock
@@ -348,13 +409,19 @@ impl Engine {
     ) -> (MutexGuard<'a, State>, T) {
         let previous = state.callback_owner.replace(thread::current().id());
         drop(state);
-        let value = call();
+        let result = crate::catch_panic(call);
         let mut state = self.lock();
         state.callback_owner = previous;
         if previous.is_none() {
             self.ready.notify_all();
         }
-        (state, value)
+        match result {
+            Ok(value) => (state, value),
+            Err(panic) => {
+                drop(state);
+                std::panic::resume_unwind(panic)
+            }
+        }
     }
 
     // eci_jobs.py: def normalize_request(request, policy=CLOSED)
@@ -761,15 +828,27 @@ impl Engine {
 
     // eci_jobs.py: def run_next(self)
     pub fn run_next(&self) -> JobResult<Value> {
-        let _running = match self.running.try_lock() {
+        let running = match self.running.try_lock() {
             Err(TryLockError::WouldBlock) => {
                 return Err(Refused::new("busy", "A check is already running."))
             }
-            Err(TryLockError::Poisoned(_)) => panic!("run lock poisoned"),
+            // This mutex holds only the single-run permit.
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
             Ok(lock) => lock,
         };
+        let result = crate::catch_panic(|| self.run());
+        if result.is_err() {
+            self.close();
+        }
+        drop(running);
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    fn run(&self) -> JobResult<Value> {
         let now = &self.options.now;
         let clock = || frac(&Value::Float((self.options.clock)()));
+        // A concurrent close must not admit another engine during the runner.
+        let _owner;
         let (spec, started) = {
             let state = self.lock();
             state.usable()?;
@@ -779,6 +858,7 @@ impl Engine {
             else {
                 return Ok(Null);
             };
+            _owner = state.owner.clone();
             let id = id.as_str().expect("job id").to_owned();
             let job = job.clone();
             let (mut state, checked) = self.callback(state, || {
@@ -804,6 +884,7 @@ impl Engine {
                 Value::object(vec![("cancel_requested", Bool(false))]),
             )?;
             let (mut state, started) = self.callback(state, clock);
+            state.usable()?;
             state.progress = Some(Value::object(vec![
                 ("completed", num(0)),
                 ("planned", Null),
@@ -838,6 +919,7 @@ impl Engine {
             .and_then(|_| self.options.runner.as_ref().unwrap()(&spec, &should_stop, &progress));
         let mut state = self.lock();
         state.progress = None;
+        state.usable()?;
         if matches!(&result,Err(e) if e.class=="KeyboardInterrupt") {
             state.transition(
                 now,
@@ -857,8 +939,10 @@ impl Engine {
             );
         }
         let request = at(job, "request").clone();
+        let (state, expired) = self.callback(state, expired);
+        state.usable()?;
         let (mut state, (next, detail)) =
-            self.callback(state, || self.finish(&request, result, expired()));
+            self.callback(state, || self.finish(&request, result, expired));
         state.transition(now, id, next, detail)
     }
 

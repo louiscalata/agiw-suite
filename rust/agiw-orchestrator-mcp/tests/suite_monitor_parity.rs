@@ -826,6 +826,9 @@ fn surrogate_home_on_route_failure() {
 #[test]
 // suite_monitor.py: def collect_suite(now=None, config=None)
 fn surrogate_route_paths_and_labels() {
+    use agiw_orchestrator_mcp::eci_fast_check::values::{array, get};
+    use agiw_orchestrator_mcp::python_str::fsencode;
+
     let mut oracle = Oracle::new(SOURCE);
     let (mut rng, cases) = corpus(32);
     let root = agiw_orchestrator_mcp::python_str::fsdecode(oracle.home.as_os_str());
@@ -854,6 +857,7 @@ fn surrogate_route_paths_and_labels() {
             (root.clone() + "/" + &name, "routes".into()),
             (root.clone(), "routes".into()),
         ] {
+            let unencodable = fsencode(&home).is_err() || fsencode(&ledger).is_err();
             let cfg = Value::object(vec![
                 ("home", s(home)),
                 ("routes_ledger", s(ledger)),
@@ -888,6 +892,17 @@ fn surrogate_route_paths_and_labels() {
                 ],
                 Duration::from_secs(2),
             );
+            if unencodable {
+                let snapshot = result.as_ref().unwrap();
+                assert_eq!(array(get(snapshot, "lanes")).len(), 2);
+                let errors = array(get(snapshot, "errors"));
+                assert_eq!(errors.len(), 1);
+                assert_eq!(get(&errors[0], "lane"), &s("routes"));
+                assert_eq!(
+                    get(&errors[0], "error"),
+                    &s("UnicodeEncodeError: cannot encode route ledger path")
+                );
+            }
             check(&mut oracle, case, result, "", "");
         }
     }

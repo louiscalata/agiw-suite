@@ -769,3 +769,23 @@ print(json.dumps(dict(state=state,vm=vm,page=page,unit=unit,ps=groups is not Non
         assert!(names.len() <= 16 && names.iter().all(|s| (1..=60).contains(&s.chars().count())));
     }
 }
+
+#[test]
+fn panic_in_guard_refresh_exits_process() {
+    if std::env::var_os("AGIW_TEST_REFRESH_PANIC").is_some() {
+        let probes = Probes::new(ProbeOptions {
+            background: true,
+            statvfs: Box::new(|_| panic!("background probe")),
+            ..ProbeOptions::default()
+        });
+        probes.vm_free();
+        probes.settle(3.);
+        return;
+    }
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "panic_in_guard_refresh_exits_process"])
+        .env("AGIW_TEST_REFRESH_PANIC", "1")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}

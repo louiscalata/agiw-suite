@@ -672,3 +672,29 @@ for line in sys.stdin:
         &expected,
     )
 }
+
+#[test]
+fn panic_in_runner_exits_guard_and_fails_unconfirmed() {
+    let case = fixture("unload", "plain", "publisher/model");
+    let snapshot = get(&case, "before").clone();
+    let mut options = Options::new(
+        move || Ok(snapshot.clone()),
+        Runner::Injected(Box::new(|_, _| panic!("runner"))),
+    );
+    options.now = Box::new(|| 100.);
+    let control = ModelControl::new(options).unwrap();
+    let trace = Trace::default();
+    control
+        .request(
+            &s("unload"),
+            get(&case, "id"),
+            Some(guard(control.clone(), "plain", trace.clone())),
+            None,
+        )
+        .unwrap();
+    assert!(control.join(&Value::integer(4), None).unwrap());
+    let status = control.read();
+    assert_eq!(get(&status, "status"), &s("failed"));
+    assert_eq!(get(&status, "settlement"), &s("unconfirmed"));
+    assert_eq!(trace.lock().unwrap().last(), Some(&s("exit")));
+}

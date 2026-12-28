@@ -280,7 +280,11 @@ impl PeerLink {
                 return self.status(req);
             }
             "GET" => return self.get(req),
-            "POST" => return self.do_post(req),
+            // Pairing may have written trust data before unwinding.
+            "POST" => {
+                return crate::catch_panic(|| self.do_post(req))
+                    .unwrap_or_else(|_| std::process::exit(1))
+            }
             "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => empty(405),
             _ => builtin_error(&RequestError::unsupported(&req.method)),
         })
@@ -640,8 +644,12 @@ impl Drop for Running {
 }
 
 // peer_link.py: def process_request(self, request, client_address)
-fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
-    let server = Arc::new(Mutex::new(LinkServer::default()));
+fn serve(
+    link: &Arc<PeerLink>,
+    stop: &Stop,
+    listener: &TcpListener,
+    server: &Arc<Mutex<LinkServer>>,
+) {
     while !*stop.flag.lock().expect("stop flag") {
         let (stream, addr) = match listener.accept() {
             Ok(request) => request,
@@ -815,7 +823,7 @@ impl PeerLink {
             finished,
         };
         let sender = tx;
-        let launch = |name: &str, run: Worker| {
+        let launch = |name: &'static str, delay: Duration, run: Worker| {
             let stop = running.stop.clone();
             let link = running.link.clone();
             let done = sender.clone();
@@ -823,31 +831,44 @@ impl PeerLink {
                 .stack_size(http::THREAD_STACK)
                 .name(format!("agiw-peer-{name}"))
                 .spawn(move || {
-                    run(&link, &stop);
+                    run_worker(&link, &stop, name, delay, run);
                     drop(done);
                 })
                 .map(drop)
                 .map_err(|_| super::Error::new("RUNTIMEERROR", "can't start new thread"))
         };
+        let server = Arc::new(Mutex::new(LinkServer::default()));
         launch(
             "serve_forever",
-            Box::new(move |link, stop| serve(link, stop, listener)),
+            Duration::from_millis(100),
+            Box::new(move |link, stop| serve(link, stop, &listener, &server)),
         )?;
         launch(
             "_listen",
+            Duration::from_secs(1),
             Box::new(move |link, stop| listen(link, stop, &udp)),
         )?;
         launch(
             "_announce",
+            BEACON_INTERVAL,
             Box::new(move |link, stop| {
                 announce(link, stop, |data, target| {
                     let _ = outbound.send_to(data, target);
                 })
             }),
         )?;
-        launch("_poll", Box::new(poll))?;
+        launch("_poll", POLL_INTERVAL, Box::new(poll))?;
         Ok(running)
     }
 }
 
-type Worker = Box<dyn FnOnce(&Arc<PeerLink>, &Stop) + Send>;
+type Worker = Box<dyn Fn(&Arc<PeerLink>, &Stop) + Send>;
+
+fn run_worker(link: &Arc<PeerLink>, stop: &Stop, name: &str, delay: Duration, run: Worker) {
+    while crate::catch_panic(|| run(link, stop)).is_err() {
+        link.worker_failed(name);
+        if stop.wait(delay) {
+            break;
+        }
+    }
+}

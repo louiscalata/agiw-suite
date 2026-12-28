@@ -417,7 +417,7 @@ The `tests` modules check examples. The `verification` modules are optional Kani
 ## Differences from the Python server
 
 - `agiw-status` accepts Python 3.13’s aliases for UTF-8, UTF-8-SIG, UTF-16 and UTF-32 (including LE and BE), ASCII and Latin-1 in `PYTHONIOENCODING`. For other codecs, including Python’s `cp1252`, it exits with code 1, leaves stdout empty and reports `LookupError: unknown encoding: <name>` followed by CPython’s current thread and frame footer. The thread identifier comes from `pthread_self()`. Only the `namereplace` handler uses [Unicode 15.1 names](src/agiw_status_program/names.rs) from CPython’s `unicodedata` under the [Unicode license](UNICODE-LICENSE.txt).
-- Expected refusals keep their wire codes, including `INBOX_FULL` and `FILENOTFOUNDERROR`. A panic aborts the whole Rust program, even during a single HTTP request.
+- Expected refusals keep their wire codes, including `INBOX_FULL` and `FILENOTFOUNDERROR`. The monitor closes a failed request with HTTP 500 if a handler panics. A sampler panic invalidates the snapshot until a fresh sample is published.
 - The HTTP server logs requests to standard error and identifies itself as `agiw-orchestrator Python/3.13.18`. The version in this header is fixed. Request parsing errors can include an HTML body.
 - For a worker on the local network, Rust uses the authority from `urlsplit` for the `Host` header and extracts the connection host and port from it. Python’s `urllib.request` parses the address again.
 - With no caller configured, the orchestrator first looks for an executable `free-pool-call` beside itself. It uses `python3` on `PATH` for a free-pool script or a `.py` command supplied with `--gh`.

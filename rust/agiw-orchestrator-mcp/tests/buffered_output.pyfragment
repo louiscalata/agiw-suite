@@ -82,7 +82,10 @@ def run(command, mode, diagnostic, payload=None):
         folder = home / "receipts"
         if "--record" in command or "--prompt" in command:
             ledger = folder / "free-pool-usage-utcday.jsonl"
-            assert list(folder.iterdir()) == [ledger]
+            files = {ledger}
+            if "--prompt" in command:
+                files.add(folder / ".free-pool-plan.lock")
+            assert set(folder.iterdir()) == files
             rows = [json.loads(line) for line in ledger.read_bytes().splitlines()]
             kinds = ["usage"] if "--record" in command else ["reservation", "usage"]
             assert [row["kind"] for row in rows] == ([] if mode == "zero" else kinds)

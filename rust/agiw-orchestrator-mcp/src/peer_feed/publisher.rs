@@ -413,14 +413,22 @@ impl Worker {
                 return;
             }
             let snapshot = state.pending.take().expect("pending write");
-            state.busy_since = Some((self.clock)());
+            let Ok(started) = crate::catch_panic(|| (self.clock)()) else {
+                state.failure = Some(("unavailable", "publisher clock failed".into()));
+                self.cond.notify_all();
+                continue;
+            };
+            state.busy_since = Some(started);
             drop(state);
-            let result = (self.write)(&self.options, &snapshot);
+            let result = crate::catch_panic(|| {
+                (self.write)(&self.options, &snapshot)?;
+                Ok((self.clock)())
+            });
             state = self.state.lock().expect("publisher lock");
             state.busy_since = None;
-            match result {
-                Ok(()) => {
-                    state.last_ok = Some((self.clock)());
+            match result.unwrap_or_else(|_| Err(FeedError::new("RuntimeError", "write failed"))) {
+                Ok(at) => {
+                    state.last_ok = Some(at);
                     state.failure = None;
                 }
                 Err(e) => state.failure = Some(failure(&e)),

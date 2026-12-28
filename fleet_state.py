@@ -90,6 +90,10 @@ def _identity_only(row):
 
 def _machine_state(fact, row, freshness):
     """Apply the same producer-clock rules to host and extra-source facts."""
+    if row and (freshness != "fresh" or row.get("reasonCode") == "stale"):
+        for key in ("loadedCount", "busyCount"):
+            if key in row:
+                fact["evidence"][key] = None
     if not row or _identity_only(row):
         # Registry rows carry endpoint reachability and identity only; even a
         # legacy producer's "up" on such a row is not a host report.

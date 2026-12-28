@@ -251,7 +251,8 @@ impl PeerLink {
 
     // peer_link.py: def __init__(self, state_dir, host, name, status_provider, ...)
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("peer state")
+        // Pairing transactions share this lock. Never resume a partial update.
+        self.state.lock().unwrap_or_else(|_| std::process::exit(1))
     }
 
     // peer_link.py: def control_token(self)
@@ -443,7 +444,10 @@ impl PeerLink {
             std::thread::Builder::new()
                 .stack_size(crate::http::THREAD_STACK)
                 .spawn(move || {
-                    let _ = link.poll_peer(pin, seen);
+                    let node = pin.node.clone();
+                    if crate::catch_panic(|| link.poll_peer(pin, seen)).is_err() {
+                        link.lock().live.remove(&node);
+                    }
                     drop(done)
                 })
                 .map_err(|_| Error::new("RUNTIMEERROR", "can't start new thread"))?;
@@ -459,6 +463,14 @@ impl PeerLink {
     // peer_link.py: def _poll(self)
     pub fn record_poll_error(&self, error: Error) {
         self.lock().poll_error = Some(description(&error))
+    }
+
+    pub(super) fn worker_failed(&self, name: &str) {
+        let mut state = self.lock();
+        if name == "_poll" {
+            state.live.clear();
+        }
+        state.poll_error = Some(format!("{name}: worker failed").into());
     }
 
     // peer_link.py: def _poll_peer(self, node, pin, seen)

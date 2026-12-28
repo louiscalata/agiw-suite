@@ -1351,3 +1351,16 @@ fn reader_guards_and_repeat() {
     }
     oracle.finish();
 }
+
+#[test]
+fn panic_in_repair_settles_and_wakes_joiners() {
+    let root = Temp::new();
+    let mut options = scripted(&root.0);
+    options.l2_open = true;
+    let repair = r::OnlineCodeRepair::new(options);
+    for id in 1..=2 {
+        assert_eq!(field(&repair.request(), "operationId"), &i(id));
+        assert!(repair.join(5.));
+        assert_eq!(field(&repair.read(), "status"), &s("error"));
+    }
+}

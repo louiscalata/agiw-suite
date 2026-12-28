@@ -91,7 +91,13 @@ fn play(root: &Path, mode: &'static str) -> Value {
         let mut opts = options(root, number, &clock);
         let table = peers.clone();
         let trace = finishes.clone();
-        opts.transport = Arc::new(move |req| route(&table, mode, &trace, req));
+        let polls = AtomicU64::new(0);
+        opts.transport = Arc::new(move |req| {
+            if mode == "panic" && req.method == "GET" {
+                assert_ne!(polls.fetch_add(1, Ordering::Relaxed), 1);
+            }
+            route(&table, mode, &trace, req)
+        });
         let link = Arc::new(PeerLink::new(opts).expect("fixture link"));
         peers.lock().expect("peers").push(Arc::downgrade(&link));
         link
@@ -157,6 +163,16 @@ fn play(root: &Path, mode: &'static str) -> Value {
                 result.push(outcome(b.accept("", pin)))
             }
             result.push(Array(finishes.lock().expect("finish calls").clone()));
+            if mode == "panic" {
+                for known in [true, false, true] {
+                    a.poll_once().unwrap();
+                    let snapshot = a.snapshot(false).unwrap();
+                    let Some(Array(peers)) = snapshot.get("peers") else {
+                        panic!("peers")
+                    };
+                    assert_eq!(peers[0].get("status") != Some(&Null), known);
+                }
+            }
             if matches!(mode, "ok" | "lost") {
                 result.extend([
                     outcome(a.invite("two")),
@@ -748,4 +764,36 @@ fn malformed_invite_then_next_request() {
         p::process_request_thread(&link, hello.as_slice(), &mut out, ADDRESS).expect("request");
         assert!(out.starts_with(b"HTTP/1.0 200 OK\r\n"));
     }
+}
+
+#[test]
+fn panic_in_pairing_exits_process() {
+    if let Some(root) = std::env::var_os("AGIW_TEST_PAIR_PANIC") {
+        let mut opts = options(Path::new(&root), 1, &Arc::new(AtomicU64::new(0)));
+        opts.clock = Arc::new(|| panic!("pairing"));
+        let link = PeerLink::new(opts).unwrap();
+        let body = format!(r#"{{"node":"{TRUSTED}","host":"windows","name":"two","port":46002,"invite":"00000000000000000000000000000000"}}"#).into_bytes();
+        let _ = link.handle_request(&Request {
+            address: ADDRESS.into(),
+            port: 46001,
+            method: "POST".into(),
+            path: format!("{}/pair/notify", p::PREFIX),
+            headers: vec![("Content-Length".into(), body.len().to_string())],
+            body,
+            limit: 4096,
+        });
+        return;
+    }
+    let root = Temp::new();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "link::panic_in_pairing_exits_process"])
+        .env("AGIW_TEST_PAIR_PANIC", &root.0)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
+fn panic_in_peer_poll_drops_old_status_until_retry() {
+    play(&Temp::new().0, "panic");
 }

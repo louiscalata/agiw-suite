@@ -119,3 +119,33 @@ fn ok_notifier_does_not_call_debug() {
     done_rx.recv_timeout(Duration::from_secs(5)).expect("done");
     assert!(debug_rx.try_recv().is_err());
 }
+
+#[test]
+fn panicking_notifier_and_debug_release_slots() {
+    let (tx, rx) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    let bg = BackgroundNotifier::new(
+        Arc::new(move |title, _| match title {
+            "notify" => panic!("notifier"),
+            "debug" => Err("failed".into()),
+            _ => {
+                tx.send(()).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                Ok(())
+            }
+        }),
+        Arc::new(|_, _| panic!("debug")),
+    );
+    assert!(bg.call("notify", ""));
+    assert!(bg.call("debug", ""));
+    for _ in 0..2 {
+        poll_until_accepted(&bg, "retry", "");
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+}

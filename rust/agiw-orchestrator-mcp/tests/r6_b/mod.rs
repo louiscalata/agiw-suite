@@ -390,3 +390,30 @@ fn descriptors() {
     let data = fs::read_to_string(oracle.home.join("observed")).unwrap();
     assert_eq!(crate::json::loads_with_message(&data).unwrap(), expected);
 }
+
+#[test]
+fn peer_loops_retry_after_wait() {
+    let oracle = Oracle::new(SCRIPT);
+    let link = Arc::new(fixture(&oracle));
+    for name in ["serve_forever", "_listen", "_announce", "_poll"] {
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let delay = Duration::from_millis(10);
+        let start = Instant::now();
+        run_worker(
+            &link,
+            &Stop::default(),
+            name,
+            delay,
+            Box::new(move |_, _| {
+                assert_ne!(calls.fetch_add(1, Ordering::Relaxed), 0);
+            }),
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert!(start.elapsed() >= delay);
+        assert_eq!(
+            link.snapshot(false).unwrap().get("pollError"),
+            Some(&Value::string(format!("{name}: worker failed")))
+        );
+    }
+}

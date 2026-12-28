@@ -345,12 +345,15 @@ impl BundledComponents {
 
     // bundled_components.py: def _run_check(self)
     pub fn run_check(&self) {
-        let result = self.demo().unwrap_or_else(|| {
-            state(
-                "failed",
-                "Nisi self-check failed; the external router was not changed.",
-            )
-        });
+        let result = crate::catch_panic(|| self.demo())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                state(
+                    "failed",
+                    "Nisi self-check failed; the external router was not changed.",
+                )
+            });
         *self.check.lock().expect("check lock") = result;
     }
 

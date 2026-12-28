@@ -1557,3 +1557,47 @@ fn monitor_survives_bad_snapshot_get_loopback() {
         assert!(request("/api/snapshot").starts_with(b"HTTP/1.0 200 "));
     });
 }
+
+#[test]
+fn panic_in_handler_closes_response_and_releases_slot() {
+    let root = Temp::new();
+    let mut options = Options::new(&root.0);
+    options.suite = Arc::new(|_| panic!("private detail"));
+    let handler = Handler::new(0, SnapshotStore::new().into(), options);
+    let get = |path| {
+        handler
+            .dispatch("GET", path, &standard_headers(0), |_| None)
+            .unwrap()
+    };
+    for _ in 0..5 {
+        let response = get("/api/suite");
+        assert_eq!(response.status, 500);
+        assert!(response
+            .headers()
+            .contains(&("Connection".into(), "close".into())));
+        assert!(!String::from_utf8_lossy(&response.payload).contains("private detail"));
+    }
+    assert_eq!(get("/api/snapshot").status, 503);
+}
+
+#[test]
+fn panic_in_locked_read_discards_snapshot() {
+    let root = Temp::new();
+    let first = AtomicBool::new(true);
+    let store = Arc::new(
+        SnapshotStore::with_clock(move || {
+            assert!(!first.swap(false, Ordering::Relaxed));
+            10.
+        })
+        .with_retained_snapshot(Value::object(vec![("sampledAt", num(10))])),
+    );
+    let handler = Handler::new(0, store.clone(), Options::new(&root.0));
+    let get = || {
+        handler
+            .dispatch("GET", "/api/snapshot", &standard_headers(0), |_| None)
+            .unwrap()
+    };
+    assert_eq!(get().status, 500);
+    assert_eq!(store.latest().unwrap(), None);
+    assert_eq!(get().status, 503);
+}

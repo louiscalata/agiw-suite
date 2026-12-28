@@ -327,6 +327,15 @@ pub struct Response {
 }
 
 impl Response {
+    fn internal_error() -> Self {
+        Self::send_error(RequestError {
+            status: 500,
+            message: reason(500).into(),
+            explain: "Request failed",
+            head: false,
+        })
+    }
+
     // server.py: def reply(self, status, payload, mime)
     fn reply(status: u16, payload: impl Into<Vec<u8>>, mime: &'static str) -> Self {
         Self {
@@ -546,7 +555,7 @@ impl Handler {
                 let Some(repair) = self.owner_repair() else {
                     return Ok(Response::control_error(501, OWNER_ONLY));
                 };
-                let action = self.action.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let action = self.action.lock().expect("owner action").clone();
                 let diagnosis = match action {
                     Some(action) => self.diagnosis(&action)?,
                     None => repair.read()?,
@@ -622,10 +631,10 @@ impl Handler {
     ) -> model_control::Outcome<Value> {
         if !self.options.l2_open {
             let diagnosis = self.diagnosis(&action)?;
-            *self.action.lock().unwrap_or_else(PoisonError::into_inner) = Some(action);
+            *self.action.lock().expect("owner action") = Some(action);
             return Ok(diagnosis);
         }
-        *self.action.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.action.lock().expect("owner action") = None;
         request()
     }
 
@@ -841,11 +850,12 @@ impl Handler {
         read: impl FnOnce(usize) -> Option<Vec<u8>>,
         extend_deadline: Option<&mut dyn FnMut(Duration)>,
     ) -> model_control::Outcome<Response> {
-        match method {
+        crate::catch_panic(|| match method {
             "GET" => self.do_get(path, headers, extend_deadline),
             "POST" => self.do_post(path, headers, read),
             _ => Ok(Response::send_error(RequestError::unsupported(method))),
-        }
+        })
+        .unwrap_or_else(|_| Ok(Response::internal_error()))
     }
 
     // server.py: def stream(self)
@@ -869,6 +879,7 @@ impl Handler {
     }
 }
 
+// The count changes only by a single increment or decrement.
 struct Slots {
     free: Mutex<usize>,
     ready: Condvar,
@@ -1060,18 +1071,21 @@ impl MonitorServer {
             error: None,
             log_context: None,
         };
-        let response = match http::parse_request(&mut connection) {
-            Ok(request) => Some(
-                self.try_dispatch(
-                    &request.method,
-                    &request.path,
-                    &request.headers,
-                    |length| connection.exact(length),
-                    Some(&mut |duration| deadline.extend_deadline(duration)),
-                )
-                .map_err(|error| io::Error::other(error.code()))?,
-            ),
-            Err(error) => error.map(Response::send_error),
+        let response = match crate::catch_panic(|| http::parse_request(&mut connection)) {
+            Err(_) => Some(Response::internal_error()),
+            Ok(parsed) => match parsed {
+                Ok(request) => Some(
+                    self.try_dispatch(
+                        &request.method,
+                        &request.path,
+                        &request.headers,
+                        |length| connection.exact(length),
+                        Some(&mut |duration| deadline.extend_deadline(duration)),
+                    )
+                    .map_err(|error| io::Error::other(error.code()))?,
+                ),
+                Err(error) => error.map(Response::send_error),
+            },
         };
         if let Some(error) = connection.error.take() {
             return Err(error);

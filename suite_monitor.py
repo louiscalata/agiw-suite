@@ -145,6 +145,8 @@ def _ledger_routes(config, errors):
                     invalid += 1
                 else:
                     yield row
+    except UnicodeEncodeError:
+        errors.append({"lane": "routes", "error": "UnicodeEncodeError: cannot encode route ledger path"})
     except OSError:
         pass
     if invalid:

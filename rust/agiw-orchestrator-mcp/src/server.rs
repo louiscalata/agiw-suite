@@ -23,6 +23,7 @@ pub use peer::*;
 pub mod sample;
 pub use sample::sample;
 mod store;
+pub(crate) use store::expire_models;
 pub use store::SnapshotStore;
 
 pub const FULL_SAMPLE_MAX_AGE: f64 = 3.0;
@@ -264,10 +265,15 @@ pub fn host_liveness(machines: &[Value]) -> Outcome<Value> {
         let Some((_, limit)) = FRESH_SECONDS.into_iter().find(|(p, _)| *p == platform) else {
             continue;
         };
-        let limit = number(machine.get("freshForSeconds"))
-            .filter(|n| string(machine, "trust") != Some("local") && n.is_finite() && *n > 0.)
-            .unwrap_or(limit);
-        entry.set("freshForSeconds", Float(limit));
+        let limit = machine
+            .get("freshForSeconds")
+            .filter(|value| {
+                string(machine, "trust") != Some("local")
+                    && number(Some(value)).is_some_and(|n| n.is_finite() && n > 0.)
+            })
+            .cloned()
+            .unwrap_or(Float(limit));
+        entry.set("freshForSeconds", limit);
         table.set(PyStr::from(platform) + ":" + host, entry.clone());
         table.set(
             host,

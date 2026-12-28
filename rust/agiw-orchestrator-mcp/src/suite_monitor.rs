@@ -695,7 +695,13 @@ fn collect_with_frames(
     });
     let ledger = match route_path(config, home) {
         Ok(path) => File::open(path).ok(),
-        Err(e) if e.class == "UnicodeEncodeError" => None,
+        Err(e) if e.class == "UnicodeEncodeError" => {
+            errors.push(error_row(
+                "routes",
+                "UnicodeEncodeError: cannot encode route ledger path",
+            ));
+            None
+        }
         Err(e) => return Err(e),
     };
     let empty = json::PyStr::new();

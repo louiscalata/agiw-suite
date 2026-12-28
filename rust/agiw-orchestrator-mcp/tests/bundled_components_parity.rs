@@ -376,3 +376,25 @@ fn node_stat_error() {
     ]);
     assert_eq!(json::loads_with_message(output.trim()).unwrap(), actual);
 }
+
+#[test]
+fn panic_in_demo_allows_another_check() {
+    let owner = BundledComponents::new(
+        checkout::root(),
+        vec!["/bin/sh".into()],
+        Arc::new(|_, _, _, _| panic!("runner")),
+    );
+    for _ in 0..2 {
+        let mut started = false;
+        owner.request_check_with(|worker| {
+            started = true;
+            worker.run_check();
+            true
+        });
+        assert!(started);
+        assert_eq!(
+            owner.status().get("check").unwrap().get("state"),
+            Some(&V::string("failed"))
+        );
+    }
+}

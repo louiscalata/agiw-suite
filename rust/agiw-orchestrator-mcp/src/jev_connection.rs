@@ -424,10 +424,11 @@ impl JevConnection {
 
     // jev_connection.py: def _key_status(self) -> Credential | None
     fn key_status(&self) -> Option<Credential> {
-        match (self.helper_command)("status-revision", STATUS_TIMEOUT) {
-            Ok(result) => Some(key_status(result.as_ref())),
-            Err("TIMEOUTEXPIRED") => None,
-            Err(code) => panic!("unexpected helper error: {code}"),
+        // This callback runs under the association lock.
+        match crate::catch_panic(|| (self.helper_command)("status-revision", STATUS_TIMEOUT)) {
+            Ok(Ok(result)) => Some(key_status(result.as_ref())),
+            Ok(Err("TIMEOUTEXPIRED")) => None,
+            _ => Some(Credential::default()),
         }
     }
 
@@ -468,11 +469,11 @@ impl JevConnection {
                 return;
             }
         }
-        let state = match (self.helper_command)("check", CHECK_TIMEOUT) {
+        let state = crate::catch_panic(|| match (self.helper_command)("check", CHECK_TIMEOUT) {
             Ok(result) => check_state(result.as_ref()),
-            Err("TIMEOUTEXPIRED") => "error",
-            Err(code) => panic!("unexpected helper error: {code}"),
-        };
+            Err(_) => "error",
+        })
+        .unwrap_or("error");
         let mut inner = self.inner.lock().expect("Jev connection lock");
         inner.association.observe(self.key_status());
         inner.association.finish(revision, state);
@@ -484,6 +485,47 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
+
+    #[test]
+    fn panicking_helper_releases_check_and_lock() {
+        for command in ["status-revision", "check"] {
+            let connection = JevConnection {
+                inner: Arc::default(),
+                helper_command: Arc::new(move |cmd, _| {
+                    assert_ne!(cmd, command);
+                    Ok(Some(HelperOutput {
+                        returncode: 0,
+                        stdout: br#"{"available":true,"configured":true,"revision":"A"}"#.to_vec(),
+                    }))
+                }),
+            };
+            for _ in 0..2 {
+                let revision = connection
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .association
+                    .start_check(
+                        Some(Credential {
+                            state: CredentialState::Configured,
+                            revision: Some("A".into()),
+                        }),
+                        false,
+                    )
+                    .unwrap();
+                connection.run_probe(&revision);
+                let expected = if command == "check" {
+                    "error"
+                } else {
+                    "unavailable"
+                };
+                assert_eq!(
+                    connection.status().get("state"),
+                    Some(&Value::string(expected))
+                );
+            }
+        }
+    }
 
     #[test]
     // jev_connection.py: def _run_probe(self, revision: str) -> None

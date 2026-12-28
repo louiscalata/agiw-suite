@@ -796,8 +796,8 @@ fn registry_and_admission() {
 }
 
 // test_eci_jobs.py: def open(self, state=None, **changes)
-fn configured_engine(root: &Path) -> Engine {
-    let options = EngineOptions {
+fn configured_options(root: &Path) -> EngineOptions {
+    EngineOptions {
         policy: policy(),
         targets: Some(Arc::new(|| Ok(Array(vec![lane()])))),
         sample_sets: Value::object(vec![(
@@ -809,8 +809,11 @@ fn configured_engine(root: &Path) -> Engine {
         now: now(),
         plan_size: Arc::new(|_, n| Ok(n.clone())),
         ..EngineOptions::default()
-    };
-    Engine::new(root, options).unwrap()
+    }
+}
+
+fn configured_engine(root: &Path) -> Engine {
+    Engine::new(root, configured_options(root)).unwrap()
 }
 
 #[test]
@@ -1358,4 +1361,108 @@ fn journal_recovery_must_fit_before_writing() {
         assert!(fs::read(&path).unwrap() == raw);
         engine.close();
     }
+}
+
+#[test]
+fn journal_recovery_rechecks_ownership_before_flush() {
+    let dir = Temp::new();
+    let path = dir.0.join("jobs.jsonl");
+    let raw = entry_line(&queued()).0;
+    fs::write(&path, &raw).unwrap();
+    let root = dir.0.clone();
+    let mut options = configured_options(&root);
+    options.now = Arc::new(move || {
+        fs::rename(root.join("engine.lock"), root.join("old")).unwrap();
+        from_unix_seconds(0)
+    });
+    let engine = Engine::new(&dir.0, options).unwrap();
+    let status = engine.status().unwrap();
+    assert_eq!(at(&status, "owner"), &Bool(false));
+    assert_eq!(at(&status, "reason"), &s("The job engine lock changed."));
+    assert_eq!(fs::read(path).unwrap(), raw);
+}
+
+#[test]
+fn panic_in_gate_releases_callback_owner() {
+    let dir = Temp::new();
+    let mut engine = configured_engine(&dir.0);
+    engine.policy_mut().gate = Arc::new(|| panic!("gate"));
+    std::thread::scope(|scope| {
+        assert!(scope.spawn(|| engine.status()).join().is_err());
+    });
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        engine.close();
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(
+        at(&configured_engine(&dir.0).status().unwrap(), "owner"),
+        &Bool(true)
+    );
+}
+
+#[test]
+fn replaced_engine_lock_cannot_claim_ownership() {
+    let dir = Temp::new();
+    let engine = configured_engine(&dir.0);
+    let lock = dir.0.join("engine.lock");
+    fs::rename(&lock, dir.0.join("old")).unwrap();
+    let other = configured_engine(&dir.0);
+    assert_eq!(at(&other.status().unwrap(), "owner"), &Bool(true));
+    assert_eq!(at(&engine.status().unwrap(), "owner"), &Bool(false));
+    assert_eq!(engine.run_next().unwrap_err().code, "not_owner");
+    engine.close();
+    assert_eq!(
+        at(&configured_engine(&dir.0).status().unwrap(), "owner"),
+        &Bool(false)
+    );
+}
+
+#[test]
+fn engine_lock_stays_exclusive_until_runner_returns() {
+    let dir = Temp::new();
+    let acquired = Arc::new(AtomicBool::new(true));
+    let engine = Arc::new_cyclic(|weak: &Weak<Engine>| {
+        let current = weak.clone();
+        let acquired = acquired.clone();
+        let root = dir.0.clone();
+        let mut options = configured_options(&dir.0);
+        options.runner = Some(Arc::new(move |_, _, _| {
+            current.upgrade().unwrap().close();
+            let other = configured_engine(&root);
+            acquired.store(
+                at(&other.status().unwrap(), "owner").truthy(),
+                Ordering::SeqCst,
+            );
+            Ok(Null)
+        }));
+        Engine::new(&dir.0, options).unwrap()
+    });
+    let preview = engine.preview(&request()).unwrap();
+    engine.submit(&request(), &reviewed(&preview)).unwrap();
+    assert_eq!(engine.run_next().unwrap_err().code, "not_owner");
+    assert!(!acquired.load(Ordering::SeqCst));
+    assert_eq!(
+        at(&configured_engine(&dir.0).status().unwrap(), "owner"),
+        &Bool(true)
+    );
+}
+
+#[test]
+fn panic_in_runner_cannot_finish_job_or_keep_lock() {
+    let dir = Temp::new();
+    let mut options = configured_options(&dir.0);
+    options.runner = Some(Arc::new(|_, _, _| panic!("runner")));
+    let engine = Engine::new(&dir.0, options).unwrap();
+    let preview = engine.preview(&request()).unwrap();
+    engine.submit(&request(), &reviewed(&preview)).unwrap();
+    std::thread::scope(|scope| {
+        assert!(scope.spawn(|| engine.run_next()).join().is_err());
+    });
+    assert_eq!(at(&engine.status().unwrap(), "status"), &s("unknown"));
+    let reopened = configured_engine(&dir.0);
+    let job = reopened.job(text(at(&preview, "job_id"))).unwrap();
+    assert_eq!(at(&job, "state"), &s("interrupted"));
 }

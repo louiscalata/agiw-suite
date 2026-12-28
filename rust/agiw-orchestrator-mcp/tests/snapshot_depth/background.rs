@@ -26,11 +26,12 @@ use std::sync::{
 
 // server.py: def sample(store, stop, feed=None, ...)
 fn inventory() -> Value {
+    // Retained snapshots bypass publish. The read needs machines to rebuild liveness.
     let mut sample = json::loads_with_message(r#"{
         "sampledAt":2.0,"sources":[{"id":"lms-ps","state":"live"},{"id":"lmstudio-api","state":"live"}],
         "pipeline":{"status":"idle","pendingMarkerObserved":false,"pendingMarkerUnreadable":false,"recoveryRequired":false,"pipelines":[]},
         "onlineCodeMode":{"active":false,"runCounts":{"running":0,"queued":0,"unresolved":0}},
-        "activity":{"runs":[]},"components":[]
+        "activity":{"runs":[]},"components":[],"machines":[]
     }"#).unwrap();
     let rows = ["a", "b", "target"].map(|id| {
         Value::object(vec![

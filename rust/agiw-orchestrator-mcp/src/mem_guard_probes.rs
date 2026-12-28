@@ -817,11 +817,18 @@ impl Probes {
         let worker = std::thread::Builder::new()
             .name(format!("mem-guard-{key}"))
             .spawn(move || {
-                let value = probe(&probes);
-                let at = (probes.options.clock)();
-                let mut cache = probes.cache.lock().expect("probe cache");
-                *slot(&mut cache) = Some((at, value));
-                cache.pending.remove(key);
+                // Never keep serving cached safety readings after a failed refresh.
+                if crate::catch_panic(|| {
+                    let value = probe(&probes);
+                    let at = (probes.options.clock)();
+                    let mut cache = probes.cache.lock().expect("probe cache");
+                    *slot(&mut cache) = Some((at, value));
+                    cache.pending.remove(key);
+                })
+                .is_err()
+                {
+                    std::process::exit(1);
+                }
             });
         if worker.is_err() {
             self.cache.lock().expect("probe cache").pending.remove(key);
