@@ -99,8 +99,8 @@ struct OverviewScreen: View {
     private var visibleLanes: [Evidence.Reading] {
         let rows = needle.isEmpty ? evidence.lanes : evidence.lanes.filter(matches)
         return rows.enumerated().sorted { left, right in
-            let order = rank(left.element.state)
-            let other = rank(right.element.state)
+            let order = rank(left.element.displayState)
+            let other = rank(right.element.displayState)
             if order != other { return order < other }
             return left.offset < right.offset
         }.map(\.element)
@@ -150,21 +150,21 @@ struct OverviewScreen: View {
     }
 
     private func count(_ state: String) -> Int {
-        evidence.lanes.filter { $0.state == state }.count
+        evidence.lanes.filter { $0.displayState == state }.count
     }
 
     private func matches(_ lane: Evidence.Reading) -> Bool {
         let parent = lane.parentId.flatMap { id in evidence.machines.first { $0.id == id }?.label }
-        let fields = [lane.id, lane.label, lane.state, laneReading(lane), lane.reason, lane.fact.source, parent]
+        let fields = [lane.id, lane.label, lane.displayState, laneReading(lane), lane.reason, lane.fact.source, parent]
         return fields.compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(needle) }
     }
 
     private func laneReading(_ lane: Evidence.Reading) -> String {
-        var parts = [statusWord(lane.state)]
+        var parts = [lane.displayWord]
         if let reason = lane.reason, !reason.isEmpty, reason != "stale" {
             parts.append(reason.replacingOccurrences(of: "_", with: " "))
         }
-        if lane.state == "stale", let observed = lane.fact.observedAt, !observed.isEmpty {
+        if lane.displayState == "stale", let observed = lane.fact.observedAt, !observed.isEmpty {
             parts.append(observed)
         }
         if let age = lane.ageSeconds {
@@ -174,11 +174,11 @@ struct OverviewScreen: View {
     }
 
     private func spoken(_ lane: Evidence.Reading) -> String {
-        var parts = [lane.label, lane.id, statusWord(lane.state)]
+        var parts = [lane.label, lane.id, lane.displayWord]
         if let reason = lane.reason, !reason.isEmpty, reason != "stale" {
             parts.append(reason.replacingOccurrences(of: "_", with: " "))
         }
-        if lane.state == "stale", let observed = lane.fact.observedAt, !observed.isEmpty {
+        if lane.displayState == "stale", let observed = lane.fact.observedAt, !observed.isEmpty {
             parts.append("observed \(observed)")
         }
         if let age = lane.ageSeconds {
@@ -195,16 +195,6 @@ struct OverviewScreen: View {
         case "watch": return "Watch"
         case "tight": return "Tight"
         case "critical": return "Critical"
-        default: return "Unknown"
-        }
-    }
-
-    private func statusWord(_ state: String) -> String {
-        switch state {
-        case "endpoint answering": return "Answering"
-        case "endpoint unavailable": return "Unavailable"
-        case "stale": return "Stale"
-        case "unknown": return "Unknown"
         default: return "Unknown"
         }
     }

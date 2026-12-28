@@ -49,7 +49,7 @@ struct EvidenceInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Jaryo.gap) {
-                StatusLabel(title: reading.label, detail: reading.state)
+                StatusLabel(title: reading.label, detail: reading.displayWord)
                 LedgerRow(label: "Identity", value: reading.id)
                 LedgerRow(label: "Reason", value: reading.reason)
                 LedgerRow(label: "Source", value: reading.fact.source)

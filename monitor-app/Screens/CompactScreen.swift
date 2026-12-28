@@ -41,9 +41,9 @@ struct CompactScreen: View {
     }
 
     private var attentionTitle: String {
-        if lanes.contains(where: { $0.state == "endpoint unavailable" }) { return "Unavailable" }
+        if lanes.contains(where: { $0.displayState == "endpoint unavailable" }) { return "Unavailable" }
         if memoryWord != "Ok" && memoryWord != "Unknown" { return memoryWord }
-        if lanes.contains(where: { $0.state == "stale" }) || machines.contains(where: { $0.state == "stale" }) { return "Stale" }
+        if lanes.contains(where: { $0.displayState == "stale" }) || machines.contains(where: { $0.displayState == "stale" }) { return "Stale" }
         if !currentReasons.isEmpty {
             return "Memory reasons · " + currentReasons.map(\.text).joined(separator: ", ")
         }
@@ -101,18 +101,18 @@ struct CompactScreen: View {
 
     private var flaggedLanes: [Evidence.Reading] {
         unique(lanes).filter {
-            $0.state == "unknown" || $0.state == "stale" || $0.state == "endpoint unavailable"
+            $0.displayState == "unknown" || $0.displayState == "stale" || $0.displayState == "endpoint unavailable"
         }.sorted { $0.id < $1.id }
     }
 
     private var flaggedMachines: [Evidence.Reading] {
-        unique(machines).filter { $0.state == "unknown" || $0.state == "stale" }.sorted { $0.id < $1.id }
+        unique(machines).filter { $0.displayState == "unknown" || $0.displayState == "stale" }.sorted { $0.id < $1.id }
     }
 
     private var groupedMachines: [Evidence.Reading] {
         let parents = Set(lanes.compactMap(\.parentId))
         return unique(machines).filter {
-            parents.contains($0.id) || $0.state == "unknown" || $0.state == "stale"
+            parents.contains($0.id) || $0.displayState == "unknown" || $0.displayState == "stale"
         }.sorted { $0.id < $1.id }
     }
 
@@ -147,25 +147,14 @@ struct CompactScreen: View {
     }
 
     private static func readingValue(_ reading: Evidence.Reading, withNote: Bool) -> String {
-        var value = statusWord(reading.state)
+        var value = reading.displayWord
         if withNote, let extra = note(reading), value != "Answering", value != "Reported" {
             value += ", \(extra)"
         }
-        guard reading.state == "stale" else { return value }
+        guard reading.displayState == "stale" else { return value }
         let observed = reading.fact.observedAt.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown"
         let age = reading.ageSeconds.map { "\($0.formatted()) s" } ?? "Not measured"
         return "\(value), \(observed), \(age)"
-    }
-
-    private static func statusWord(_ state: String) -> String {
-        switch state {
-        case "endpoint answering": return "Answering"
-        case "endpoint unavailable": return "Unavailable"
-        case "stale": return "Stale"
-        case "reported": return "Reported"
-        case "unknown": return "Unknown"
-        default: return "Unknown"
-        }
     }
 
     private static func plain(_ text: String) -> String {

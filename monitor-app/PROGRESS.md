@@ -107,3 +107,7 @@ The two packaging scripts, tests that invoke them, loopback HTTP tests, GitHub A
 | 2026-12-22 | Python 3.13.18 ran 140 tests across the seven requested modules. 133 passed, 0 skipped and 7 hit loopback bind restrictions (15 errors including subtests). Those 7 passed separately with in-process socket pairs and mocked UDP. Bash 3.2.57 syntax and ShellCheck 0.11.0 passed both scripts. Ruff 0.17.4 lint and format checks passed all 7 changed Python files. |
 
 Real loopback exchanges, direct packaging runs, signing, installation and CI were **NOT_RUN** in this review. The task cache could not access its disk, the shared board was unavailable and Jev requires network access.
+
+## Native fleet readings
+
+2026-12-28 PST · Codex (GPT-6) reproduced the stale PC label, shared the full-sample display rule across Overview, Compact, Machines and the inspector, and extended EvidenceTests. The PC fixture showed Answering at 3 s and Stale at 3.01 s. Apple Swift 6.4.4 passed the app typecheck and all eight suites in both default and Swift 5 strict-concurrency modes. Live UI and observer checks were **NOT_RUN**.

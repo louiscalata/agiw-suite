@@ -38,9 +38,16 @@ struct EvidenceTests {
         expect(aged.fullFresh && aged.badge.text == "2/4", "local expiry independent of registry lanes")
         expect(aged.lanes.first?.state == "stale" && aged.lanes.first?.ageSeconds == 3.5, "original fact age")
         expect(aged.lanes.dropFirst().first?.state == "endpoint answering", "six-second lane still fresh")
-        expect(Evidence(snapshot: snapshot, now: now + 3).fullFresh, "inclusive full sample boundary")
+        let boundary = Evidence(snapshot: snapshot, now: now + 3)
+        expect(boundary.fullFresh, "inclusive full sample boundary")
+        expect(boundary.lanes.first?.displayWord == "Stale", "local fact expires first")
+        expect(boundary.lanes.first { $0.id == "registry:pc:fast" }?.displayWord == "Answering", "PC at boundary")
+        expect(boundary.machines.last?.displayWord == "Reported", "current peer report")
         let expired = Evidence(snapshot: snapshot, now: now + 3.01)
         expect(expired.badge.text == "stale" && !expired.inventoryKnown, "stale full sample")
+        let pc = expired.lanes.first { $0.id == "registry:pc:fast" }
+        expect(pc?.state == "endpoint answering" && pc?.displayWord == "Stale", "full sample expires before PC fact")
+        expect(expired.machines.last?.displayWord == "Stale", "full sample expires before peer report")
         expect(expired.memoryFresh && expired.busy == nil, "memory clock independent of full sample")
         expect(Evidence(snapshot: snapshot, now: now + 9).memoryLevel == "ok", "memory at ten seconds")
         expect(Evidence(snapshot: snapshot, now: now + 9.01).memoryLevel == nil, "memory older than ten seconds")
@@ -52,7 +59,10 @@ struct EvidenceTests {
         changed["fullSampledAt"] = now - 4
         expect(try sample(changed).badge.text == "stale", "overlay cannot renew full sample")
         changed.removeValue(forKey: "fullSampledAt")
-        expect(try sample(changed).freshness == .unknown, "missing full sample clock")
+        let undated = try sample(changed)
+        expect(undated.freshness == .unknown, "missing full sample clock")
+        expect(undated.lanes.allSatisfy { $0.displayWord == "Unknown" }, "undated lane readings")
+        expect(undated.machines.last?.displayWord == "Unknown", "undated peer report")
         changed = object
         changed["memory"] = ["level": "tight", "sampledAt": now - 10]
         expect(try sample(changed).badge.text == "3/4 tight", "ten-second memory boundary")
@@ -136,6 +146,7 @@ struct EvidenceTests {
         expect(details?.measuredContext == "512 of 8192 tokens" && details?.contextTokens == 4096,
                "measured context separate from configured size")
         expect(complete.complete && complete.answering == 0 && complete.badge.text == "0/1", "complete zero")
+        expect(complete.lanes.first?.displayWord == "Unavailable", "current unavailable endpoint")
         contract["registry"] = ["reason": "registry_invalid", "completeness": "unknown"]
         changed["fleetState"] = contract
         let partial = try sample(changed)
