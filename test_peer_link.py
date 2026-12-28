@@ -297,9 +297,9 @@ class RegistryIsolation(PeerLinkCase):
             self.assertEqual(first_loaded[PEER]["key"], b"a" * 32)
             self.assertEqual(pl.TrustStore(second).load()[PEER]["key"], b"b" * 32)
             with self.registry_for_directory(first):
-                first_generation = pl._gen_get(PEER)
+                first_generation = pl._gen_get(f"{pl.load_identity(first)}:{PEER}")
             with self.registry_for_directory(second):
-                second_generation = pl._gen_get(PEER)
+                second_generation = pl._gen_get(f"{pl.load_identity(second)}:{PEER}")
             self.assertNotEqual(first_generation, second_generation)
             self.assertIsNone(pl._gen_get(PEER), "unregistered direct reads stay in the per-test key")
             self.assertTrue(first_store.remove(PEER))
@@ -458,7 +458,7 @@ def as_windows(security, me=ME):
         mock.patch.object(pl, "_gen_get", FAKE_REGISTRY.get),
         mock.patch.object(pl, "_gen_set", FAKE_REGISTRY.__setitem__),
         mock.patch.object(pl, "_gen_delete", lambda node: FAKE_REGISTRY.pop(node, None)),
-        mock.patch.object(pl, "_gen_revoke_all", FAKE_REGISTRY.clear),
+        mock.patch.dict(sys.modules, {"winreg": WindowsSecurity.fake_winreg(FAKE_REGISTRY)[0]}),
         mock.patch.object(pl, "_win_unprotect", fake_unprotect),
         mock.patch.object(pl.subprocess, "run", return_value=mock.Mock(returncode=0)) as run,
     ):
@@ -1809,6 +1809,221 @@ class WindowsSecurity(PeerLinkCase):
         )
         return trusted, record
 
+    def test_windows_generations_are_local_to_each_identity(self):
+        second = self.folder / "second"
+        first_store, second_store = pl.TrustStore(self.folder), pl.TrustStore(second)
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            first, other = pl.load_identity(self.folder), pl.load_identity(second)
+            first_store.pin(PEER, "mac", "mac", b"a" * 32)
+            second_store.pin(PEER, "mac", "mac", b"b" * 32)
+            self.assertIn(PEER, first_store.load())
+            self.assertEqual(first_store.load()[PEER]["key"], b"a" * 32)
+            self.assertEqual(second_store.load()[PEER]["key"], b"b" * 32)
+            self.assertEqual(set(FAKE_REGISTRY), {f"{first}:{PEER}", f"{other}:{PEER}"})
+            first_store.remove(PEER)
+            self.assertEqual(second_store.load()[PEER]["key"], b"b" * 32)
+            first_store.pin(PEER, "mac", "mac", b"c" * 32)
+            with mock.patch.object(pl, "_unseal", side_effect=pl.LooseSecret("tampered")):
+                self.assertEqual(first_store.load(), {})
+            self.assertEqual(first_store.quarantined, [PEER])
+            self.assertEqual(set(FAKE_REGISTRY), {f"{other}:{PEER}"})
+            self.assertEqual(second_store.load()[PEER]["key"], b"b" * 32)
+
+    def test_windows_migrates_only_the_matching_legacy_pairing(self):
+        _, record = self.trust_record()
+        original = record.read_bytes()
+        other = self.folder / "second"
+        store = pl.TrustStore(self.folder)
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            local = pl.load_identity(self.folder)
+            pl.load_identity(other)
+            second = pl.TrustStore(other)
+            second.pin(PEER, "mac", "mac", b"b" * 32)
+            second.remove(PEER)
+            for failure in (PermissionError("unavailable"), None):
+                with mock.patch.object(pl, "_gen_set", side_effect=failure):
+                    self.assertEqual(store.load(), {})
+                self.assertEqual(record.read_bytes(), original)
+                self.assertEqual(FAKE_REGISTRY[PEER], "e" * 32)
+            self.assertEqual(store.load()[PEER]["key"], bytes.fromhex("ab" * 32))
+            self.assertEqual(FAKE_REGISTRY, {f"{local}:{PEER}": "e" * 32})
+            with mock.patch.object(pl, "_gen_get", wraps=pl._gen_get) as query:
+                self.assertIn(PEER, store.load())
+                query.assert_called_once_with(f"{local}:{PEER}")
+            store.remove(PEER)
+            record.write_bytes(original)
+            self.assertEqual(store.load(), {})
+
+    def test_windows_legacy_mismatch_does_not_revoke_another_folder(self):
+        _, record = self.trust_record()
+        FAKE_REGISTRY[PEER] = "f" * 32
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            pl.load_identity(self.folder)
+            self.assertEqual(pl.TrustStore(self.folder).load(), {})
+            self.assertFalse(record.exists())
+            self.assertEqual(FAKE_REGISTRY, {PEER: "f" * 32})
+
+    def test_windows_interrupted_migration_cannot_restore_revoked_trust(self):
+        _, record = self.trust_record()
+        original = record.read_bytes()
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            pl.load_identity(self.folder)
+            store = pl.TrustStore(self.folder)
+            with mock.patch.object(pl, "_gen_delete", side_effect=PermissionError("unavailable")):
+                self.assertEqual(store.load(), {})
+            self.assertEqual(record.read_bytes(), original)
+            self.assertIn(PEER, store.load())
+            store.remove(PEER)
+            record.write_bytes(original)
+            self.assertEqual(store.load(), {})
+            self.assertEqual(FAKE_REGISTRY, {})
+
+    def test_windows_nested_exposure_revokes_the_scoped_record(self):
+        store = pl.TrustStore(self.folder)
+        record = store.dir / f"{PEER}.json"
+        nested = self.folder / "other" / "nested"
+        nested.mkdir(parents=True)
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            store.pin(PEER, "mac", "mac", b"a" * 32)
+            original = record.read_bytes()
+            record.rename(nested / record.name)
+
+            def exposed(target):
+                return (ME, [ME, OTHER]) if target == str(nested / record.name) else (ME, [ME])
+
+            with mock.patch.object(pl, "_win_owner_and_allow_sids", exposed):
+                pl._win_retire_exposed(self.folder)
+            record.write_bytes(original)
+            self.assertEqual(store.load(), {})
+
+    def test_windows_remove_with_missing_primary_still_revokes(self):
+        store = pl.TrustStore(self.folder)
+        record = store.dir / f"{PEER}.json"
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            store.pin(PEER, "mac", "mac", b"a" * 32)
+            original = record.read_bytes()
+            (self.folder / pl.IDENTITY_FILE).unlink()
+            store.remove(PEER)
+            pl.restore_identity(self.folder)
+            record.write_bytes(original)
+            self.assertEqual(store.load(), {})
+
+    def test_windows_unpair_unreadable_by_uuid(self):
+        with as_windows(mock.Mock(return_value=(ME, [ME]))), mock.patch.object(pl, "_http") as send:
+            link = pl.PeerLink(self.folder, "windows", "pc", lambda: {})
+            link.store.pin(PEER, "mac", "mac", b"a" * 32)
+            record = link.store.dir / f"{PEER}.json"
+            original = record.read_bytes()
+            link._seen[PEER] = {"name": "mac", "host": "mac"}
+            with mock.patch.object(pl, "_win_unprotect", side_effect=OSError("profile unavailable")):
+                with self.assertRaises(LookupError):
+                    link.unpair("mac")
+                self.assertIn(PEER, link.store.unreadable)
+                peer = {"node": PEER, "name": "mac"}
+                link._inbound[PEER] = {"peer": peer}
+                link._outbound["pending"] = {"peer": peer, "expires": 1}
+                hint = f"agiw unpair {PEER}"
+                with self.subTest("snapshot"):
+                    self.assertIn(hint, link.snapshot()["peers"][0]["error"])
+                with self.subTest("invite"), self.assertRaisesRegex(PermissionError, hint):
+                    link.invite("mac")
+                with self.subTest("accept"), self.assertRaisesRegex(PermissionError, hint):
+                    link.accept("mac", "123456")
+                self.assertEqual(link.unpair(PEER), {"unpaired": PEER})
+                self.assertEqual(link._pair_epoch[PEER], 1)
+                self.assertFalse(link._inbound or link._outbound)
+                self.assertFalse(record.exists())
+                self.assertFalse(FAKE_REGISTRY)
+            send.assert_not_called()
+            record.write_bytes(original)
+            self.assertEqual(link.trusted(), {})
+            link.store.pin(PEER, "mac", "mac", b"b" * 32)
+            self.assertIn(PEER, link.store.load())
+
+    def test_windows_revocation_with_damaged_identity(self):
+        for operation in ("remove", "quarantine", "restore"):
+            for both in (False, True):
+                with self.subTest(operation=operation, both=both):
+                    self.check_damaged_identity(operation, both)
+
+    def check_damaged_identity(self, operation, both):
+        from agiw import cli
+
+        FAKE_REGISTRY.clear()
+        state = self.folder / f"{operation}-{both}"
+        store = pl.TrustStore(state)
+        record = store.dir / f"{PEER}.json"
+        primary, backup = state / pl.IDENTITY_FILE, state / pl.IDENTITY_BACKUP
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            local = pl.load_identity(state)
+            store.pin(PEER, "mac", "mac", b"a" * 32)
+        original, identity = record.read_bytes(), backup.read_bytes()
+        primary.write_bytes(b"{")
+        if both:
+            backup.write_bytes(b"{")
+        # Keep unrelated peers, and other local identities when the backup identifies ours.
+        keep = {f"{PEER}:{local}": "f" * 32}
+        if not both:
+            keep[f"{pl.uuidlib.uuid4()}:{PEER}"] = "d" * 32
+        FAKE_REGISTRY.update(keep)
+        FAKE_REGISTRY[PEER] = FAKE_REGISTRY[f"{local}:{PEER}"]
+
+        def exposed(path):
+            return (ME, [ME, OTHER]) if path == str(record) else (ME, [ME])
+
+        with as_windows(exposed), mock.patch.object(cli, "hold_state_lock"):
+            args = mock.Mock(state_dir=state)
+            if operation == "remove":
+                self.assertTrue(store.remove(PEER))
+            elif operation == "quarantine":
+                pl._win_retire_exposed(state)
+            elif both:
+                with self.assertRaisesRegex(cli.CliError, "neither"):
+                    cli.cmd_restore_identity(args, mock.Mock())
+                self.assertEqual(primary.read_bytes(), b"{")
+            if operation != "restore":
+                self.assertFalse(record.exists())
+                self.assertEqual(FAKE_REGISTRY, keep)
+            if both:
+                backup.write_bytes(identity)
+            self.assertEqual(cli.cmd_restore_identity(args, mock.Mock()), 0)
+            self.assertEqual(pl.load_identity(state), local)
+            self.assertFalse(record.exists())
+            self.assertEqual(FAKE_REGISTRY, keep)
+        record.write_bytes(original)
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            self.assertEqual(store.load(), {})
+
+    def test_windows_dpapi_failure_preserves_pairing_until_retry(self):
+        import ctypes
+
+        record = self.folder / "trusted" / f"{PEER}.json"
+        unprotect = pl._win_unprotect
+        crypt = mock.Mock()
+        crypt.CryptUnprotectData.return_value = False
+        with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            link = pl.PeerLink(self.folder, "windows", "pc", lambda: {})
+            store = link.store
+            store.pin(PEER, "mac", "mac", b"a" * 32)
+            original, registry = record.read_bytes(), FAKE_REGISTRY.copy()
+            with (
+                mock.patch.object(pl, "_win_api", return_value=(ctypes, None, None, None)),
+                mock.patch.object(pl, "_win_crypt32", [crypt]),
+                mock.patch.object(pl, "_win_unprotect", unprotect),
+            ):
+                self.assertEqual(store.load(), {})
+                crypt.CryptUnprotectData.assert_called_once()
+                self.assertTrue(record.exists())
+                self.assertFalse(store.quarantined)
+                row = link.snapshot()["peers"][0]
+                self.assertEqual(row["state"], "unknown")
+                self.assertIsNone(row["paired"])
+                with self.assertRaises(PermissionError):
+                    store.pin(PEER, "mac", "mac", b"b" * 32)
+            self.assertEqual(record.read_bytes(), original)
+            self.assertEqual(FAKE_REGISTRY, registry)
+            self.assertEqual(store.load()[PEER]["key"], b"a" * 32)
+
     def test_owner_rights_preserves_tokens_trust_and_generations(self):
         private = mock.Mock(return_value=(ME, [ME, "S-1-3-4", pl._SYSTEM_SID, pl._ADMINS_SID]))
         store = pl.TrustStore(self.folder)
@@ -1816,7 +2031,8 @@ class WindowsSecurity(PeerLinkCase):
             self.assertEqual(pl.load_control_token(self.folder), self.token)
             store.pin(PEER, "pc", "windows", b"k" * 32)
             record = self.folder / "trusted" / f"{PEER}.json"
-            stored, generation = record.read_bytes(), FAKE_REGISTRY[PEER]
+            name = f"{pl.load_identity(self.folder)}:{PEER}"
+            stored, generation = record.read_bytes(), FAKE_REGISTRY[name]
             for _ in range(2):
                 self.assertEqual(store.load()[PEER]["key"], b"k" * 32)
                 self.assertEqual(pl.load_control_token(self.folder), self.token)
@@ -1825,7 +2041,7 @@ class WindowsSecurity(PeerLinkCase):
             self.assertEqual(store.load()[PEER]["key"], b"k" * 32)
             revoke.assert_not_called()
             self.assertEqual(record.read_bytes(), stored)
-            self.assertEqual(FAKE_REGISTRY[PEER], generation)
+            self.assertEqual(FAKE_REGISTRY[name], generation)
             self.assertFalse(store.quarantined)
 
     def test_owner_rights_requires_the_current_account_to_own_the_object(self):
@@ -2173,6 +2389,7 @@ class WindowsSecurity(PeerLinkCase):
             json.dumps({**PEER_RECORD_PLAIN, "linkKey": sealed("ab" * 32 + ":" + "f" * 32, "agiw-peer link " + PEER)})
         )
         with as_windows(mock.Mock(return_value=(ME, [ME]))):
+            pl.load_identity(self.folder)
             self.assertIn(PEER, store.load())
 
     def test_windows_unsealed_or_foreign_sealed_token_is_never_used(self):
@@ -2225,7 +2442,7 @@ class WindowsSecurity(PeerLinkCase):
         with as_windows(private):
             self.assertEqual(store.load(), {}, "superseded generation")
         self.assertTrue(any(".quarantined-" in n for n in os.listdir(self.folder / "trusted")))
-        self.assertNotIn(PEER, FAKE_REGISTRY, "quarantine revoked the generation too")
+        self.assertEqual(FAKE_REGISTRY, {}, "quarantine revoked the generation too")
         self.assertNotEqual(fresh, original)
 
     def test_windows_record_hidden_under_another_name_is_revoked_by_a_widened_folder(self):
@@ -2274,7 +2491,7 @@ class WindowsSecurity(PeerLinkCase):
                 self.assertEqual(store.load(), {})
                 self.assertEqual(store.registry_error, "PermissionError")
             self.assertTrue((self.folder / "trusted" / f"{PEER}.json").exists(), "not quarantined")
-            self.assertIn(PEER, FAKE_REGISTRY, "not revoked")
+            self.assertIn(f"{pl.load_identity(self.folder)}:{PEER}", FAKE_REGISTRY, "not revoked")
             self.assertIn(PEER, store.load(), "trusted again once the registry answers")
 
     def test_windows_stale_load_cannot_revoke_a_newer_pairing(self):
@@ -2307,7 +2524,8 @@ class WindowsSecurity(PeerLinkCase):
             other.join(5)
             self.assertEqual(store.load()[PEER]["key"], b"n" * 32, "the newer pairing survived")
 
-    def fake_winreg(self, values, fail_after=None, error=None):
+    @staticmethod
+    def fake_winreg(values, fail_after=None, error=None):
         """A winreg stand-in: EnumValue(key, 0) returns the first remaining value, or raises OSError
         winerror 259 when none are left, or `error` once `fail_after` values were deleted."""
         deleted = []
@@ -2319,14 +2537,14 @@ class WindowsSecurity(PeerLinkCase):
             def __exit__(self, *exc):
                 return False
 
-        def enum_value(_key, _index):
+        def enum_value(_key, index):
             if fail_after is not None and len(deleted) >= fail_after:
                 raise error
-            if not values:
+            if index >= len(values):
                 exc = OSError("no more data")
                 exc.winerror = 259
                 raise exc
-            return (next(iter(values)), "x" * 32, 1)
+            return (list(values)[index], "x" * 32, 1)
 
         def delete_value(_key, name):
             values.pop(name)
@@ -2586,7 +2804,8 @@ class RepinGeneration(PeerLinkCase):
             real = pl._write_private
 
             def revoked_first(path, text):
-                pl._gen_delete(PEER)  # another process unpairs between the check and the write
+                # Another process unpairs between the check and the write.
+                pl._gen_delete(f"{pl.load_identity(self.state)}:{PEER}")
                 real(path, text)
 
             with mock.patch.object(pl, "_write_private", revoked_first):

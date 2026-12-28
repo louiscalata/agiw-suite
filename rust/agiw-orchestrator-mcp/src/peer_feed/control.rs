@@ -180,12 +180,10 @@ pub fn control_get_with(
     let provided = hello.get("proof").map_or_else(PyStr::new, |value| {
         crate::mem_guard_common::py_unicode(Some(value))
     });
-    let provided = provided.as_str().filter(|s| s.is_ascii()).ok_or_else(|| {
-        FeedError::new(
-            "TypeError",
-            "comparing strings with non-ASCII characters is not supported",
-        )
-    })?;
+    let provided = provided
+        .as_str()
+        .filter(|s| s.is_ascii())
+        .ok_or_else(|| unavailable(UNPROVEN))?;
     if !compare_digest(
         provided.as_bytes(),
         proof(secret, &format!("agiw-control server\n{nc}\n{ns}")).as_bytes(),

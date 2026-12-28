@@ -1601,6 +1601,16 @@ class ObserverToken(unittest.TestCase):
         self.fixture_port = listener.port
         return listener
 
+    def test_non_ascii_server_proof_stops_before_disclosure(self):
+        hello = peer_link.canonical({"ns": "b" * 32, "proof": "é"})
+        with (
+            mock.patch.object(peer_feed, "_observer_token", return_value="a" * 64),
+            mock.patch.object(peer_link, "_http", return_value=(200, {}, hello)) as send,
+        ):
+            with self.assertRaises(peer_feed.LinkUnavailable):
+                peer_feed._control_get(self.dir, 0, "/control/peers")
+            send.assert_called_once()
+
     def test_only_the_current_loopback_fixture_can_receive_http(self):
         send = mock.Mock()
         for host, port in (("127.0.0.1", 50002), ("127.0.0.2", 50001)):

@@ -9,7 +9,7 @@ import peer_link as p
 
 home = Path(sys.argv[2])
 node = "11111111-2222-4333-8444-555555555555"
-p.os = SimpleNamespace(name="nt", path=os.path, scandir=os.scandir, unlink=os.unlink, replace=os.replace)
+p.os = SimpleNamespace(name="nt", path=os.path, lstat=os.lstat, scandir=os.scandir, unlink=os.unlink, replace=os.replace)
 p._win_current_sid = lambda: "self"
 p._win_system_dir = lambda: "system"
 p._win_protect = lambda data, entropy: entropy + b"/" + data
@@ -29,7 +29,7 @@ def query(key, name):
 def enum(key, index):
     if style == "blocked":
         raise PermissionError("unreadable")
-    if not values:
+    if index >= len(values):
         exc = OSError()
         exc.winerror = 259
         raise exc

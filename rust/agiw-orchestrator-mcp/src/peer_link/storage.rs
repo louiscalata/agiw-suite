@@ -575,7 +575,7 @@ fn identity_or_none(path: &Path) -> Result<Option<(String, String)>, Error> {
 }
 
 // peer_link.py: def _identity_or_damaged(path)
-fn identity_or_damaged(path: &Path) -> Result<Option<(String, String)>, Error> {
+pub(super) fn identity_or_damaged(path: &Path) -> Result<Option<(String, String)>, Error> {
     match identity_or_none(path) {
         Err(error) if error.code == "IDENTITYDAMAGED" => Ok(None),
         result => result,

@@ -31,11 +31,11 @@ impl Registry for Fixture {
         Ok(())
     }
     // peer_link.py: def _gen_revoke_all()
-    fn first(&mut self) -> Result<Option<String>, Error> {
+    fn name_at(&mut self, index: usize) -> Result<Option<String>, Error> {
         if self.style == "blocked" {
             return Err(Error::new("PERMISSIONERROR", "unreadable"));
         }
-        Ok(self.values.keys().next().cloned())
+        Ok(self.values.keys().nth(index).cloned())
     }
     // peer_link.py: def _gen_delete(node)
     fn delete(&mut self, node: &str) -> Result<(), Error> {
@@ -281,4 +281,64 @@ fn sealed_values() {
     for (i, (a, b)) in expected.into_iter().zip(actual).enumerate() {
         assert_eq!(a, b, "sealing case {i}")
     }
+}
+
+#[test]
+fn quarantine_revokes_only_the_local_generation() {
+    let home = Temp::new();
+    let local = "22222222-2222-4222-8222-222222222222";
+    let folder = home.0.join("other/nested");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(home.0.join("identity.json"), "{").unwrap();
+    fs::write(
+        home.0.join("identity.backup.json"),
+        format!(r#"{{"nodeUuid":"{local}"}}"#),
+    )
+    .unwrap();
+    fs::write(folder.join(format!("{NODE}.json")), []).unwrap();
+    let mut backend = Fixture {
+        style: "exposed",
+        ..Fixture::default()
+    };
+    let name = format!("{local}:{NODE}");
+    gen_set(&mut backend, &name, &"a".repeat(32)).unwrap();
+    gen_set(&mut backend, NODE, &"b".repeat(32)).unwrap();
+    retire_exposed(&mut backend, "self", &home.0, false).unwrap();
+    assert_eq!(gen_get(&mut backend, &name).unwrap(), None);
+    assert_eq!(gen_get(&mut backend, NODE).unwrap(), Some("b".repeat(32)));
+}
+
+#[test]
+fn quarantine_without_identity_revokes_only_this_peer() {
+    let home = Temp::new();
+    let record = home.0.join(format!("{NODE}.json"));
+    fs::write(&record, []).unwrap();
+    fs::write(home.0.join("identity.json"), "{").unwrap();
+    fs::write(home.0.join("identity.backup.json"), "{").unwrap();
+    let mut backend = Fixture {
+        root: home.0.clone(),
+        style: "exposed",
+        ..Fixture::default()
+    };
+    let local = "22222222-2222-4222-8222-222222222222";
+    let other = format!("{NODE}:{local}");
+    for name in [&other, &format!("{local}:{NODE}"), NODE] {
+        gen_set(&mut backend, name, &"a".repeat(32)).unwrap();
+    }
+    Directories::default()
+        .restrict_dir(&mut backend, "self", &home.0, 0)
+        .unwrap();
+    assert!(!record.exists());
+    assert_eq!(backend.values.len(), 1);
+    assert!(backend.values.contains_key(&other));
+}
+
+#[test]
+fn unseal_preserves_temporary_errors() {
+    let stored = Value::string(seal("fixture", "link", protect).unwrap());
+    let failure = unseal(&stored, "link", |_, _| {
+        Err(Error::new("PERMISSIONERROR", "unavailable"))
+    });
+    assert_eq!(failure.unwrap_err().code, "PERMISSIONERROR");
+    assert_eq!(unseal(&stored, "link", unprotect).unwrap(), "fixture");
 }
