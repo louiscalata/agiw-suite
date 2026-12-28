@@ -9,6 +9,7 @@ import java.security.KeyStore;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -25,6 +26,18 @@ public final class ClientTest {
         gate.cancel();
         check(!gate.accepts(second), "cancelled reply dropped");
         check(!gate.accepts(0), "zero token");
+        ReadGate bound = new ReadGate();
+        int hostA = bound.begin("https://a.example/");
+        check(bound.accepts(hostA, "https://a.example/"), "reply matches the address that started the read");
+        bound.addressChanged("https://b.example/");
+        check(!bound.accepts(hostA, "https://a.example/"), "address change drops the earlier reply");
+        check(!bound.accepts(hostA, "https://b.example/"), "address change does not keep the old token");
+        check(bound.cleared().process.equals("UNKNOWN") && bound.cleared().detail.equals("Address changed"),
+                "address change clears the displayed sample");
+        int hostB = bound.begin("https://b.example/");
+        check(bound.accepts(hostB, "https://b.example/"), "a new read binds the new address");
+        check(!ReadGate.changed("https://b.example/", " https://b.example/ "), "trim does not count as a change");
+        check(ReadGate.changed("https://b.example/", "https://c.example/"), "a different host is a change");
 
         ObserverClient client = new ObserverClient();
         ObserverClient.Result clear = client.getSnapshot(URI.create("http://127.0.0.1:9/api/snapshot"), 500);
@@ -180,6 +193,53 @@ public final class ClientTest {
             check(!dropped.ok() && dropped.body().isEmpty(), "fixture disconnect " + dropped.detail());
             check(!dropped.detail().equals("Cleartext is not used"), "disconnect is not a policy refusal");
 
+            fixture.mode = "slow";
+            fixture.delayMs = 2000;
+            ObserverClient delayed = new ObserverClient(fixture.trust);
+            long slowStarted = System.nanoTime();
+            ObserverClient.Result slow = delayed.getSnapshot(fixture.base, 400);
+            long slowMs = (System.nanoTime() - slowStarted) / 1_000_000L;
+            check(!slow.ok() && slow.detail().equals("Observer did not answer"), "slow observer misses the deadline " + slow.detail());
+            check(slowMs < 1500L, "whole request ends near the deadline " + slowMs);
+
+            fixture.mode = "drip";
+            fixture.delayMs = 150;
+            fixture.body = "{\"schemaVersion\":1,\"observedAt\":\"" + Instant.now()
+                    + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]}}";
+            long dripStarted = System.nanoTime();
+            ObserverClient.Result drip = delayed.getSnapshot(fixture.base, 400);
+            long dripMs = (System.nanoTime() - dripStarted) / 1_000_000L;
+            check(!drip.ok(), "dripped body misses the whole-request deadline " + drip.detail());
+            check(dripMs < 1500L, "drip does not reset the deadline on each read " + dripMs);
+
+            fixture.mode = "slow";
+            fixture.delayMs = 2500;
+            ObserverClient cancellable = new ObserverClient(fixture.trust);
+            final ObserverClient.Result[] cancelled = new ObserverClient.Result[1];
+            Thread reader = new Thread(() -> cancelled[0] = cancellable.getSnapshot(fixture.base, 4000), "agiw-cancel");
+            long cancelStarted = System.nanoTime();
+            reader.start();
+            Thread.sleep(120L);
+            long callStarted = System.nanoTime();
+            cancellable.cancel();
+            long callMs = (System.nanoTime() - callStarted) / 1_000_000L;
+            reader.join(1500L);
+            long cancelMs = (System.nanoTime() - cancelStarted) / 1_000_000L;
+            check(callMs < 200L, "cancel returns before disconnect finishes " + callMs);
+            check(!reader.isAlive(), "cancel stops the active read");
+            check(cancelled[0] != null && !cancelled[0].ok(), "cancelled read is not a sample");
+            check(cancelMs < 1500L, "cancel does not wait out the slow observer " + cancelMs);
+            try {
+                cancellable.cancel();
+            } catch (RuntimeException ex) {
+                throw new AssertionError("cancel does not throw", ex);
+            }
+            fixture.mode = "body";
+            fixture.delayMs = 0;
+            fixture.body = "{\"schemaVersion\":1,\"observedAt\":\"" + Instant.now()
+                    + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]}}";
+            check(cancellable.getSnapshot(fixture.base, 2000).ok(), "a later read works after cancel");
+
             Fixture wrongHost = Fixture.start(false);
             try {
                 ObserverClient named = new ObserverClient(wrongHost.trust);
@@ -218,6 +278,7 @@ public final class ClientTest {
         SSLContext trust;
         volatile String body = "{}";
         volatile String mode = "body";
+        volatile int delayMs;
 
         static Fixture start() throws Exception {
             return start(true);
@@ -268,6 +329,7 @@ public final class ClientTest {
             fixture.trust = trust;
             HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setHttpsConfigurator(new HttpsConfigurator(serverContext));
+            server.setExecutor(Executors.newCachedThreadPool());
             server.createContext("/api/snapshot", exchange -> {
                 if ("drop".equals(fixture.mode)) {
                     exchange.close();
@@ -290,10 +352,32 @@ public final class ClientTest {
                     exchange.close();
                     return;
                 }
+                if ("slow".equals(fixture.mode)) {
+                    try {
+                        Thread.sleep(Math.max(0, fixture.delayMs));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 byte[] bytes = fixture.body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, bytes.length);
-                try (OutputStream out = exchange.getResponseBody()) { out.write(bytes); }
+                try (OutputStream out = exchange.getResponseBody()) {
+                    if ("drip".equals(fixture.mode)) {
+                        for (byte value : bytes) {
+                            out.write(value);
+                            out.flush();
+                            try {
+                                Thread.sleep(Math.max(0, fixture.delayMs));
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                return;
+                            }
+                        }
+                    } else {
+                        out.write(bytes);
+                    }
+                }
             });
             server.start();
             fixture.server = server;

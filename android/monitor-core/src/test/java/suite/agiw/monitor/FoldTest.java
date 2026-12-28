@@ -22,6 +22,16 @@ public final class FoldTest {
         check(bookLeft[0] == 0 && bookLeft[2] == 800, "the wider left pane is kept");
         int[] edge = Fold.avoid(2000, 1000, 10, 0, 40, 1000, Fold.Posture.BOOK);
         check(edge[0] == 0 && edge[2] == 0, "a hinge on the edge is ignored");
+        int[] creaseTable = Fold.avoid(1080, 2640, 0, 1320, 1080, 1320, Fold.Posture.TABLETOP);
+        check(creaseTable[0] == 0 && creaseTable[1] == 0 && creaseTable[2] == 0 && creaseTable[3] == 1320,
+                "a zero-thickness horizontal crease still pads tabletop");
+        int[] creaseBook = Fold.avoid(2000, 1000, 1000, 0, 1000, 1000, Fold.Posture.BOOK);
+        check(creaseBook[0] == 1000 && creaseBook[1] == 0 && creaseBook[2] == 0 && creaseBook[3] == 0,
+                "a zero-thickness vertical crease still pads book");
+        check(Fold.avoid(1080, 2640, 0, 1320, 0, 1320, Fold.Posture.TABLETOP)[3] == 0,
+                "a horizontal crease with no span is ignored");
+        check(Fold.avoid(2000, 1000, 1000, 0, 1000, 0, Fold.Posture.BOOK)[0] == 0,
+                "a vertical crease with no span is ignored");
 
         int half = Integer.MAX_VALUE / 2;
         int[] huge = Fold.avoid(Integer.MAX_VALUE, Integer.MAX_VALUE, 0, half, Integer.MAX_VALUE, half + 8, Fold.Posture.TABLETOP);

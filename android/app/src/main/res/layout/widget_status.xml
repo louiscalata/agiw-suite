@@ -31,6 +31,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="@dimen/space_3"
         android:fontFamily="@font/inter_semibold"
+        android:maxLines="2"
         android:textColor="@color/agiw_ink"
         android:textSize="@dimen/type_title"/>
     <TextView

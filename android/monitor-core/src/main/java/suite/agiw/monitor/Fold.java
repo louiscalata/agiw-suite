@@ -28,11 +28,12 @@ public final class Fold {
      */
     public static int[] avoid(int width, int height, int left, int top, int right, int bottom, Posture posture) {
         int[] none = {0, 0, 0, 0};
-        if (posture == null || width <= 0 || height <= 0 || right <= left || bottom <= top) return none;
+        if (posture == null || width <= 0 || height <= 0 || right < left || bottom < top) return none;
         return switch (posture) {
             case FLAT -> none;
-            case TABLETOP -> tabletop(height, top);
-            case BOOK -> book(width, left, right);
+            // Zero thickness is a real crease. The other axis still needs a span.
+            case TABLETOP -> right <= left ? none : tabletop(height, top);
+            case BOOK -> bottom <= top ? none : book(width, left, right);
         };
     }
 

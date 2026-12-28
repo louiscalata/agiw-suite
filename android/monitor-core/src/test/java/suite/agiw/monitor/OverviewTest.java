@@ -109,6 +109,54 @@ public final class OverviewTest {
         check(Face.lane(false, kept).equals("INVENTORY"), "inner after cover does not keep the prefix");
         check(Face.attachment(false, kept).equals("UNATTACHED  run-1"), "run id survives the short window");
         check(!Face.lane(true, kept).contains("LANE  LANE"), "cover prefix is not doubled");
+        java.time.Instant boardNow = java.time.Instant.parse("2026-12-27T12:00:00Z");
+        String boardAt = boardNow.toString();
+        Board unsettledJobs = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsJobs\":{\"unsettled\":1,\"inFlight\":[],\"liveAvailable\":true,\"complete\":true}}", boardNow);
+        check(unsettledJobs.process.equals("UNKNOWN"), "unsettled windows work is not idle");
+        Board incompleteJobs = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsJobs\":{\"unsettled\":null,\"inFlight\":[],\"liveAvailable\":false,\"complete\":false}}", boardNow);
+        check(incompleteJobs.process.equals("UNKNOWN"), "incomplete job evidence is not idle");
+        Board quietJobs = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"windowsJobs\":{\"unsettled\":0,\"inFlight\":[],\"liveAvailable\":true,\"complete\":true}}", boardNow);
+        check(quietJobs.process.equals("IDLE"), "complete quiet jobs stay idle");
+        Board generating = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"generating\",\"ageSeconds\":0}],\"activityKnown\":true}", boardNow);
+        check(generating.process.equals("RUNNING"), "fresh generating mac model is running");
+        Board busy = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"busy\",\"ageSeconds\":0}],\"activityKnown\":true}", boardNow);
+        check(busy.process.equals("RUNNING"), "fresh busy mac model is running");
+        Board unverified = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"generating\",\"ageSeconds\":0}],\"activityKnown\":false}", boardNow);
+        check(unverified.process.equals("UNKNOWN"), "unverified generating is unknown");
+        Board staleModel = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"busy\",\"ageSeconds\":31}],\"activityKnown\":true}", boardNow);
+        check(staleModel.process.equals("UNKNOWN"), "stale busy model is unknown");
+        Board missingAge = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"generating\"}],\"activityKnown\":true}", boardNow);
+        check(missingAge.process.equals("UNKNOWN"), "generating without age is unknown");
+        Board unknownActivity = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"idle\",\"ageSeconds\":0}],\"activityKnown\":false}", boardNow);
+        check(unknownActivity.process.equals("UNKNOWN"), "activityKnown false is not idle");
+        Board missingKnown = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]},\"models\":[{\"host\":\"mac\",\"loaded\":true,\"state\":\"generating\",\"ageSeconds\":0}]}", boardNow);
+        check(missingKnown.process.equals("UNKNOWN"), "generating without activityKnown is unknown");
+        Board bareIdle = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"idle\",\"pipelines\":[]}}", boardNow);
+        check(bareIdle.process.equals("IDLE"), "no activityKnown and no models stays idle");
+        Board chosen = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"running\",\"runId\":\"active\",\"pipelines\":[{\"runId\":\"waiting\",\"status\":\"waiting\",\"live\":true},{\"runId\":\"active\",\"status\":\"running\",\"live\":true}]}}", boardNow);
+        check(chosen.process.equals("RUNNING") && chosen.runId.equals("active"), "pipeline run id wins over a newer waiting row");
+        check(Face.attachment(false, chosen).equals("UNATTACHED  active"), "inner attach shows the running run id");
+        Board runningRow = Board.read("{\"schemaVersion\":1,\"observedAt\":\"" + boardAt
+                + "\",\"pipeline\":{\"status\":\"running\",\"pipelines\":[{\"runId\":\"waiting\",\"status\":\"waiting\",\"live\":true},{\"runId\":\"active\",\"status\":\"running\",\"live\":true}]}}", boardNow);
+        check(runningRow.runId.equals("active"), "live running row is used when pipeline run id is absent");
+        check(Face.widgetProcess(idle).equals("IDLE\n2026-11-06 20:00Z"), "widget idle is timestamped history");
+        check(Face.widgetProcess(face).equals("RUNNING\n2026-11-06 20:00Z"), "widget running is timestamped history");
+        check(Face.widgetProcess(Board.none("No address")).equals("UNKNOWN"), "widget unknown stays unknown");
+        Board dayOld = Board.stored("IDLE", idle.lane, idle.attachment, idle.runId, idle.detail, idle.connect, "2026-11-05T20:00:00Z");
+        check(!Face.widgetProcess(idle).equals(Face.widgetProcess(dayOld)), "widget time tells a day-old reading apart");
+        check(Face.widgetProcess(dayOld).equals("IDLE\n2026-11-05 20:00Z"), "widget keeps the earlier date");
         System.out.println("android monitor-core: " + checks + " checks passed");
     }
 
