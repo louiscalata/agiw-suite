@@ -211,17 +211,19 @@ pub fn ci_status(rollup: Option<&Value>) -> Result<&'static str, PoolRefused> {
             .filter(|v| v.truthy())
             .or_else(|| item.get("state"));
         let state = ci_word(status);
-        // A StatusContext row has no "status"; a failed one reports it in "state".
-        let failed_context = !item.get("status").is_some_and(Value::truthy)
-            && (state == "FAILURE" || state == "ERROR");
-        if FAILURES.contains(&conclusion.as_str()) || failed_context {
+        let context = !item.get("status").is_some_and(Value::truthy);
+        if FAILURES.contains(&conclusion.as_str())
+            || (context && matches!(state.as_str(), "FAILURE" | "ERROR"))
+        {
             return Ok("failure");
         }
-        if state == "PENDING" || state == "EXPECTED" || (!state.is_empty() && state != "COMPLETED")
-        {
+        let context_success = context && state == "SUCCESS";
+        if !state.is_empty() && state != "COMPLETED" && !context_success {
             pending = true;
         }
-        if !conclusion.is_empty() && !SUCCESS.contains(&conclusion.as_str()) {
+        if (state == "COMPLETED" || !conclusion.is_empty())
+            && !SUCCESS.contains(&conclusion.as_str())
+        {
             pending = true;
         }
     }
@@ -547,9 +549,12 @@ impl Orchestrator {
                             ("reachable", Value::Bool(item.is_some())),
                             (
                                 "model_ready",
-                                Value::Bool(item.is_some_and(|item| item.model_ready)),
+                                item.map_or(Value::Null, |item| Value::Bool(item.model_ready)),
                             ),
-                            ("busy", Value::Bool(item.is_some_and(|item| item.busy))),
+                            (
+                                "busy",
+                                item.map_or(Value::Null, |item| Value::Bool(item.busy)),
+                            ),
                         ]));
                     }
                 }
@@ -1070,22 +1075,31 @@ Do not execute anything. Request:\n"
             ),
         ]);
         let path = inbox.join(format!("{identifier}.json"));
-        let mut handle = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(handle) => handle,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                return Err(PoolRefused("QUEUE_COLLISION"))
-            }
-            Err(error) => return Err(io_refused(error)),
-        };
         let mut encoded = String::new();
-        let result = dump_queue_value(&record, self.queue_dump_depth, &mut encoded);
-        handle.write_all(encoded.as_bytes()).map_err(io_refused)?;
-        result?;
+        dump_queue_value(&record, self.queue_dump_depth, &mut encoded)?;
+        let (tmp, mut handle) = urandom::temporary(&inbox, ".queue-", 238_328, |tmp| {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(tmp)
+        })
+        .map_err(|error| match error {
+            urandom::TempError::Entropy(e) | urandom::TempError::Create(_, e) => io_refused(e),
+            urandom::TempError::Exhausted => PoolRefused("QUEUE_COLLISION"),
+        })?;
+        let publish = || -> std::io::Result<()> {
+            handle.write_all(encoded.as_bytes())?;
+            handle.sync_all()?;
+            agiw_posix_sys::peer_feed::finish_write(handle)?;
+            std::fs::hard_link(&tmp, &path)
+        };
+        let result = publish();
+        let _ = std::fs::remove_file(&tmp);
+        result.map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => PoolRefused("QUEUE_COLLISION"),
+            _ => io_refused(error),
+        })?;
         Ok(Value::object(vec![
             ("id", Value::string(identifier)),
             (
@@ -1361,7 +1375,7 @@ mod tests {
         );
         assert_eq!(
             ci_status(Some(&parse("[{\"state\":\"SUCCESS\"}]"))),
-            Ok("pending")
+            Ok("success")
         );
         assert_eq!(ci_status(Some(&parse("5"))), Err(PoolRefused("TYPEERROR")));
     }

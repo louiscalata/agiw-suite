@@ -704,8 +704,8 @@ fn detached_server_matches_compiled_lanes() -> std::io::Result<()> {
             Value::Array(vec![Value::object(vec![
                 ("worker", Value::string(name)),
                 ("reachable", Value::Bool(false)),
-                ("model_ready", Value::Bool(false)),
-                ("busy", Value::Bool(false)),
+                ("model_ready", Value::Null),
+                ("busy", Value::Null),
             ])])
         );
         assert_eq!(isolated_machines(&executable, name, empty)?, expected);
@@ -950,8 +950,8 @@ fn worker_reset_after_accept_matches_python() {
     let row = Value::object(vec![
         ("worker", Value::string(NAMES[1])),
         ("reachable", Value::Bool(false)),
-        ("model_ready", Value::Bool(false)),
-        ("busy", Value::Bool(false)),
+        ("model_ready", Value::Null),
+        ("busy", Value::Null),
     ]);
     assert_eq!(actual, Value::Array(vec![row; attempts]));
     line.clear();
@@ -1037,8 +1037,22 @@ fn worker_without_host_uses_localhost() {
         &vec![Value::object(vec![
             ("worker", Value::string(NAMES[1])),
             ("reachable", Value::Bool(cfg!(target_os = "macos"))),
-            ("model_ready", Value::Bool(cfg!(target_os = "macos"))),
-            ("busy", Value::Bool(false)),
+            (
+                "model_ready",
+                if cfg!(target_os = "macos") {
+                    Value::Bool(true)
+                } else {
+                    Value::Null
+                }
+            ),
+            (
+                "busy",
+                if cfg!(target_os = "macos") {
+                    Value::Bool(false)
+                } else {
+                    Value::Null
+                }
+            ),
         ])]
     );
 }

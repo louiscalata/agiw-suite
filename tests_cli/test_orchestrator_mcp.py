@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -246,6 +247,39 @@ class OrchestratorMcpTestCase(unittest.TestCase):
         self.assertTrue(response["isError"])
         self.assertEqual(response["structuredContent"]["code"], "SECRET_VALUE_REFUSED")
 
+    def test_queue_task_discards_partial_write(self) -> None:
+        orchestrator = om.Orchestrator(self.config())
+        args = {"title": "Test", "brief": "Body", "project": "none"}
+
+        def disk_full(record, handle, **kwargs):
+            handle.write("{")
+            self.assertEqual(orchestrator.task_result({"id": record["id"]})["status"], "unknown")
+            raise OSError(errno.ENOSPC, "disk full")
+
+        with mock.patch.object(om.json, "dump", side_effect=disk_full), self.assertRaises(OSError):
+            orchestrator.queue_task(args)
+        self.assertEqual(list(orchestrator.inbox.iterdir()), [])
+        with (
+            mock.patch.object(om.os, "fsync", side_effect=OSError(errno.ENOSPC, "disk full")),
+            self.assertRaises(OSError),
+        ):
+            orchestrator.queue_task(args)
+        self.assertEqual(orchestrator.task_result({}), {"tasks": []})
+        self.assertEqual(list(orchestrator.inbox.iterdir()), [])
+
+    def test_queue_task_collision_preserves_original(self) -> None:
+        orchestrator = om.Orchestrator(self.config())
+        args = {"title": "Test", "brief": "Original", "project": "none"}
+        with (
+            mock.patch.object(om, "_utc_stamp", return_value="20261226T000000Z"),
+            mock.patch.object(om.secrets, "token_hex", return_value="aabbcc"),
+        ):
+            path = Path(orchestrator.queue_task(args)["path"])
+            with self.assertRaisesRegex(om.PoolRefused, "QUEUE_COLLISION"):
+                orchestrator.queue_task({**args, "brief": "Replacement"})
+        self.assertEqual(json.loads(path.read_bytes())["brief"], "Original")
+        self.assertEqual(list(orchestrator.inbox.iterdir()), [path])
+
     def test_task_result_rejects_traversal_and_round_trips_result(self) -> None:
         orchestrator = om.Orchestrator(self.config())
         queued = orchestrator.queue_task({"title": "Result task", "brief": "Wait for result.", "project": "none"})
@@ -347,6 +381,30 @@ class OrchestratorMcpTestCase(unittest.TestCase):
         self.assertEqual(status["github"]["example/failure"][0]["ci"], "failure")
         self.assertEqual(status["github"]["example/pending"][0]["ci"], "pending")
         self.assertEqual(status["github"]["example/none"][0]["ci"], "none")
+
+    def test_machines_distinguishes_missing_evidence_from_idle(self) -> None:
+        orchestrator = om.Orchestrator(self.config(fleet_configs=["fleet.json"]))
+        evidence = {"idle": SimpleNamespace(local_model_ready=False, busy=False)}
+        with (
+            mock.patch.object(om, "load_workers", return_value=({"idle": {}, "missing": {}}, {})),
+            mock.patch.object(om.FleetRouterClient, "probe", return_value=(evidence, 0)),
+        ):
+            self.assertEqual(
+                orchestrator._machines(),
+                [
+                    {"worker": "idle", "reachable": True, "model_ready": False, "busy": False},
+                    {"worker": "missing", "reachable": False, "model_ready": None, "busy": None},
+                ],
+            )
+
+    def test_ci_status_context_and_missing_conclusion(self) -> None:
+        for row, expected in (
+            ({"state": "SUCCESS"}, "success"),
+            ({"status": "COMPLETED"}, "pending"),
+            ({"status": "COMPLETED", "conclusion": None}, "pending"),
+        ):
+            with self.subTest(row=row):
+                self.assertEqual(om.Orchestrator._ci_status([row]), expected)
 
     def test_ci_status_reports_a_failure_behind_a_pending_row(self) -> None:
         running = {"status": "IN_PROGRESS", "conclusion": None}

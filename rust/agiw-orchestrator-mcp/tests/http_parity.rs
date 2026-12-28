@@ -472,11 +472,16 @@ fn http_queue_task_brief_depth_matches_python() {
             let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"queue_task","arguments":{"title":"T","project":"none","brief":{"k":VALUE}}}}"#.replace("VALUE", &value);
             let (status, _, reply) = exchange(&server, &post(body.as_bytes(), &auth));
             assert_eq!(status, 200);
-            let path = std::fs::read_dir(&inbox).unwrap().next().unwrap().unwrap().path();
+            let mut files = std::fs::read_dir(&inbox).unwrap();
+            if reply.contains("RECURSIONERROR") {
+                assert!(files.next().is_none(), "partial record at depth {depth}");
+                return (true, String::new());
+            }
+            let path = files.next().unwrap().unwrap().path();
             let record = std::fs::read_to_string(&path).unwrap();
             std::fs::remove_file(path).unwrap();
             let brief = record.split_once(r#""brief":"#).unwrap().1.to_owned();
-            (reply.contains("RECURSIONERROR"), brief)
+            (false, brief)
         })
     });
     assert_eq!(rust, python);
