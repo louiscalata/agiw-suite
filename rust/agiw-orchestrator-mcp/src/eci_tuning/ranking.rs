@@ -109,7 +109,11 @@ fn evidence<'a>(items: impl IntoIterator<Item = &'a Value>) -> Result<Value> {
         if matches!(id, Value::Array(_) | Value::Object(_)) {
             hash_key(id)?;
         }
-        keys.push([benchmark, id]);
+        let mut key = vec![benchmark, id];
+        if let Some(epoch) = item.get("epoch").filter(|v| **v != Value::Null) {
+            key.push(epoch);
+        }
+        keys.push(key);
         observed += 1;
         truncated += usize::from(get(item, "truncated") == &Value::Bool(true));
         unknown += usize::from(get(item, "truncated") == &Value::Null);
@@ -131,12 +135,11 @@ fn evidence<'a>(items: impl IntoIterator<Item = &'a Value>) -> Result<Value> {
                 }
             }
         }
-        Ordering::Equal
+        a.len().cmp(&b.len())
     });
     if let Some(error) = error {
         return Err(error);
     }
-    keys.dedup_by(|a, b| equal(a[0], b[0]) && equal(a[1], b[1]));
     Ok(Value::object(vec![
         (
             "observed",
@@ -159,7 +162,7 @@ fn evidence<'a>(items: impl IntoIterator<Item = &'a Value>) -> Result<Value> {
             "item_keys",
             Value::Array(
                 keys.into_iter()
-                    .map(|[bench, id]| Value::Array(vec![bench.clone(), id.clone()]))
+                    .map(|key| Value::Array(key.into_iter().cloned().collect()))
                     .collect(),
             ),
         ),
@@ -187,11 +190,12 @@ fn fields_or_empty<'a>(row: &'a Value, key: &str) -> Result<&'a Value> {
 }
 
 // eci_tuning.py: def compare_runs(a, b)
-fn item_set(row: &Value) -> Result<BTreeSet<Vec<HashKey>>> {
-    let mut result = BTreeSet::new();
+fn item_set(row: &Value) -> Result<BTreeMap<Vec<HashKey>, usize>> {
+    let mut result = BTreeMap::new();
     if let Some(keys) = fields_or_empty(row, "item_evidence")?.get("item_keys") {
         for tuple in iter(keys)?.iter() {
-            result.insert(iter(tuple)?.iter().map(hash_key).collect::<Result<_>>()?);
+            let key = iter(tuple)?.iter().map(hash_key).collect::<Result<_>>()?;
+            *result.entry(key).or_default() += 1;
         }
     }
     Ok(result)

@@ -301,6 +301,7 @@ fn private_files_and_corruption() {
         vec![255],
         b"{\"a\":0,\"a\":null}".to_vec(),
         b"[Infinity]".to_vec(),
+        [vec![b'['; 1200], vec![b']'; 1200]].concat(),
         b"{}".to_vec(),
         vec![b' '; 4097],
     ] {

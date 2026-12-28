@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn nested_lenient_scorer_excludes_baseline() {
+    let row = parse(
+        r#"{"run_id":"r","model":"A","components":{"arc":{"scorer_id":"lenient_v1","score":0.9,"status":"OK"}}}"#,
+    );
+    assert!(e::normalize_run(&row, Some("baseline_protocol"), None).is_err());
+    let run = e::normalize_run(&row, None, None).unwrap();
+    assert_eq!(at(&run, "comparability_class"), &s("pipeline_configured"));
+}
+
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 fn score_maps(rng: &mut XorShift64Star, row: &mut Value) {
     let names: Vec<_> = (0..rng.below(30))

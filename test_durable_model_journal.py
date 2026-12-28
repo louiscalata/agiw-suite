@@ -144,6 +144,36 @@ class DurableJournalTests(unittest.TestCase):
         with self.assertRaises(ControlError):
             control.request("unload", MODEL)
 
+    def test_fifo_without_writer_blocks_controls_at_startup(self):
+        self.provision()
+        self.path.unlink()
+        os.mkfifo(self.path, 0o600)
+        script = (
+            "import sys\n"
+            "from model_control import ModelControl\n"
+            "state = ModelControl(None, journal_path=sys.argv[1]).read()\n"
+            "print(state['status'], state['durableJournal']['blocked'])"
+        )
+        child = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(self.path)],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(child.stdout.strip(), "failed True")
+
+    def test_deeply_nested_journal_blocks_controls_at_startup(self):
+        self.provision()
+        self.path.write_bytes(b"[" * 1200 + b"]" * 1200)
+        state = ModelControl(None, journal_path=self.path).read()
+        self.assertTrue(state["durableJournal"]["blocked"])
+        # Decoder depth limits vary by Python version.
+        with patch("durable_model_journal.json.loads", side_effect=RecursionError):
+            with self.assertRaisesRegex(JournalError, "Journal is corrupt"):
+                self.journal.read()
+
     def test_startup_journal_failure_never_reports_cleanup_confirmed(self):
         # There is no restored operation owner when a journal cannot be read.
         # The status field must not turn that absence into affirmative cleanup.

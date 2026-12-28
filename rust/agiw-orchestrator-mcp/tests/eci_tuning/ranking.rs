@@ -62,6 +62,53 @@ fn change_component(row: &mut Value, key: &str, value: Value) {
 }
 
 #[test]
+fn repeated_item_coverage_includes_epoch_and_count() {
+    let mut oracle = Oracle::new();
+    let mut left = oracle.fixture("left");
+    let mut right = oracle.fixture("right");
+    let evidence = |keys: [(&str, usize); 3]| {
+        let items = keys.map(|(id, epoch)| {
+            Value::object(vec![
+                ("benchmark", s("choice")),
+                ("item_id", s(id)),
+                ("epoch", num(epoch)),
+                ("truncated", Value::Bool(false)),
+                ("parsed_answer", s("A")),
+            ])
+        });
+        e::item_evidence(&Value::Array(items.into())).unwrap()
+    };
+    for row in [&mut left, &mut right] {
+        change_component(row, "n", num(3));
+    }
+    for (first, second) in [
+        (
+            [("x", 1), ("x", 2), ("y", 1)],
+            [("x", 1), ("x", 2), ("y", 2)],
+        ),
+        (
+            [("x", 1), ("x", 2), ("y", 1)],
+            [("x", 1), ("y", 1), ("y", 2)],
+        ),
+        (
+            [("x", 1), ("x", 1), ("y", 1)],
+            [("x", 1), ("y", 1), ("y", 1)],
+        ),
+    ] {
+        left.set("item_evidence", evidence(first));
+        right.set("item_evidence", evidence(second));
+        let result = e::compare_runs(&left, &right);
+        oracle.check(
+            "compare_runs",
+            vec![left.clone(), right.clone()],
+            result.clone(),
+        );
+        assert!(array(at(&result.unwrap(), "reasons")).contains(&s("item set differs")));
+    }
+    oracle.finish(&[("compare_runs", 3)]);
+}
+
+#[test]
 // eci_tuning.py: def rank(data)
 fn ranking_and_item_evidence() {
     let mut oracle = Oracle::new();

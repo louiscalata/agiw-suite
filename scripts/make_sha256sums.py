@@ -43,6 +43,8 @@ def _files(folder: Path) -> list[Path]:
 
 
 def _line(path: Path) -> str:
+    if path.name.splitlines() != [path.name]:
+        raise SystemExit("refusing to write checksums for a file name containing a line break")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     return f"{digest}  {path.name}\n"
 

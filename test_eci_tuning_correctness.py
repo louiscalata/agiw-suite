@@ -123,6 +123,25 @@ class TuningCorrectnessTests(TuningDatasetCase):
         b["settings"]["temperature"] = None
         self.assertFalse(compare_with_items(a, b, items)["comparable"])
 
+    def test_item_coverage_includes_epoch_and_multiplicity(self):
+        left, right = comparable_run(), comparable_run("right")
+        for row in (left, right):
+            row["components"]["choice"]["n"] = 3
+            row["settings"]["n_epochs"] = 2
+        x, y = observations("left")
+        for epoch in (2, 1, None):
+            with self.subTest(epoch=epoch):
+                common = [dict(x, epoch=1), dict(y, epoch=1)]
+                items = common + [dict(x, epoch=epoch)]
+                same = [dict(item, run_id="right") for item in reversed(items)]
+                self.assertTrue(compare_with_items(left, right, items + same)["comparable"])
+                shifted = [*same[:-1], dict(same[-1], epoch=0)]
+                self.assertIn("item set differs", compare_with_items(left, right, items + shifted)["reasons"])
+                same[0]["item_id"] = y["item_id"]
+                result = compare_with_items(left, right, items + same)
+                self.assertFalse(result["comparable"])
+                self.assertIn("item set differs", result["reasons"])
+
     def test_comparisons_require_complete_integer_component_denominators(self):
         a, b = comparable_run(), comparable_run("right")
         items = observations("left") + observations("right")
