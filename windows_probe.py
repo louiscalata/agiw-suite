@@ -55,9 +55,7 @@ def _emit(value: dict) -> int:
 def probe_answered(output: object) -> bool:
     """Accept READY with optional formatting and one trailing period or bang."""
     marks = r"""[\s"'*_`]*"""
-    return isinstance(output, str) and re.fullmatch(
-        rf"{marks}(?ai:READY){marks}(?:[.!]{marks})?", output
-    ) is not None
+    return isinstance(output, str) and re.fullmatch(rf"{marks}(?ai:READY){marks}(?:[.!]{marks})?", output) is not None
 
 
 def main(argv: list[str]) -> int:
