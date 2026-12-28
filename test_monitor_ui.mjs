@@ -156,12 +156,20 @@ for (const offset of [0, 4, 7, 31]) {
     const {api, $} = fleetHarness(offset);
     api.renderSummary();
     const expected = fleet.fleetSummary(fleetFixture, {now: fleetFixture.now + offset});
-    assert.match($('headline').textContent, new RegExp(expected.headline));
-    if (expected.counts.answering === null) {
+    if (offset > 3) {
       assert.match($('headline').textContent, /Answering count unknown; 4 lanes configured/);
-      assert.doesNotMatch($('headline').textContent, /0 of 4 lanes answering/);
-    } else assert.match($('headline').textContent, new RegExp(`${expected.counts.answering} of 4 lanes answering`));
-    assert.equal($('activeCount').textContent, expected.counts.answering === null ? 'Not measured' : String(expected.counts.answering));
+      assert.doesNotMatch($('headline').textContent, /\d of 4 lanes answering/);
+      assert.equal($('activeCount').textContent, 'Not measured');
+      assert.match($('feedFreshness').textContent, /Feed stale/);
+      assert.doesNotMatch($('machineLanes').textContent, /endpoint answering/);
+    } else {
+      assert.match($('headline').textContent, new RegExp(expected.headline));
+      if (expected.counts.answering === null) {
+        assert.match($('headline').textContent, /Answering count unknown; 4 lanes configured/);
+        assert.doesNotMatch($('headline').textContent, /0 of 4 lanes answering/);
+      } else assert.match($('headline').textContent, new RegExp(`${expected.counts.answering} of 4 lanes answering`));
+      assert.equal($('activeCount').textContent, expected.counts.answering === null ? 'Not measured' : String(expected.counts.answering));
+    }
     assert.equal($('loadedCount').textContent, '4');
     assert.match($('attentionReasons').textContent, /Mac Pro.*deep/i);
     assert.doesNotMatch($('headline').textContent, /idle|quiet|blocked|healthy/i);
@@ -2330,6 +2338,18 @@ test('auto-unload control starts disabled, reads app state, and writes one exact
   assert.ok(calls.every(call => call.path === '/api/models/auto-unload' && call.options.credentials === 'same-origin'));
   assert.deepEqual(JSON.parse(calls[2].options.body), { enabled: true });
   assert.equal(calls[2].options.headers['Content-Type'], 'application/json');
+});
+
+test('auto-unload treats a state-unavailable reading as unknown and does not offer a write', async () => {
+  const unavailable = { enabled: false, blocked: 'state unavailable (ValueError)', configError: null };
+  const { api, $, calls } = autoUnloadHarness([{ status: 200, body: unavailable }]);
+  await api.pollAutoUnload(true);
+  assert.equal($('autoUnloadMode').textContent, 'State unknown');
+  assert.equal($('autoUnloadToggle').disabled, true);
+  assert.equal($('autoUnloadToggle').textContent, 'Unavailable');
+  await api.requestAutoUnload({reviewedEnabled: true});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.method, 'GET');
 });
 
 test('auto-unload stays disabled for standalone, malformed, unavailable and invalid configuration states', async () => {

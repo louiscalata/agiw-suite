@@ -358,7 +358,7 @@ export function paintMachines(document, snapshot, {fresh, now = Date.now() / 100
 /** Subscribe once; the store owns refresh deadlines and local ageing. */
 export function mountMachines({document, store = getMonitorStore(), now = () => Date.now() / 1000}) {
   const unsubscribe = store.subscribe(state => {
-    paintMachines(document, state.snapshot, {fresh: state.snapshotStatus?.fresh === true, now: now()});
+    paintMachines(document, state.snapshot, {fresh: state.snapshotStatus?.fresh === true && !state.snapshotStatus?.error, now: now()});
   });
   store.start({snapshot: true});
   return {destroy() { unsubscribe(); }};

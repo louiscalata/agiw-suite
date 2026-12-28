@@ -63,9 +63,9 @@ test('Mac server and POSIX publisher tests skip on win32 before launching Python
     "await import('./test_eci_tuning_ui.mjs');"],
   {cwd: new URL('.', import.meta.url), env, encoding: 'utf8', timeout: 10000});
   assert.equal(child.status, 0, child.stderr || child.stdout);
-  assert.match(child.stdout, /# tests 12\b/);
+  assert.match(child.stdout, /# tests 13\b/);
   assert.match(child.stdout, /# skipped 6\b/);
-  assert.match(child.stdout, /# pass 6\b/);
+  assert.match(child.stdout, /# pass 7\b/);
   const results = child.stdout.split('\n').filter(line => /^ok \d+ - .* # SKIP /.test(line))
     .map(line => line.replace(/^ok \d+ - /, ''));
   assert.deepEqual(results.sort(), expected.map(([name, reason]) => `${name} # SKIP ${reason}`).sort());

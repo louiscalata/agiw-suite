@@ -630,6 +630,8 @@ test('the map node word checks measured health, then stale, then not configured,
   const words = vm.runInContext(`${source}\n__statusWordCases.map(([node]) => statusWord(node));`, vm.createContext({__statusWordCases: cases}));
   assert.deepEqual(words, cases.map(([, expected]) => expected));
   assert.deepEqual([...new Set(words)], ['OK', 'DEGRADED', 'DOWN', 'STALE', 'NOT CONFIGURED', 'DISCONNECTED']);
+  const unavailable = vm.runInContext(`${source}\nfeedUnavailable = true; statusWord({factState: 'endpoint answering', health: 'ok'});`, vm.createContext({}));
+  assert.equal(unavailable, 'DISCONNECTED');
 });
 
 

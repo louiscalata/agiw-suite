@@ -157,7 +157,7 @@ export function render(data, root, jobs) {
 }
 if (typeof document !== 'undefined') {
   const status = document.getElementById('tuningStatus');
-  let attempts = 0;
+  let attempts = 0, retryTimer = null;
   const root = document.getElementById('tuningEvidence');
   // Read once. The scores never wait for it: the section is appended when the answer arrives,
   // and a failed answer, or none within 10 s, reads unknown.
@@ -167,15 +167,18 @@ if (typeof document !== 'undefined') {
     ? response.json().then(data => ({http: 200, data}), () => ({http: 200, data: null}))
     : {http: typeof response.status === 'number' ? response.status : null, data: null}).catch(() => ({http: null, data: null})), jobsWait])
     .then(answer => {jobs = answer; if (rendered) root.append(jobsSection(answer));});
-  const refresh = () => fetch('/api/eci-tuning', {cache: 'no-store'}).then(response => {
-    if (!response.ok) throw new Error('unavailable');
-    return response.json();
-  }).then(data => {
-    render(data, root, jobs); rendered = true;
-    status.textContent = data.dataset?.status === 'unknown' ? 'Recorded scores unknown; see dataset reason below.' : 'Recorded scores loaded. No live inference tested.';
-    if (data.dataset?.pending && ++attempts < 10) setTimeout(refresh, 1000);
-    else if (data.dataset?.pending) status.textContent = 'Dataset validation continues. Reload this page to read the result; scores remain unknown.';
-  })
-    .catch(() => {status.textContent = 'Recorded scores unavailable. Status unknown; no model selection changed.';});
+  const refresh = () => {
+    clearTimeout(retryTimer); retryTimer = null;
+    return fetch('/api/eci-tuning', {cache: 'no-store'}).then(response => {
+      if (!response.ok) throw new Error('unavailable');
+      return response.json();
+    }).then(data => {
+      render(data, root, jobs); rendered = true;
+      status.textContent = data.dataset?.status === 'unknown' ? 'Recorded scores unknown; see dataset reason below.' : 'Recorded scores loaded. No live inference tested.';
+      if (data.dataset?.pending && ++attempts < 10) retryTimer = setTimeout(refresh, 1000);
+      else if (data.dataset?.pending) status.textContent = 'Dataset validation continues. Reload this page to read the result; scores remain unknown.';
+    })
+      .catch(() => {status.textContent = 'Recorded scores unavailable. Status unknown; no model selection changed.'; retryTimer = setTimeout(refresh, 10000);});
+  };
   refresh();
 }
