@@ -7,13 +7,15 @@ import urllib.request
 from pathlib import Path
 from urllib.error import HTTPError
 
+from .fleet_resources import pilot_data
+
 JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 JEV_MODEL = "jev-1.16.0"
 KEY_ENV = "TYPESAFE_API_KEY"
 UNDERSPECIFIED_THRESHOLD = 0.5
 RESPONSE_LIMIT = 1024 * 1024
 MODEL_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
-TASKS = Path(__file__).resolve().parent.parent / "preview-pilot" / "program-tasks.json"
+TASKS = pilot_data(Path(__file__).resolve().parent.parent / "preview-pilot" / "program-tasks.json")
 ERROR_CODES = (
     "JEV_TASK_INVALID",
     "JEV_API_KEY_REQUIRED",
