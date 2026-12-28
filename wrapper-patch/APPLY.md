@@ -11,7 +11,7 @@ The web-edition already inside that archive still emits only `LOCAL MODELS` and 
 - `scripts/appstore-distribution.sh` still pins Xcode `27A266a`. This patch does not change that file and does not add a skip.
 - After the copy, `scripts/web-edition/feature-denylist.txt` must still be SHA-256 `a1e4735ae79ec4df2a2bd3992023e45ec4019f064011c59960678d7720d63c8f`.
 - After the copy, `scripts/web-edition/engine.mjs` must still be SHA-256 `159bb12d14edae6fca2d37643300dcac7c5e341d7d97c6e4dd2928c925ed576f`.
-- `jaryo-adapt.mjs` in this patch is SHA-256 `6b9fc102c8a63576176dba96c4d6773339cd52de0270857af31d73e7572c1a7b`. Its pins are literals. It does not hash the file being built.
+- `jaryo-adapt.mjs` in this patch is SHA-256 `5cfb64338462b770c56a93674f92e9b7bae681cad3303100fa2af8b359ce3299`. Its pins are literals. It does not hash the file being built.
 - The source tree is the Jaryo checkout that contains this patch. The nine sync inputs stay, including `web/simple-view.mjs` and `web/simple-view.css`.
 - Node 18 or later is on `PATH`.
 

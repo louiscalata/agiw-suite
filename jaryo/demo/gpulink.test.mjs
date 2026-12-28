@@ -223,3 +223,30 @@ test('a pulled cable reconnects without forcing the model status back to paused'
   assert.equal(app.getState().status, 'done');
   assert.equal(deriveGpuLinkView(app.getState()).bandLabel, 'Connected');
 });
+
+test('a cancelled swipe does not delete a note on a later unrelated tap', () => {
+  const d = fakeDom();
+  const notes = new Element({ glNotes: '' });
+  const note = new Element({ glNote: 'n1' });
+  note.parentElement = notes;
+  const del = new Element({ glDelete: '' });
+  del.closest = (sel) => (sel === '[data-gl-delete]' ? del : sel === '[data-gl-note]' ? note : null);
+  note.querySelector = (sel) => (sel === '[data-gl-delete]' ? del : null);
+  note.closest = (sel) => (sel === '[data-gl-note]' ? note : null);
+  notes.children = [note];
+  const undo = new Element({ glNoteUndo: '' });
+  undo.hidden = true;
+  d.root.children.push(notes, note, del, undo);
+  const previous = d.root.querySelector;
+  d.root.querySelector = (sel) => ({ '[data-gl-note-undo]': undo, '[data-gl-notes]': notes }[sel] || previous(sel));
+  del.click = () => { del.clicks = (del.clicks || 0) + 1; };
+  mountGpuLink(d.root);
+  d.root.listeners.pointerdown({ target: note, clientX: 120, clientY: 40, pointerId: 1 });
+  d.root.listeners.pointercancel({ target: note, clientX: 120, clientY: 40, pointerId: 1 });
+  d.root.listeners.pointerdown({ target: d.root, clientX: 40, clientY: 42, pointerId: 2 });
+  d.root.listeners.pointerup({ target: d.root, clientX: 40, clientY: 42, pointerId: 2 });
+  assert.equal(del.clicks || 0, 0);
+  d.root.listeners.pointerdown({ target: note, clientX: 120, clientY: 40, pointerId: 3 });
+  d.root.listeners.pointerup({ target: note, clientX: 60, clientY: 40, pointerId: 3 });
+  assert.equal(del.clicks, 1);
+});

@@ -113,6 +113,27 @@ class WrapperArchiveTests(unittest.TestCase):
             path.write_bytes(archive_with(REQUIRED, {"scripts/appstore-distribution.sh": unrelated}))
             self.assertEqual(check(path), [])
 
+    def test_directory_named_as_a_required_fixture_is_rejected(self):
+        texts = {"scripts/appstore-distribution.sh": "RELEASE_XCODE_BUILD=27A266a\n"}
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+            for path in REQUIRED:
+                if path.endswith("demo-idle.json"):
+                    info = tarfile.TarInfo(path)
+                    info.type = tarfile.DIRTYPE
+                    info.mode = 0o755
+                    tar.addfile(info)
+                    continue
+                data = texts.get(path, "ok\n").encode()
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dir.tgz"
+            path.write_bytes(buffer.getvalue())
+            problems = check(path)
+        self.assertIn(f"missing {REQUIRED[0]}", problems)
+
     def test_complete_source_archive_passes_when_present(self):
         archive = os.environ.get("AGIW_WRAPPER_ARCHIVE")
         if not archive:
