@@ -61,7 +61,7 @@ def probe_answered(output: object) -> bool:
     if not isinstance(output, str):
         return False
     text = output.upper()
-    if re.search(r"\bNOT\s+READY\b", text):
+    if re.search(r"\bNOT\W+(?:\w+\W+)?READY\b", text):
         return False
     return re.search(r"\bREADY\b", text) is not None
 

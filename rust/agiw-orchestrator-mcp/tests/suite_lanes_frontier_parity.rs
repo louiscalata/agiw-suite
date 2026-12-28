@@ -1316,3 +1316,37 @@ fn mixed_ledger_times_are_newest_first() {
     let actual = Array(vec![Array(vec![s("ok"), recent]), s(""), s("")]);
     assert_eq!(actual, oracle.ask(&case));
 }
+
+#[test]
+fn truncated_session_regression() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let file = oracle.home.join(".codex/sessions/current.jsonl");
+    let row = Value::object(vec![
+        ("timestamp", Float(NOW)),
+        ("type", s("task_started")),
+        ("pad", s("x".repeat(TAIL))),
+    ]);
+    ledger(&file, &[row], b"", 0);
+    let (lane, _) = lanes::codex_from_files(&[file], false, MICROS, &mut vec![]).unwrap();
+    assert_eq!(lane.get("state"), Some(&s("unknown")));
+    assert_eq!(
+        lane.get("usage").unwrap().get("runs_started_24h"),
+        Some(&Null)
+    );
+    check_frontier_files(&mut oracle, "truncated session");
+}
+
+#[test]
+fn missing_sessions_regression() {
+    let oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    let (codex, _) = lanes::codex(&config, MICROS, &mut vec![]).unwrap();
+    let claude = lanes::claude(&config, MICROS, &mut vec![]).unwrap();
+    assert_eq!(
+        (
+            codex.get("usage").unwrap().get("runs_started_24h"),
+            claude.get("usage").unwrap().get("active_sessions")
+        ),
+        (Some(&Null), Some(&Null))
+    );
+}

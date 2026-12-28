@@ -734,7 +734,16 @@ class WindowsProbeScriptTests(unittest.TestCase):
             self.assertNotIn(port, hint)
 
     def test_not_ready_is_not_a_verification(self):
-        for output in ("NOT READY", "not ready", "Not Ready.", "I am NOT READY today"):
+        for output in (
+            "NOT READY",
+            "not ready",
+            "Not Ready.",
+            "NOT-READY",
+            "Not yet ready.",
+            "READY, but not quite ready",
+            "NOT: READY",
+            "I am NOT READY today",
+        ):
             with self.subTest(output=output):
                 code, value = self.run_probe(
                     self.owner(

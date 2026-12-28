@@ -402,6 +402,23 @@ class FrontierTests(unittest.TestCase):
                 self.assertEqual(found["codex-free-pool"]["usage"]["calls_24h"], expected)
                 self.assertEqual(found["gemini-neon"]["usage"]["calls_24h"], expected)
 
+    def test_truncated_current_session_is_unknown(self):
+        path = self.home / ".codex/sessions/current.jsonl"
+        path.parent.mkdir(parents=True)
+        row = {"timestamp": self.now.isoformat(), "type": "task_started", "pad": "x" * lanes._TAIL}
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        lane, _ = lanes._codex(self.config(), self.now, [])
+        self.assertIsNone(lane["usage"]["runs_started_24h"])
+        self.assertEqual(lane["state"], "unknown")
+
+    def test_missing_session_ledgers_have_unknown_counts(self):
+        codex, _ = lanes._codex(self.config(), self.now, [])
+        claude = lanes._claude(self.config(), self.now, [])
+        for lane, counter in ((codex, "runs_started_24h"), (claude, "active_sessions")):
+            with self.subTest(counter=counter):
+                self.assertEqual(lane["state"], "unknown")
+                self.assertIsNone(lane["usage"][counter])
+
     def test_long_codex_session_with_new_events_is_up(self):
         session = self.home / ".codex/sessions/2026/11/session.jsonl"
         session.parent.mkdir(parents=True)

@@ -2021,10 +2021,15 @@ def _lms_environment(*, automatic_unload: bool = False) -> dict[str, str]:
     answer, where it would otherwise start the app: one that is quitting still has a process."""
     home = _HOME / ".lmstudio"
     try:
-        with open(_HOME / ".lmstudio-home-pointer", encoding="utf-8") as pointer:
-            named = Path(pointer.read(4096).strip())
-        if named.is_absolute():
-            home = named
+        with open(
+            _HOME / ".lmstudio-home-pointer",
+            encoding="utf-8",
+            opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK),
+        ) as pointer:
+            if stat.S_ISREG(os.fstat(pointer.fileno()).st_mode):
+                named = Path(pointer.read(4096).strip())
+                if named.is_absolute():
+                    home = named
     except (OSError, ValueError):
         pass
     env = os.environ.copy()

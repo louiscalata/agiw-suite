@@ -5064,6 +5064,19 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         with mock.patch.object(telemetry.subprocess, "Popen", popen):
             yield started
 
+    def test_fifo_pointer_uses_default_without_waiting(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(telemetry, "_HOME", Path(temp)):
+            os.environ.pop("LMS_API_SERVER_INFO_PATH", None)
+            os.mkfifo(Path(temp) / ".lmstudio-home-pointer")
+            result = []
+            reader = threading.Thread(target=lambda: result.append(telemetry._lms_environment()), daemon=True)
+            reader.start()
+            reader.join(2)
+            self.assertFalse(reader.is_alive(), "blocked opening the home pointer")
+            self.assertEqual(
+                result[0]["LMS_API_SERVER_INFO_PATH"], str(Path(temp) / ".lmstudio/.internal/http-server.json")
+            )
+
     def test_bounded_lms_json_runs_lms_with_a_cap_and_deadline(self):
         # The first run of a newly written script can take seconds on macOS (measured here:
         # median 0.17 s, worst 3.0 s), so the outcomes that do not depend on the deadline get a
