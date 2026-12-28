@@ -140,9 +140,15 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["render", "install"])
     p.add_argument("--load", action="store_true", help="also run launchctl bootstrap (otherwise only printed)")
-    p.add_argument("worker_args", nargs=argparse.REMAINDER, help="-- then the agiw.windows_worker arguments")
-    a = p.parse_args(argv)
-    worker_args = a.worker_args[1:] if a.worker_args[:1] == ["--"] else a.worker_args
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--" in argv:
+        split = argv.index("--")
+        a = p.parse_args(argv[:split])
+        worker_args = argv[split + 1 :]
+    else:
+        p.add_argument("worker_args", nargs=argparse.REMAINDER, help="-- then the agiw.windows_worker arguments")
+        a = p.parse_args(argv)
+        worker_args = a.worker_args
     try:
         if a.action == "render":
             _, data = render_plist(worker_args)

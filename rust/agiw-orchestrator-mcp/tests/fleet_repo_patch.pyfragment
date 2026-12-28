@@ -138,6 +138,7 @@ def workflow(payload, mode, content, replies, diff, uid, tokens, thinking):
         build.return_value.open.side_effect = ask
         result = p.execute_job(payload, model_endpoint="http://127.0.0.1:1/v1/chat/completions",
                                model="fixture", report_store=Path("reports"), tmp_root=directory,
+                               model_timeout_s=10 if mode == "ok" else None,
                                jev_pre=before, jev_post=after, max_tokens=tokens, disable_thinking=thinking)
     assert not list(directory.iterdir())
     report = Path(result["reportPath"])

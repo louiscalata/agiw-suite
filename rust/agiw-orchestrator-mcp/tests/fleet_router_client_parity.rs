@@ -1491,6 +1491,32 @@ fn inspected(inspect: &Value, key: &str) -> String {
 }
 
 #[test]
+fn refresh_expired_evidence() {
+    let mut oracle = Oracle::new(include_str!("fleet_router_client.pyfragment"));
+    let root = prepare(&oracle.home);
+    let mut sample = case(
+        &["m5-macbook-pro"],
+        vec![],
+        (ready_named(false), Some(post_ok())),
+        ("nisi-smoke.mjs", "routine", "required"),
+        judge_ok("jev-1"),
+        None,
+        "none",
+    );
+    for (delay, expected) in [(30.0, 2), (31.0, 3)] {
+        sample.set(
+            "now",
+            Value::Array(vec![Value::Float(NOW), Value::Float(NOW + delay)]),
+        );
+        let answer = compare(&mut oracle, &root, &sample);
+        let Some(Value::Array(calls)) = answer.get("calls") else {
+            panic!("missing calls")
+        };
+        assert_eq!(calls.len(), expected, "{answer:?}");
+    }
+}
+
+#[test]
 // agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
 fn receipt_write_failure_preserves_validated_report_fields() {
     let mut oracle = Oracle::new(include_str!("fleet_router_client.pyfragment"));

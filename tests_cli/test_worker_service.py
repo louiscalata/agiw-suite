@@ -73,6 +73,18 @@ class WorkerServiceTests(unittest.TestCase):
                 self.render(args=args)
             self.assertEqual(str(cm.exception), code)
 
+    def test_install_load_before_separator(self):
+        from unittest import mock
+
+        with (
+            mock.patch.object(ws, "install", return_value=("fixture", [])) as install,
+            mock.patch.object(ws.pilot, "emit"),
+        ):
+            self.assertEqual(ws.main(["install", "--load", "--", *ARGS]), 0)
+            install.assert_called_once_with(ARGS, load=True)
+            self.assertEqual(ws.main(["install", "--", "--load", *ARGS]), 0)
+            install.assert_called_with(["--load", *ARGS], load=False)
+
     def test_install_writes_plist_and_only_prints_launchctl(self):
         calls = []
         with tempfile.TemporaryDirectory() as home:

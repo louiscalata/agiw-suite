@@ -283,19 +283,27 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             return Err(RunError::Refused("PROGRAM_REFUSED"));
         }
         let (evidence, now) = self.probe()?;
-        let evidence = evidence
-            .iter()
-            .map(|(name, row)| (name.as_str(), row.clone()))
-            .collect::<HashMap<&str, WorkerEvidence>>();
-        let hosted = Value::Object(Vec::new());
-        let decision = crate::fleet_routing_plan::plan(
-            "local", workload, &evidence, &hosted, now, "agent", false,
-        )
-        .map_err(|error| RunError::Raised(plan_class(&error)))?;
-        let Some(name) = decision.worker else {
+        let plan = |workers: &HashMap<String, WorkerEvidence>, now| {
+            let rows = workers
+                .iter()
+                .map(|(name, row)| (name.as_str(), row.clone()))
+                .collect();
+            crate::fleet_routing_plan::plan(
+                "local",
+                workload,
+                &rows,
+                &Value::Object(Vec::new()),
+                now,
+                "agent",
+                false,
+            )
+            .map_err(|error| RunError::Raised(plan_class(&error)))
+        };
+        let decision = plan(&evidence, now)?;
+        let Some(mut name) = decision.worker else {
             return Ok(blocked(decision.reason, None, job_id));
         };
-        let route = match self.dispatch_route(program, &decision, name) {
+        let mut route = match self.dispatch_route(program, &decision, name) {
             Ok(route) => route,
             Err(JevError::Code(code)) => {
                 return Ok(blocked(
@@ -306,6 +314,15 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             }
             Err(JevError::Raised(class_name)) => return Err(RunError::Raised(class_name)),
         };
+        if !evidence[name].eligible((self.now_fn)()) {
+            let (fresh, _) = self.probe()?;
+            let decision = plan(&fresh, (self.now_fn)())?;
+            let Some(worker) = decision.worker else {
+                return Ok(blocked(decision.reason, None, job_id));
+            };
+            name = worker;
+            route.set("worker", Value::string(name));
+        }
         let mut body = Value::object(vec![
             ("job_id", Value::string(job_id)),
             ("route", route.clone()),

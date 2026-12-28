@@ -100,7 +100,7 @@ class JevTests(unittest.TestCase):
 
 class RouterGateTests(unittest.TestCase):
     def client(self, judge, **kwargs):
-        client = rc.FleetRouterClient({WORKER: {}}, judge=judge, **kwargs)
+        client = rc.FleetRouterClient({WORKER: {}}, judge=judge, now_fn=lambda: 1, **kwargs)
         client.probe = Mock(return_value=({WORKER: rc.routing.WorkerEvidence(1, True, True, True, False)}, 1))
         client.request = Mock(return_value=(409, {}))
         return client

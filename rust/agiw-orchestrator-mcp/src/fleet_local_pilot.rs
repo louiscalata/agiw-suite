@@ -173,9 +173,12 @@ pub fn model_ids(rows: &[Value], loaded_only: bool) -> Result<Vec<PyStr>> {
     let ids: Vec<_> = rows
         .iter()
         .filter(|item| {
-            !loaded_only
-                || field(item, "state") == &Null
-                || text(field(item, "state")) == Some("loaded")
+            if loaded_only {
+                field(item, "state") == &Null || text(field(item, "state")) == Some("loaded")
+            } else {
+                item.get("status")
+                    .is_none_or(|status| text(field(status, "value")) == Some("loaded"))
+            }
         })
         .filter_map(|m| m.get("id").and_then(Value::as_pystr))
         .filter(|id| (1..=200).contains(&id.len()))

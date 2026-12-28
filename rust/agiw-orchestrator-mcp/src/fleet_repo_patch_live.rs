@@ -24,6 +24,7 @@ mod tests;
 pub struct Config<'a> {
     pub model_endpoint: &'a str,
     pub model: &'a str,
+    pub model_timeout_s: Option<usize>,
     pub max_tokens: Option<isize>,
     pub disable_thinking: bool,
     pub allow_local_source: bool,
@@ -72,7 +73,7 @@ fn execute(
     let chat = Chat {
         endpoint: config.model_endpoint,
         model: config.model,
-        timeout: 0,
+        timeout: config.model_timeout_s.unwrap_or(0),
         max_tokens: config.max_tokens,
         disable_thinking: config.disable_thinking,
         opener: &mut open,

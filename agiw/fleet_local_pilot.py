@@ -106,6 +106,10 @@ def _model_ids(items, loaded_only):
         state = m.get("state")
         if loaded_only and state is not None and state != "loaded":
             continue
+        if not loaded_only and "status" in m:
+            status = m["status"]
+            if not isinstance(status, dict) or status.get("value") != "loaded":
+                continue
         ident = m.get("id")
         if isinstance(ident, str) and ident and len(ident) <= 200:
             ids.append(ident)
