@@ -622,6 +622,31 @@ fn config_commands_and_listeners_match_python() {
     cases.compare();
 }
 
+#[test]
+fn leading_dash_user_is_rejected() {
+    let mut config = fixture(vec![forward("pc", 10001, 20001)]);
+    config.set("user", Value::string("-Fevil"));
+    assert!(tunnel::apply(&mut tunnel::blank(), &config).is_err());
+    assert!(tunnel::ssh_command(&config).is_err());
+    let env = Value::object(vec![("AGIW_PC_SSH_USER", Value::string("-Fevil"))]);
+    assert_eq!(
+        tunnel::config_from_bytes(None, &env).get("error"),
+        Some(&Value::string("config_invalid"))
+    );
+}
+
+#[test]
+fn duplicate_forwards_are_rejected() {
+    let first = forward("pc", 10001, 20001);
+    for duplicate in [
+        first.clone(),
+        forward("other", 10001, 20002),
+        forward("pc", 10002, 20002),
+    ] {
+        assert!(tunnel::forwards(&Value::Array(vec![first.clone(), duplicate])).is_err());
+    }
+}
+
 struct Proc<'a> {
     log: &'a RefCell<Vec<Value>>,
     remaining: usize,
@@ -655,6 +680,29 @@ impl ForwardProcess for Proc<'_> {
     fn force_kill(&mut self) {
         self.log.borrow_mut().push(Value::string("kill"));
     }
+}
+
+#[test]
+fn short_lived_forwards_back_off() {
+    let config = fixture(vec![forward("pc", 10001, 20001)]);
+    let log = RefCell::new(Vec::new());
+    let mut delays = Vec::new();
+    tunnel::supervise_with(
+        &config,
+        |delay| {
+            if let Some(duration) = delay {
+                delays.push(duration.as_secs());
+            }
+            delays.len() >= 7
+        },
+        |_| Proc {
+            log: &log,
+            remaining: 0,
+            expires: false,
+        },
+        Duration::from_secs(2),
+    );
+    assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60]);
 }
 
 #[test]
