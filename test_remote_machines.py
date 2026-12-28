@@ -103,6 +103,15 @@ def registry_lane(document):
 
 
 class RegistryTests(unittest.TestCase):
+    def test_machine_uses_oldest_lane_completion(self):
+        cfg = config()
+        cfg["machines"][0]["lanes"].append({"id": "fast", "label": "Fast", "localPort": 21002})
+        targets = remote.lane_targets(cfg)
+        results = {target["id"]: ("model", 1, None, at) for target, at in zip(targets, (1000, 1000.5))}
+        nodes = remote._nodes(cfg, targets, results, 1006.25, 3)
+        expire_map({"nodes": nodes}, 1006.25)
+        self.assertEqual([node["ageSeconds"] for node in nodes], [6.25, 6.25, 5.75])
+
     def test_validation_errors_identify_machine_field_value_and_rule(self):
         def altered(where, key, value):
             document = config()

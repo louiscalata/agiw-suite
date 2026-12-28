@@ -610,3 +610,24 @@ fn scheduler_and_completion_clock_panics_clear_reading_and_retry() {
         }
     }
 }
+
+#[test]
+fn reading_machine_uses_oldest_lane() {
+    let config = registry(vec![machine(vec![lane(0), lane(1)])]);
+    let targets = remote::lane_targets(&config).unwrap();
+    let observations = targets
+        .iter()
+        .zip([1000., 1000.5])
+        .map(|(target, at)| {
+            (
+                text(get(target, "id")).to_owned(),
+                Observation {
+                    completed: Some(at),
+                    ..Observation::default()
+                },
+            )
+        })
+        .collect();
+    let nodes = remote::nodes(&config, &targets, &observations, 1006.25, 3.).unwrap();
+    assert_eq!(get(&nodes[0], "observedAt"), get(&nodes[1], "observedAt"));
+}

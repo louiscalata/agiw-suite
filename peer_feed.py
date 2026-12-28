@@ -1137,7 +1137,8 @@ def mac_presence(
     rather than published as a complete count."""
     if not snapshot:
         raise ValueError("no snapshot yet")
-    sampled = float(snapshot["sampledAt"])
+    sampled = snapshot["sampledAt"]
+    sampled = float(snapshot.get("fullSampledAt", sampled))
     if not math.isfinite(sampled):
         raise ValueError("snapshot time is not a number")
     sources = {s.get("id"): s for s in snapshot.get("sources") or [] if isinstance(s, dict)}

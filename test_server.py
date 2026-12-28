@@ -156,6 +156,19 @@ class StoreTest(unittest.TestCase):
         with patch("server.time.time", return_value=104):
             self.assertFalse(store.read()["activityKnown"])
 
+    def test_separate_instance_expires_with_inventory(self):
+        data = snapshot(sampled=100)
+        data["localInstanceObservations"] = [dict(data["models"][0], modelKey="other")]
+        store = SnapshotStore()
+        store.publish(data)
+        with patch("server.time.time", return_value=103):
+            self.assertTrue(store.read()["localInstanceObservations"][0]["loaded"])
+        with patch("server.time.time", return_value=160):
+            row = store.read()["localInstanceObservations"][0]
+        self.assertEqual(row["state"], "unknown")
+        self.assertIsNone(row["loaded"])
+        self.assertTrue(store.snapshot["localInstanceObservations"][0]["loaded"])
+
     def test_read_expires_models_on_each_hosts_own_clock(self):
         from machine_state import machines_summary
 

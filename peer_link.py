@@ -1458,12 +1458,14 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
             # An LM Studio listing that answers is validated whole or refused whole, never repaired.
             if not all(clean_id(item) for item in data):
                 raise ValueError("LM Studio inventory invalid")
-            for item in data[:MAX_MODELS]:
-                if item.get("type") in (None, "llm", "vlm"):
-                    state = {"loaded": "loaded", "not-loaded": "inactive"}.get(item.get("state"), "unknown")
-                    models.append({"id": item["id"][:256], "host": host, "loadedState": state})
-            omitted = sum(item.get("type") in (None, "llm", "vlm") for item in data[MAX_MODELS:])
+            eligible = [item for item in data if item.get("type") in (None, "llm", "vlm")]
+            for item in eligible[:MAX_MODELS]:
+                state = {"loaded": "loaded", "not-loaded": "inactive"}.get(item.get("state"), "unknown")
+                models.append({"id": item["id"][:256], "host": host, "loadedState": state})
+            omitted = len(eligible) - len(models)
+            complete = not omitted and all(model["loadedState"] != "unknown" for model in models)
         else:
+            complete = False
             data = model_list(read("/v1/models"))
             if data is None:
                 raise ValueError("/v1/models has no model list")
@@ -1487,9 +1489,9 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
             "producer": "agiw-peer-link lmstudio",
             "models": models,
         }
-        if omitted:
+        if omitted or complete:
             doc["modelsTotal"] = len(models) + omitted
-            doc["loadedListComplete"] = False
+            doc["loadedListComplete"] = complete
         return doc
 
     return provide

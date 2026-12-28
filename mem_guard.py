@@ -1664,7 +1664,11 @@ _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][
 _WORD_BREAK = set(" \t\r\n;&|()<>")
 
 
-def _input_substitutions(text: str) -> Iterator[str]:
+def _backtick_body(body: str) -> str:
+    return body.replace("\\`", "`").replace("\\\\", "\\")
+
+
+def _input_substitutions(text: str, nested: list[str]) -> Iterator[str]:
     """Only substitutions run inside expanding input. Literal lines are data."""
     end = quote = ""
     escaped = False
@@ -1686,7 +1690,10 @@ def _input_substitutions(text: str) -> Iterator[str]:
             if level:
                 level -= 1
             if not level:
-                yield text[start:i]
+                body = text[start:i]
+                if "`" in body:
+                    nested.append(_backtick_body(body) if end == "`" else body)
+                yield body
                 end = ""
         elif end == ")" and ch == "(":
             level += 1
@@ -1694,13 +1701,16 @@ def _input_substitutions(text: str) -> Iterator[str]:
             quote = ch
 
 
-def _shell_text(command: str, *, expand: bool = False) -> str:
+def _shell_text(command: str, *, expand: bool = False, nested: Optional[list[str]] = None) -> str:
     """The command without what bash never runs: comments (a '#' that starts an unquoted word, to
     the end of its line), heredoc bodies (up to the delimiter line) and backslash-newline line
     continuations. Quotes are kept for shlex; newlines still separate commands."""
     out: list[str] = []
     pending: list[tuple[str, bool, bool]] = []
     substitutions = []
+    if nested is None:
+        nested = []
+    backtick = None
     quote_start = 0
     quote = ""  # "'", '"' or "$'"
     word_start = True
@@ -1723,7 +1733,7 @@ def _shell_text(command: str, *, expand: bool = False) -> str:
             i += 1
             if ch == quote[-1]:
                 if expand and quote == '"':
-                    substitutions.extend(_input_substitutions(command[quote_start : i - 1]))
+                    substitutions.extend(_input_substitutions(command[quote_start : i - 1], nested))
                 quote, word_start = "", False
             continue
         if ch == "\\" and i + 1 < n:
@@ -1736,6 +1746,12 @@ def _shell_text(command: str, *, expand: bool = False) -> str:
             end = command.find("\n", i)
             i = n if end < 0 else end
             continue
+        if expand and ch == "`":
+            if backtick is None:
+                backtick = i + 1
+            else:
+                nested.append(_backtick_body(command[backtick:i]))
+                backtick = None
         if expand and command.startswith("<<<", i):
             out.append(" <<< ")
             i += 3
@@ -1768,7 +1784,7 @@ def _shell_text(command: str, *, expand: bool = False) -> str:
                     if (line.lstrip("\t") if strip_tabs else line) == word:
                         break
                 if expand and unquoted:
-                    substitutions.extend(_input_substitutions(command[start:i]))
+                    substitutions.extend(_input_substitutions(command[start:i], nested))
             pending = []
             continue
         if ch in "'\"":
@@ -1784,8 +1800,8 @@ def _shell_text(command: str, *, expand: bool = False) -> str:
     return "\n".join(["".join(out), *substitutions])
 
 
-def _simple_commands(command: str, *, expand: bool = False) -> Iterator[list[str]]:
-    text = _shell_text(command, expand=expand).replace("\n", " ; ")
+def _simple_commands(command: str, *, expand: bool = False, nested: Optional[list[str]] = None) -> Iterator[list[str]]:
+    text = _shell_text(command, expand=expand, nested=nested).replace("\n", " ; ")
     lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""  # comments were removed above, the way bash reads them
@@ -2071,26 +2087,41 @@ def _match_command(command: Any, depth: int = 0) -> Optional[tuple[str, str]]:
         return None
     best = _match_pass(command, depth, None)
     split_env = "-S" in command or "--split-string" in command
-    if not split_env and not any(marker in command for marker in ("<", ">", "$(")):
+    if not split_env and not any(marker in command for marker in ("<", ">", "$(", "`")):
         return best
     # Preserve matches from both earlier parses.
+    nested: list[str] = []
     for split in (shlex.split, _env_words) if split_env else (shlex.split,):
         try:
-            extra = _match_pass(command, depth, split)
+            nested.clear()
+            extra = _match_pass(command, depth, split, nested)
         except ValueError:
             if best is None:
                 raise
             continue
         if extra and (not best or HOOK_NEEDS[extra[1]][0] > HOOK_NEEDS[best[1]][0]):
             best = extra
+    if nested:
+        try:
+            if depth >= 3:
+                raise ValueError("hook command exceeds shell depth limit")
+            extra = _match_command("\n".join(nested), depth + 1)
+        except ValueError:
+            if best is None:
+                raise
+        else:
+            if extra and (not best or HOOK_NEEDS[extra[1]][0] > HOOK_NEEDS[best[1]][0]):
+                best = extra
     return best
 
 
-def _match_pass(command: str, depth: int, expand: Optional[_Split]) -> Optional[tuple[str, str]]:
+def _match_pass(
+    command: str, depth: int, expand: Optional[_Split], nested: Optional[list[str]] = None
+) -> Optional[tuple[str, str]]:
     if len(command) > 64 << 10:
         raise ValueError("hook command exceeds size limit")
     strongest = None
-    for tokens in _simple_commands(command, expand=expand is not None):
+    for tokens in _simple_commands(command, expand=expand is not None, nested=nested):
         found = _match_simple(tokens, depth, expand)
         if found is not None and (strongest is None or HOOK_NEEDS[found[1]][0] > HOOK_NEEDS[strongest[1]][0]):
             strongest = found

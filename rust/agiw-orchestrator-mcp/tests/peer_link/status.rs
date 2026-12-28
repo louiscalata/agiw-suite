@@ -569,3 +569,26 @@ fn monitor_projects_inventory_completeness() {
         );
     }
 }
+
+#[test]
+fn reading_complete_inventory() {
+    let doc = lmstudio_status(
+        "mac",
+        FIXTURE,
+        || 100.,
+        |_| Ok(br#"{"data":[{"id":"m","type":"llm","state":"loaded"}]}"#.to_vec()),
+    )
+    .unwrap();
+    assert_eq!(doc.get("modelsTotal"), Some(&Value::integer(1)));
+    assert_eq!(doc.get("loadedListComplete"), Some(&Bool(true)));
+}
+
+#[test]
+fn reading_embeddings_do_not_consume_slots() {
+    let body = format!(
+        r#"{{"data":[{}{{"id":"m","type":"llm","state":"loaded"}}]}}"#,
+        r#"{"id":"e","type":"embeddings"},"#.repeat(MAX_MODELS)
+    );
+    let doc = lmstudio_status("mac", FIXTURE, || 100., |_| Ok(body.as_bytes().to_vec())).unwrap();
+    assert!(matches!(doc.get("models"), Some(Array(rows)) if rows.len() == 1));
+}

@@ -123,10 +123,14 @@ fn heredoc(command: &str) -> Option<(&str, bool, &str)> {
 
 // mem_guard.py: def _shell_text(command)
 pub fn shell_text(command: &str) -> String {
-    shell_input(command, false)
+    shell_input(command, false, &mut Vec::new())
 }
 
-fn input_substitutions(text: &str, out: &mut String) {
+fn backtick_body(body: &str) -> String {
+    body.replace("\\`", "`").replace("\\\\", "\\")
+}
+
+fn input_substitutions(text: &str, out: &mut String, nested: &mut Vec<String>) {
     let (mut end, mut quote) = (None, None);
     let mut escaped = false;
     let (mut level, mut start) = (0usize, 0);
@@ -150,8 +154,16 @@ fn input_substitutions(text: &str, out: &mut String) {
         } else if Some(ch) == end {
             level = level.saturating_sub(1);
             if level == 0 {
+                let body = &text[start..i];
+                if body.contains('`') {
+                    nested.push(if ch == '`' {
+                        backtick_body(body)
+                    } else {
+                        body.to_owned()
+                    });
+                }
                 out.push('\n');
-                out.push_str(&text[start..i]);
+                out.push_str(body);
                 end = None;
             }
         } else if end == Some(')') && ch == '(' {
@@ -162,8 +174,9 @@ fn input_substitutions(text: &str, out: &mut String) {
     }
 }
 
-fn shell_input(mut command: &str, expand: bool) -> String {
+fn shell_input(mut command: &str, expand: bool, nested: &mut Vec<String>) -> String {
     let mut substitutions = String::new();
+    let mut backtick: Option<&str> = None;
     let mut quoted = "";
     let mut out = String::with_capacity(command.len());
     let mut pending = Vec::new();
@@ -188,6 +201,7 @@ fn shell_input(mut command: &str, expand: bool) -> String {
                     input_substitutions(
                         &quoted[..quoted.len() - command.len()],
                         &mut substitutions,
+                        nested,
                     );
                 }
                 quote = None;
@@ -199,6 +213,13 @@ fn shell_input(mut command: &str, expand: bool) -> String {
         if ch == '#' && word_start {
             command = &command[command.find('\n').unwrap_or(command.len())..];
             continue;
+        }
+        if expand && ch == '`' {
+            if let Some(body) = backtick.take() {
+                nested.push(backtick_body(&body[..body.len() - command.len()]));
+            } else {
+                backtick = Some(rest);
+            }
         }
         if expand && command.starts_with("<<<") {
             out.push_str(" <<< ");
@@ -248,7 +269,11 @@ fn shell_input(mut command: &str, expand: bool) -> String {
                     }
                 }
                 if expand && unquoted {
-                    input_substitutions(&body[..body.len() - command.len()], &mut substitutions);
+                    input_substitutions(
+                        &body[..body.len() - command.len()],
+                        &mut substitutions,
+                        nested,
+                    );
                 }
             }
         }
@@ -259,12 +284,16 @@ fn shell_input(mut command: &str, expand: bool) -> String {
 
 // mem_guard.py: def _simple_commands(command)
 pub fn simple_commands(command: &str) -> Result<Vec<Vec<String>>, &'static str> {
-    parse_commands(command, false)
+    parse_commands(command, false, &mut Vec::new())
 }
 
-fn parse_commands(command: &str, expand: bool) -> Result<Vec<Vec<String>>, &'static str> {
+fn parse_commands(
+    command: &str,
+    expand: bool,
+    nested: &mut Vec<String>,
+) -> Result<Vec<Vec<String>>, &'static str> {
     let mut redirect = false;
-    let text = shell_input(command, expand).replace('\n', " ; ");
+    let text = shell_input(command, expand, nested).replace('\n', " ; ");
     let mut chars = text.chars().peekable();
     let mut commands = Vec::new();
     let mut current = Vec::new();
@@ -635,7 +664,7 @@ fn match_simple(
                 if depth >= 3 {
                     return Err(VALUE_ERROR);
                 }
-                return match_pass(pair[1], depth + 1, expand);
+                return match_pass(pair[1], depth + 1, expand, &mut Vec::new());
             }
         }
         return Ok(None);
@@ -653,7 +682,7 @@ fn match_simple(
             return Err(VALUE_ERROR);
         }
         if base == "eval" {
-            return match_pass(&nested.join(" "), depth + 1, expand);
+            return match_pass(&nested.join(" "), depth + 1, expand, &mut Vec::new());
         }
         return match_simple(nested, depth + 1, expand);
     }
@@ -705,9 +734,10 @@ fn match_simple(
 
 // mem_guard.py: def _match_command(command, depth=0)
 pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &'static str> {
-    let mut best = match_pass(command, depth, None)?;
+    let mut nested = Vec::new();
+    let mut best = match_pass(command, depth, None, &mut nested)?;
     let split_env = command.contains("-S") || command.contains("--split-string");
-    if !split_env && !command.contains(['<', '>']) && !command.contains("$(") {
+    if !split_env && !command.contains(['<', '>', '`']) && !command.contains("$(") {
         return Ok(best);
     }
     // Preserve matches from both earlier parses.
@@ -716,8 +746,8 @@ pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &
     } else {
         &[crate::telemetry_live::shell_words]
     };
-    for &split in splitters {
-        match match_pass(command, depth, Some(split)) {
+    let mut consider = |result: Result<Option<HookMatch>, &'static str>| {
+        match result {
             Err(error) if best.is_none() => return Err(error),
             Ok(Some(new))
                 if best
@@ -728,6 +758,18 @@ pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &
             }
             _ => {}
         }
+        Ok(())
+    };
+    for &split in splitters {
+        nested.clear();
+        consider(match_pass(command, depth, Some(split), &mut nested))?;
+    }
+    if !nested.is_empty() {
+        consider(if depth >= 3 {
+            Err(VALUE_ERROR)
+        } else {
+            match_command(&nested.join("\n"), depth + 1)
+        })?;
     }
     Ok(best)
 }
@@ -736,12 +778,13 @@ fn match_pass(
     command: &str,
     depth: usize,
     expand: Option<Split>,
+    nested: &mut Vec<String>,
 ) -> Result<Option<HookMatch>, &'static str> {
     if crate::json::text::codepoints(command).count() > 64 << 10 {
         return Err(VALUE_ERROR);
     }
     let mut strongest: Option<HookMatch> = None;
-    for tokens in parse_commands(command, expand.is_some())? {
+    for tokens in parse_commands(command, expand.is_some(), nested)? {
         let words: Vec<_> = tokens.iter().map(String::as_str).collect();
         if let Some(found) = match_simple(&words, depth, expand)? {
             if strongest

@@ -595,10 +595,11 @@ class SnapshotStore:
                    or now - full > FULL_SAMPLE_MAX_AGE)
         if expired:
             data['activityKnown'] = False
-        for row in data.get('models', []):
-            if (expired and row['host'] == 'mac') or not row_is_live(row, data['liveness'], elapsed):
-                withdraw_model(row)
-                data['activityKnown'] = False
+        for key in ('models', 'localInstanceObservations'):
+            for row in data.get(key) or []:
+                if (expired and row['host'] == 'mac') or not row_is_live(row, data['liveness'], elapsed):
+                    withdraw_model(row)
+                    data['activityKnown'] = False
         data['fleetState'] = fleet
         if isinstance(data.get('inference'), dict):
             data['inference']['fleetState'] = fleet
@@ -1388,9 +1389,7 @@ def start_peer_link(store, report=None):
         name = socket.gethostname().split('.')[0]
 
         def provide():
-            with store.lock:
-                snapshot = store.snapshot
-            return peer_feed.mac_presence(snapshot, name.lower())
+            return peer_feed.mac_presence(store.read(), name.lower())
 
         state_dir = peer_link.default_state_dir()
         lock = StateLock(state_dir).acquire()
