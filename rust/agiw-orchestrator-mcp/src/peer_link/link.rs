@@ -772,9 +772,10 @@ impl PeerLink {
         let mut notify = self.me();
         notify.set("invite", s(&id));
         notify.set("port", Value::integer(self.options.status_port.into()));
-        let status = self.post(&endpoint, "notify", &notify, 512)?.status;
-        if status != 200 {
+        let notice = self.post(&endpoint, "notify", &notify, 512);
+        if !matches!(&notice, Ok(response) if response.status == 200) {
             self.lock().outbound.retain(|v| v.id != id);
+            let status = notice?.status;
             return Err(Error::new(
                 "CONNECTIONERROR",
                 format!("{name} did not accept the invite notice ({status})"),
@@ -1056,6 +1057,13 @@ impl PeerLink {
         };
         let name = &pending.peer.name;
         let node = &pending.peer.node;
+        if self.store.load()?.contains_key(node) {
+            self.invalidate();
+            return Err(Error::new(
+                "PERMISSIONERROR",
+                format!("already paired on this machine. Run `agiw unpair {node}` here, then request a new invite"),
+            ));
+        }
         let spake = Spake::new(
             "joiner",
             pin,

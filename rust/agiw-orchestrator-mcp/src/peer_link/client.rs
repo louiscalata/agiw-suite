@@ -55,10 +55,7 @@ pub(super) fn verify(actual: &(impl Text + ?Sized), expected: &str) -> Result<bo
         .ok()
         .filter(|value| value.is_ascii())
     else {
-        return Err(Error::new(
-            "TYPEERROR",
-            "comparing strings with non-ASCII characters is not supported",
-        ));
+        return Ok(false);
     };
     Ok(compare_digest(actual.as_bytes(), expected.as_bytes()))
 }

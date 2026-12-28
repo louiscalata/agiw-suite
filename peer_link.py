@@ -379,11 +379,8 @@ def _win_dpapi(data: bytes, entropy: bytes, protect: bool) -> bytes:
     )
     del keep_in, keep_extra
     if not ok:
-        raise (
-            LooseSecret("this secret was not sealed by this Windows account")
-            if not protect
-            else PermissionError("DPAPI could not seal the secret")
-        )
+        # A failed unprotect does not establish that the record was exposed.
+        raise PermissionError("DPAPI could not seal the secret" if protect else "DPAPI could not open the secret")
     try:
         return ctypes.string_at(result.pbData, result.cbData)
     finally:
@@ -400,7 +397,7 @@ def _win_unprotect(blob: bytes, entropy: bytes) -> bytes:
 
 SEAL_PREFIX = "dpapi1:"
 
-# Windows: each trust record also carries a random generation that must match the one kept for that peer
+# Windows: each trust record carries a random generation for this local UUID and peer UUID
 # in this account's registry (HKCU, outside the state folder, writable only by this account and admins).
 # Unpairing or quarantining deletes the registry value, so restoring an exact old record file - even a
 # genuine sealed one whose link key a former peer still knows - can never bring that trust back.
@@ -431,8 +428,9 @@ def _gen_set(node: str, generation: str) -> None:
         winreg.SetValueEx(key, node, 0, winreg.REG_SZ, generation)
 
 
-def _gen_revoke_all() -> None:
-    """Every pairing's generation, at once. Used when a state folder was found open to others: a record
+def _gen_revoke_all(node: str | None = None) -> None:
+    """Revoke across local identities, optionally for just one peer.
+    Used without a filter when a state folder was found open to others: a record
     hidden there under any name and put back later can no longer match. Raises if it cannot finish, and
     then nothing is tightened or loaded."""
     if os.name != "nt":
@@ -444,14 +442,19 @@ def _gen_revoke_all() -> None:
     except FileNotFoundError:
         return
     with key:
+        index = 0
         while True:
             try:
-                name = winreg.EnumValue(key, 0)[0]
+                name = winreg.EnumValue(key, index)[0]
             except OSError as exc:
-                if getattr(exc, "winerror", None) == 259:  # ERROR_NO_MORE_ITEMS: every value is gone
+                if getattr(exc, "winerror", None) == 259:  # ERROR_NO_MORE_ITEMS
                     break
                 raise  # anything else (access denied, key deleted...) is not "done": nothing gets tightened
-            winreg.DeleteValue(key, name)
+            if node is None or name.casefold().rsplit(":", 1)[-1] == node:
+                winreg.DeleteValue(key, name)
+                index = 0  # Deleting a registry value can reorder the remaining names.
+            else:
+                index += 1
 
 
 def _gen_delete(node: str) -> None:
@@ -464,6 +467,42 @@ def _gen_delete(node: str) -> None:
             winreg.DeleteValue(key, node)
     except FileNotFoundError:
         pass
+
+
+def _gen_current(local: str, node: str, generation: str) -> str | None:
+    name = f"{local}:{node}"
+    current = _gen_get(name)
+    if current is not None:
+        return current
+    # Only the record matching the old value can claim it. Copy before removing it.
+    legacy = _gen_get(node)
+    if legacy is None or not hmac.compare_digest(legacy, generation):
+        return None
+    _gen_set(name, legacy)
+    if _gen_get(name) != legacy:
+        raise PermissionError("could not verify the migrated pairing")
+    _gen_delete(node)
+    return legacy
+
+
+def _gen_revoke(state_dir: Path, node: str, *, legacy: bool) -> None:
+    if os.name != "nt":
+        return
+    identity = _identity_or_damaged(state_dir / IDENTITY_FILE) or _identity_or_damaged(state_dir / IDENTITY_BACKUP)
+    if identity is None:
+        # A later identity restore must not revive this peer under any local UUID.
+        _gen_revoke_all(node)
+        return
+    name = f"{identity[0]}:{node}"
+    current = _gen_get(name)
+    if current is not None:
+        # A migration interrupted after the copy may have left both values.
+        if _gen_get(node) == current:
+            _gen_delete(node)
+        _gen_delete(name)
+        return
+    if legacy:
+        _gen_delete(node)
 
 
 def _seal(secret: str, purpose: str) -> str:
@@ -635,10 +674,10 @@ def _case_variants(folder: Path, canonical: str) -> list[str]:
     return [n for n in names if n.casefold() == canonical.casefold() and n != canonical]
 
 
-def _quarantine_trust_record(path: str) -> None:
+def _quarantine_trust_record(path: str, state_dir: Path, *, legacy: bool = True) -> None:
     """Rename a trust record out of use (kept for inspection); the user pairs that machine again."""
     folder, name = os.path.split(path)
-    _gen_delete(name[: -len(".json")].casefold())  # revoked first: a restored copy can never be trusted again
+    _gen_revoke(state_dir, name[: -len(".json")].casefold(), legacy=legacy)
     os.replace(path, os.path.join(folder, f"{name}.quarantined-{int(time.time())}"))
     with _quarantine_lock:
         nodes = _quarantined.setdefault(folder, [])
@@ -656,6 +695,7 @@ def _win_retire_exposed(directory: Path, unconditional: bool = False) -> None:
     unconditional: the folder itself was found open to others. Then a secret's current owner and access
     list prove nothing (whoever could write the folder could also have written the file and then made its
     access list look private), so every secret below is retired, whatever it looks like now."""
+    state_dir = directory.parent if directory.name == "trusted" else directory
     stack = [str(directory)]
     while stack:
         with os.scandir(stack.pop()) as entries:
@@ -683,7 +723,7 @@ def _win_retire_exposed(directory: Path, unconditional: bool = False) -> None:
                 if kind == "token":
                     os.unlink(entry.path)
                 else:
-                    _quarantine_trust_record(entry.path)
+                    _quarantine_trust_record(entry.path, state_dir)
             except FileNotFoundError:
                 pass
 
@@ -918,11 +958,16 @@ def load_control_token(state_dir: Path) -> str:
         return value
 
 
+def _unreadable_pairing(node: str) -> str:
+    return f"pairing temporarily unreadable. If this keeps failing, run `agiw unpair {node}` to clear it."
+
+
 class TrustStore:
     """trusted/<uuid>.json, one file per paired peer, like PAIR's trusted-node store."""
 
     def __init__(self, state_dir: Path):
         self.dir = state_dir / "trusted"
+        self.unreadable: set[str] = set()
         self._lock = threading.Lock()
 
     @property
@@ -940,6 +985,7 @@ class TrustStore:
     def _load(self) -> dict[str, dict]:
         pins = {}
         self.registry_error: str | None = None
+        self.unreadable = set()
         try:
             os.lstat(self.dir)
         except OSError:
@@ -961,7 +1007,7 @@ class TrustStore:
             if path.name != path.name.casefold() and _secret_kind(str(path)) == "trust":
                 # '<UUID>.JSON' and similar: never written by this code, so planted; set aside, never trusted.
                 try:
-                    _quarantine_trust_record(str(path))
+                    _quarantine_trust_record(str(path), self.dir.parent)
                 except OSError:
                     pass
                 continue
@@ -970,7 +1016,7 @@ class TrustStore:
             except LooseSecret:
                 # Someone else could have read this link key: stop trusting it; the user pairs again.
                 try:
-                    _quarantine_trust_record(str(path))
+                    _quarantine_trust_record(str(path), self.dir.parent)
                 except OSError:
                     pass
                 continue
@@ -983,27 +1029,33 @@ class TrustStore:
                     or pin.get("host") not in HOST_KINDS
                 ):
                     continue
+                legacy = True
                 try:
                     # Bound to this record's UUID, so a sealed key cannot be moved to another peer's record.
                     opened = _unseal(pin["linkKey"], "agiw-peer link " + path.stem)
                     if os.name == "nt":
                         key_hex, _, generation = opened.partition(":")
                         try:
-                            current = _gen_get(path.stem)
-                        except OSError as exc:
-                            # Unreadable registry: no trust from this record now, and nothing is revoked or moved;
-                            # it loads again once the registry answers.
+                            local, _ = _read_identity(self.dir.parent / IDENTITY_FILE)
+                            current = _gen_current(local, path.stem, generation)
+                        except (OSError, IdentityDamaged) as exc:
+                            # Retry without moving the record or granting trust.
                             self.registry_error = type(exc).__name__
+                            self.unreadable.add(path.stem)
                             continue
                         if current is None or not hmac.compare_digest(generation, current):
+                            legacy = False
                             raise LooseSecret("trust record is not the current pairing (revoked or replayed)")
                         opened = key_hex
                     key = bytes.fromhex(opened)
                 except LooseSecret:
                     try:
-                        _quarantine_trust_record(str(path))
+                        _quarantine_trust_record(str(path), self.dir.parent, legacy=legacy)
                     except OSError:
                         pass
+                    continue
+                except OSError:
+                    self.unreadable.add(path.stem)
                     continue
                 if len(key) != 32:
                     continue
@@ -1031,10 +1083,13 @@ class TrustStore:
             old = None
             if path.exists():
                 old = self.load().get(node)
+                if node in self.unreadable:
+                    raise PermissionError(_unreadable_pairing(node))
                 if old and not hmac.compare_digest(old["key"], key):
                     raise PermissionError("this machine is already paired with a different key; unpair it first")
             stored = key.hex()
             if os.name == "nt":
+                registry_name = f"{load_identity(self.dir.parent)}:{node}"
                 # A re-pin of a record that just loaded (same key) keeps the generation that record carries
                 # and never sets the registry, so a failed or missing write leaves the record loadable. A
                 # first pin, with no record loaded, sets a new one.
@@ -1042,7 +1097,7 @@ class TrustStore:
                     generation = _unseal(old["linkKey"], "agiw-peer link " + node).partition(":")[2]
                 else:
                     generation = secrets.token_hex(16)
-                    _gen_set(node, generation)
+                    _gen_set(registry_name, generation)
                 stored = f"{stored}:{generation}"
             record = json.dumps(
                 {
@@ -1059,7 +1114,7 @@ class TrustStore:
             # the revoked generation, so it never loads, but this call still succeeds, and it can overwrite a
             # newer pairing's record, which is then lost (pair again). A revocation before the load above is
             # not visible here: that pin is a first pin.
-            if os.name == "nt" and old and _gen_get(node) != generation:
+            if os.name == "nt" and old and _gen_get(registry_name) != generation:
                 raise PermissionError("this pairing was revoked while it was being saved; pair again")
             _write_private(path, record)
             with _quarantine_lock:
@@ -1069,9 +1124,10 @@ class TrustStore:
 
     def remove(self, node: str) -> bool:
         with _token_lock, self._lock:
-            _gen_delete(node)  # revoked even if someone later puts the old file back
+            path = self.dir / f"{node}.json"
+            _gen_revoke(self.dir.parent, node, legacy=path.exists())
             try:
-                (self.dir / f"{node}.json").unlink()
+                path.unlink()
                 return True
             except FileNotFoundError:
                 return False
@@ -1604,6 +1660,10 @@ class LinkServer(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
+def _matches_digest(received: str, expected: str) -> bool:
+    return received.isascii() and hmac.compare_digest(received, expected)
+
+
 class LinkHandler(BaseHTTPRequestHandler):
     server_version = "agiw-peer"
     sys_version = ""
@@ -1668,7 +1728,7 @@ class LinkHandler(BaseHTTPRequestHandler):
         token = link.current_control_token()
         if token is None or not hmac.compare_digest(issued_under, control_token_id(token)):
             return False  # rotated since the challenge was issued: the old token is revoked mid-exchange too
-        return hmac.compare_digest(proof, control_client_proof(token, ns, nc, self.command, self.path, body))
+        return _matches_digest(proof, control_client_proof(token, ns, nc, self.command, self.path, body))
 
     def do_GET(self):
         link: PeerLink = self.server.link
@@ -1751,9 +1811,8 @@ class LinkHandler(BaseHTTPRequestHandler):
             return self._send(403)
         keys = Subkeys(pin["key"])
         signed = "\n".join(("GET", PREFIX + "/status", node, link.node, ts, nonce)).encode()
-        if not hmac.compare_digest(
-            sig, hmac.new(keys.request, signed, hashlib.sha256).hexdigest()
-        ) or not link.nonces_for(node).fresh(nonce, time.monotonic()):
+        expected = hmac.new(keys.request, signed, hashlib.sha256).hexdigest()
+        if not _matches_digest(sig, expected) or not link.nonces_for(node).fresh(nonce, time.monotonic()):
             return self._send(403)
         try:
             status = link._bounded_self_status()
@@ -1814,7 +1873,7 @@ def control_request(
         if (
             not isinstance(ns, str)
             or not re.fullmatch(r"[0-9a-f]{32}", ns)
-            or not hmac.compare_digest(str(hello.get("proof", "")), control_server_proof(token, nc, ns))
+            or not _matches_digest(str(hello.get("proof", "")), control_server_proof(token, nc, ns))
         ):
             raise PermissionError(f"the process on 127.0.0.1:{port} is not your peer link; nothing was sent to it")
         if conn.sock is None:
@@ -1934,7 +1993,7 @@ def fetch_status(link_key: bytes, me: str, address: str, port: int, peer_node: s
     if status != 200:
         raise ConnectionError(f"peer answered {status}")
     expected = hmac.new(keys.reply, _reply_header(nonce, peer_node, me) + body, hashlib.sha256)
-    if headers.get("x-agiw-node") != peer_node or not hmac.compare_digest(
+    if headers.get("x-agiw-node") != peer_node or not _matches_digest(
         headers.get("x-agiw-sig", ""), expected.hexdigest()
     ):
         raise PermissionError("peer reply signature invalid")
@@ -2237,7 +2296,8 @@ class PeerLink:
         trusted = self.trusted()
         rows = []
         with self._lock:
-            for node in sorted(set(trusted) | set(self._seen)):
+            unreadable = self.store.unreadable if os.name == "nt" else set()
+            for node in sorted(set(trusted) | set(self._seen) | unreadable):
                 seen, live, pin = self._seen.get(node, {}), self._live.get(node, {}), trusted.get(node)
                 row = {
                     "node": node,
@@ -2251,7 +2311,9 @@ class PeerLink:
                     "inviteWaiting": node in self._inbound,
                 }
                 good = live.get("statusAt")
-                if pin is None:
+                if node in unreadable:
+                    row.update(state="unknown", paired=None, error=_unreadable_pairing(node))
+                elif pin is None:
                     row["state"] = "available"
                 elif good is not None and now - good <= CONNECTED_WITHIN:
                     row["state"], row["status"] = "connected", live.get("status")
@@ -2291,6 +2353,8 @@ class PeerLink:
             node, seen = self._resolve(peer)
             if node in self.trusted():
                 raise ValueError("already paired; unpair first to pair again")
+            if os.name == "nt" and node in self.store.unreadable:
+                raise PermissionError(_unreadable_pairing(node))
             pin = f"{secrets.randbelow(1_000_000):06d}"
             invite_id = secrets.token_hex(16)
             expires = self.clock() + INVITE_TTL
@@ -2305,19 +2369,22 @@ class PeerLink:
             for old in [i for i, v in self._outbound.items() if v["peer"]["node"] == node]:
                 del self._outbound[old]
             self._outbound[invite_id] = record
-        status, _h, _b = _http(
-            seen["address"],
-            seen["port"],
-            "POST",
-            PREFIX + "/pair/notify",
-            {"Content-Type": "application/json"},
-            canonical({**self.me(), "invite": invite_id, "port": self.status_port}),
-            512,
-        )
-        if status != 200:
+        try:
+            status, _h, _b = _http(
+                seen["address"],
+                seen["port"],
+                "POST",
+                PREFIX + "/pair/notify",
+                {"Content-Type": "application/json"},
+                canonical({**self.me(), "invite": invite_id, "port": self.status_port}),
+                512,
+            )
+            if status != 200:
+                raise ConnectionError(f"{seen['name']} did not accept the invite notice ({status})")
+        except Exception:
             with self._lock:
                 self._outbound.pop(invite_id, None)
-            raise ConnectionError(f"{seen['name']} did not accept the invite notice ({status})")
+            raise
         return {
             "pin": pin,
             "peer": seen["name"],
@@ -2374,7 +2441,7 @@ class PeerLink:
                 ):
                     return 404, {"error": "no such invite"}
                 keys, joiner = record["spake"], record["peer"]
-                if not hmac.compare_digest(confirm, keys["joinerConfirm"]):
+                if not _matches_digest(confirm, keys["joinerConfirm"]):
                     record["spake"] = None
                     return 403, {"error": "wrong PIN"}
                 del self._outbound[record["id"]]
@@ -2397,7 +2464,7 @@ class PeerLink:
             # The joiner retrying after a lost reply (or a duplicate in flight): same exchange, same answer,
             # nothing new pinned. Wait outside the lock for the first finish to save; the ack is only ever
             # sent once pinned.
-            if not hmac.compare_digest(confirm, done["joinerConfirm"]):
+            if not _matches_digest(confirm, done["joinerConfirm"]):
                 return 403, {"error": "wrong PIN"}
             done["saved"].wait(5.0)
             with self._lock:
@@ -2499,6 +2566,14 @@ class PeerLink:
             if len(matches) != 1:
                 raise LookupError("no single pending invite matches " + repr(peer[:64]))
             pending = matches[0]
+            node = pending["peer"]["node"]
+            if node in self.store.load():
+                self._invalidate()
+                raise PermissionError(
+                    f"already paired on this machine. Run `agiw unpair {node}` here, then request a new invite"
+                )
+            if os.name == "nt" and node in self.store.unreadable:
+                raise PermissionError(_unreadable_pairing(node))
             invite = dict(pending)
         spake = Spake("joiner", pin, invite["peer"], self.me(), invite["invite"])
         status, _h, raw = _http(
@@ -2515,7 +2590,7 @@ class PeerLink:
         reply = strict_json(raw)
         keys = spake.finish(reply.get("y"))
         attempt = reply.get("attempt")
-        if not hmac.compare_digest(str(reply.get("confirm", "")), keys["inviterConfirm"]):
+        if not _matches_digest(str(reply.get("confirm", "")), keys["inviterConfirm"]):
             _http(
                 invite["address"],
                 invite["port"],
@@ -2545,7 +2620,7 @@ class PeerLink:
                 continue
         if status != 200:
             raise ConnectionError(f"{invite['peer']['name']} did not confirm the pairing ({status})")
-        if not hmac.compare_digest(ack, keys["finishAck"]):
+        if not _matches_digest(ack, keys["finishAck"]):
             # A bare 200 proves nothing: only the machine holding the PIN-derived keys can make this ack.
             raise PermissionError(f"{invite['peer']['name']}'s confirmation was not authentic; nothing was paired")
         with self._lock:
@@ -2573,6 +2648,8 @@ class PeerLink:
         with self._lock:
             trusted = self.trusted()
             matches = [n for n, p in trusted.items() if peer in (n, p.get("name"))]
+            if os.name == "nt" and peer in self.store.unreadable and peer not in matches:
+                matches.append(peer)
             # An inviter save still in flight is not in the trust store yet (or not in the cached view of
             # it), but it is about to be: unpair covers it too.
             for done in self._completed.values():

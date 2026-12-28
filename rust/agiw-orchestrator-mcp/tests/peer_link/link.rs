@@ -471,6 +471,52 @@ fn raw_method_errors() {
 
 const TRUSTED: &str = "00000000-0000-4000-8000-000000000002";
 
+fn offline_link(home: &Temp) -> PeerLink {
+    let mut opts = options(&home.0, 1, &Arc::new(AtomicU64::new(100)));
+    opts.transport = Arc::new(|_| Err(Error::new("TIMEOUTERROR", "offline")));
+    let link = PeerLink::new(opts).unwrap();
+    link.handle_datagram(
+        &p::make_hello(TRUSTED, "windows", "two", 46002, 0.0).unwrap(),
+        ADDRESS,
+    );
+    link
+}
+
+#[test]
+fn offline_notice_retires_pin() {
+    let home = Temp::new();
+    let link = offline_link(&home);
+    assert_eq!(link.invite("two").unwrap_err().code, "TIMEOUTERROR");
+    assert_eq!(
+        link.snapshot(false).unwrap().get("invitesShowingPin"),
+        Some(&Array(vec![]))
+    );
+}
+
+#[test]
+fn existing_pairing_stops_accept_before_start() {
+    let home = Temp::new();
+    let link = offline_link(&home);
+    link.store.pin(TRUSTED, "two", "windows", &[1; 32]).unwrap();
+    let notice = Value::object(vec![
+        ("node", Value::string(TRUSTED)),
+        ("host", Value::string("windows")),
+        ("name", Value::string("two")),
+        ("invite", Value::string("a".repeat(32))),
+        ("port", Value::integer(46002)),
+    ]);
+    assert_eq!(link.on_notify(&notice, ADDRESS).0, 200);
+    let error = link.accept("two", "123456").unwrap_err();
+    assert_eq!(error.code, "PERMISSIONERROR");
+    assert!(error.message.as_str().unwrap().contains("unpair"));
+    assert_eq!(link.store.load().unwrap()[TRUSTED].key, [1; 32]);
+    assert_eq!(
+        link.unpair("two").unwrap().get("unpaired"),
+        Some(&Value::string(TRUSTED))
+    );
+    assert!(link.store.load().unwrap().is_empty());
+}
+
 #[test]
 // peer_link.py: def _status(self)
 fn raw_status_signatures() {

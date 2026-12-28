@@ -15,7 +15,6 @@ peerLink is turned on.
 from __future__ import annotations
 
 import errno
-import hmac
 import json
 import math
 import os
@@ -686,7 +685,7 @@ def _control_get(state_dir: Path, port: int, path: str, deadline: float = CONTRO
     if (
         not isinstance(ns, str)
         or not _NONCE.match(ns)
-        or not hmac.compare_digest(str(hello.get("proof", "")), peer_link.control_server_proof(token, nc, ns))
+        or not peer_link._matches_digest(str(hello.get("proof", "")), peer_link.control_server_proof(token, nc, ns))
     ):
         raise LinkUnavailable("the process on the peer-link port did not prove it is your peer link; nothing was sent")
     status, _h, body = peer_link._http(

@@ -35,12 +35,7 @@ for line in sys.stdin:
     invalid_signature = (f"X-Agiw-Node: {trusted}\r\nX-Agiw-Ts: 1700000000.125\r\n"
                          f"X-Agiw-Nonce: {'1' * 32}\r\nX-Agiw-Sig: é\r\n") in data
     with patch.object(p.time,"time",return_value=1700000000.125):
-        try:
-            p.LinkHandler(Socket(),("127.0.0.1",0),SimpleNamespace(link=link))
-        except TypeError as exc:
-            assert invalid_signature
-            assert str(exc) == "comparing strings with non-ASCII characters is not supported"
-            assert output.getvalue() == b""
-        else:
-            assert not invalid_signature
+        p.LinkHandler(Socket(),("127.0.0.1",0),SimpleNamespace(link=link))
+    if invalid_signature:
+        assert output.getvalue().startswith(b"HTTP/1.0 403 ")
     print(json.dumps(output.getvalue().decode("latin-1")))
