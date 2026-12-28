@@ -574,6 +574,31 @@ fn idle_slot_ids() {
 }
 
 #[test]
+fn busy_slot_precedes_missing_id() {
+    let mut p = props();
+    p.set("total_slots", num(2));
+    for (busy, reason) in [(true, "lane is busy"), (false, "slot IDs")] {
+        let data = Array(vec![
+            Value::object(vec![("is_processing", Bool(false))]),
+            Value::object(vec![("id", num(1)), ("is_processing", Bool(busy))]),
+        ]);
+        let fixture = Fixture {
+            replies: &[
+                response(200, &p),
+                response(200, &models()),
+                response(200, &data),
+            ],
+            requests: RefCell::new(vec![]),
+        };
+        let mut adapter =
+            OpenAIAdapter::with_transport(&s(URL), &s(MODEL), &Null, &fixture).unwrap();
+        adapter.discover().unwrap();
+        let error = adapter.loaded_evidence().unwrap_err();
+        assert!(error.message.starts_with(reason), "{}", error.message);
+    }
+}
+
+#[test]
 fn gsm_explicit_units() {
     let mut inputs = vec![];
     for (gold, reply, outcome) in [

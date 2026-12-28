@@ -3453,6 +3453,28 @@ class RouterDualReadTests(unittest.TestCase):
         telemetry._mark_live_route(pipeline, source, mode)
         return router, mode, pipeline, source
 
+    def observe_holder(self, run_id, pid):
+        """Retry only when a bounded process lookup timed out during this sample."""
+        command = telemetry._bounded_command
+
+        def lookup(*args, **kwargs):
+            nonlocal timed_out
+            try:
+                return command(*args, **kwargs)
+            except TimeoutError:
+                timed_out = True
+                raise
+
+        deadline = time.monotonic() + 5
+        with mock.patch.object(telemetry, "_bounded_command", lookup):
+            while True:
+                timed_out = False
+                sample = self.observe()
+                actual = self.row(sample[0], run_id)["pid"]
+                if actual is not None or not timed_out or time.monotonic() >= deadline:
+                    self.assertEqual(actual, pid)
+                    return sample
+
     @staticmethod
     def row(router, run_id):
         return next(row for row in router["rows"] if row["runId"] == run_id)
@@ -3483,7 +3505,7 @@ class RouterDualReadTests(unittest.TestCase):
             self.assertTrue((self.root / "active.json").is_file())
             for name in ("locks", "active", "notes", "install-fence.json", "policy.json"):
                 self.assertFalse((self.root / name).exists(), name)
-            router, mode, pipeline, source = self.observe()
+            router, mode, pipeline, source = self.observe_holder("legacy-live", pid)
             row = self.row(router, "legacy-live")
             self.assertEqual((row["layout"], row["live"], row["state"], row["pid"]), ("legacy", True, "running", pid))
             self.assertEqual(
@@ -3500,7 +3522,7 @@ class RouterDualReadTests(unittest.TestCase):
             # single-run router writes the anonymous 3-key marker; it is this route's call, so
             # the route stays running and the marker is not a recovery.
             self.write_marker(None)
-            _router, _mode, pipeline, source = self.observe()
+            _router, _mode, pipeline, source = self.observe_holder("legacy-live", pid)
             self.assertEqual(
                 (
                     pipeline["status"],
@@ -3514,7 +3536,7 @@ class RouterDualReadTests(unittest.TestCase):
             self.assertEqual(source["state"], "live")
             # After P1 the same route's chat call writes the 5-key form: attributed by exact runId.
             self.write_marker("legacy-live.answer", operation="answer")
-            _router, _mode, pipeline, source = self.observe()
+            _router, _mode, pipeline, source = self.observe_holder("legacy-live", pid)
             components = {
                 c["id"]: c
                 for c in telemetry._route_components(
@@ -3536,7 +3558,7 @@ class RouterDualReadTests(unittest.TestCase):
             # Openers are not a test: a waiter-like process that merely opens owner.lock changes nothing.
             opener = os.open(str(self.root / "owner.lock"), os.O_RDONLY)
             try:
-                self.assertEqual(self.observe()[1]["state"], "processing")
+                self.assertEqual(self.observe_holder("legacy-live", pid)[1]["state"], "processing")
             finally:
                 os.close(opener)
             # (iii) While this Monitor may hold owner.lock, the EX holder is not provably the route.
@@ -3554,7 +3576,7 @@ class RouterDualReadTests(unittest.TestCase):
                 os.close(fd)
             self.assertEqual((blocked["state"], blocked["taskState"]), ("unknown", "unfinished"))
             self.assertIn("per-run router lock is held", blocked["evidence"])
-            self.assertEqual(self.observe()[1]["state"], "processing")
+            self.assertEqual(self.observe_holder("legacy-live", pid)[1]["state"], "processing")
             self.assert_no_lock_left_except_owner()
         # The holder died without finishing: a quarantined legacy run, never idle.
         router, mode, pipeline, _ = self.observe()
@@ -3599,6 +3621,19 @@ class RouterDualReadTests(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_live_holder_retries_a_timed_out_process_lookup(self):
+        pid = os.getpid()
+        started = time.time() - 1
+        self.run_in_process(self.per_run_layout(), "run-live", "a" * 64, stage="backend_draft")
+        listing = f"p{pid}\nf3\nau\nn{self.root}/locks/run-live.lock\n"
+        argv = ["python3", "-I", "-B", str(self.driver), "work"]
+        with (
+            mock.patch.object(telemetry, "_bounded_command", side_effect=[TimeoutError(), listing]),
+            mock.patch.object(telemetry, "_process_table", return_value={pid: (started, argv)}),
+        ):
+            router, mode, _, _ = self.observe_holder("run-live", pid)
+        self.assertEqual((self.row(router, "run-live")["pid"], mode["state"]), (pid, "processing"))
+
     def test_dual_read_per_run_live_holder(self):
         """New layout: a live run is its L1 held (SH|NB probe fails) on the inode its record binds;
         the process is attributed separately; N runs project as separate rows."""
@@ -3627,7 +3662,7 @@ class RouterDualReadTests(unittest.TestCase):
                 meta={"client": "codex", "host": "windows", "operation": "work"},
                 note=("waiting", "pc-route", "pre-begin"),
             )
-            router, mode, pipeline, source = self.observe()
+            router, mode, pipeline, source = self.observe_holder("run-live", pid)
             live = self.row(router, "run-live")
             record = json.loads((self.root / "active" / "run-live.json").read_text())
             self.assertEqual(record["runLock"]["ino"], os.stat(self.root / "locks" / "run-live.lock").st_ino)

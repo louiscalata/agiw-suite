@@ -392,6 +392,12 @@ impl<'a> OpenAIAdapter<'a> {
                 "slot count is missing from /props or disagrees with /slots",
             ));
         }
+        if entries
+            .iter()
+            .any(|slot| at(slot, "is_processing").truthy())
+        {
+            return Err(AdapterError::response("lane is busy: a slot is processing"));
+        }
         let mut seen = vec![false; entries.len()];
         for slot in entries {
             let id = match get(slot, "id") {
@@ -404,12 +410,6 @@ impl<'a> OpenAIAdapter<'a> {
                 ));
             }
             seen[id] = true;
-        }
-        if entries
-            .iter()
-            .any(|slot| at(slot, "is_processing").truthy())
-        {
-            return Err(AdapterError::response("lane is busy: a slot is processing"));
         }
         if reports_available_memory(&[&slots]) {
             return Err(AdapterError::response(
