@@ -5,22 +5,16 @@ name: Windows edition
 on:
   push:
     branches: [main]
-    paths: ['windows/**', 'peer_link.py', 'peer_feed.py', 'machine_state.py', 'inference_collect.py',
-            'fleet_state.py', 'remote_machines.py', 'speculative_config.py', 'speculative_launch.py', 'speculative_telemetry.py', 'eci_tuning.py', 'eci_fast_check.py',
-            'eci_fast_check.schema.json', 'eci_tuning_catalog.json', 'eci_tuning_routes.json',
-            'eci_tuning.schema.json', 'online_code_repair.py',
-            'inference_stats.py', 'client_models.py', 'usage-format.mjs', 'web/**', 'jaryo/**',
-            'test_*.mjs', 'test_eci_fast_check*.py', 'test_support/eci_tuning/**', 'android/**', 'wrapper-patch/**',
-            '.gitattributes',
+    paths: ['windows/**', '*.py', '*.mjs', 'eci_*.schema.json', 'eci_tuning_*.json',
+            'web/**', 'jaryo/**', 'android/**', 'wrapper-patch/**', 'checks/**', 'preview-pilot/**', 'vendor/nisi/**',
+            'test_support/eci_tuning/**', 'test_support/*.mjs', 'test_support/*.cjs',
+            'test_support/fleet-*.json', 'test_support/suite-*.json', '.gitattributes',
             '.github/workflows/windows-edition.yml']
   pull_request:
-    paths: ['windows/**', 'peer_link.py', 'peer_feed.py', 'machine_state.py', 'inference_collect.py',
-            'fleet_state.py', 'remote_machines.py', 'speculative_config.py', 'speculative_launch.py', 'speculative_telemetry.py', 'eci_tuning.py', 'eci_fast_check.py',
-            'eci_fast_check.schema.json', 'eci_tuning_catalog.json', 'eci_tuning_routes.json',
-            'eci_tuning.schema.json', 'online_code_repair.py',
-            'inference_stats.py', 'client_models.py', 'usage-format.mjs', 'web/**', 'jaryo/**',
-            'test_*.mjs', 'test_eci_fast_check*.py', 'test_support/eci_tuning/**', 'android/**', 'wrapper-patch/**',
-            '.gitattributes',
+    paths: ['windows/**', '*.py', '*.mjs', 'eci_*.schema.json', 'eci_tuning_*.json',
+            'web/**', 'jaryo/**', 'android/**', 'wrapper-patch/**', 'checks/**', 'preview-pilot/**', 'vendor/nisi/**',
+            'test_support/eci_tuning/**', 'test_support/*.mjs', 'test_support/*.cjs',
+            'test_support/fleet-*.json', 'test_support/suite-*.json', '.gitattributes',
             '.github/workflows/windows-edition.yml']
   workflow_call:
     inputs:
@@ -60,7 +54,7 @@ jobs:
           PYTHONWARNINGS: error
         run: python -B -m unittest discover -s tests -p "test_*.py" -v
 
-  # The root JavaScript suite is what failed on a Windows checkout (CRLF in two unpinned text
+  # The JavaScript suite is what failed on a Windows checkout (CRLF in two unpinned text
   # files). It runs once, not once per Python version.
   node:
     name: windows node tests
@@ -71,5 +65,10 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '22'
-      - name: Root JavaScript tests
-        run: node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
+      - name: JavaScript tests
+        run: >-
+          node --require ./test_support/warnings-as-errors.cjs --test test_*.mjs
+          jaryo/mcp-recovery.test.mjs jaryo/demo/*.test.mjs preview-pilot/*.test.mjs
+          wrapper-patch/web-edition/test_adapt_rules.mjs
+          wrapper-patch/web-edition/test_edition_preferences.mjs
+          wrapper-patch/web-edition/test_jaryo_admission.mjs

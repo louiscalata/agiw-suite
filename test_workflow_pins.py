@@ -1,4 +1,4 @@
-"""Every workflow action uses the reviewed commit and version comment."""
+"""Check workflow triggers, test commands and action pins."""
 
 import re
 import unittest
@@ -15,6 +15,35 @@ ACTION_PINS = {
 
 
 class WorkflowPinTests(unittest.TestCase):
+    def test_rust_parity_runs_for_all_main_pushes_and_pull_requests(self):
+        workflow = (ROOT / ".github/workflows/rust-orchestrator-mcp.yml").read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("  push:\n    branches: [main]", triggers)
+        self.assertIn("  pull_request:\n", triggers)
+        self.assertNotRegex(triggers, r"\bpaths(?:-ignore)?:")
+
+    def test_node_commands_include_offline_nested_tests(self):
+        expected = {
+            "jaryo/mcp-recovery.test.mjs",
+            "jaryo/demo/gpulink.test.mjs",
+            "preview-pilot/report-store.test.mjs",
+            "wrapper-patch/web-edition/test_adapt_rules.mjs",
+            "wrapper-patch/web-edition/test_edition_preferences.mjs",
+            "wrapper-patch/web-edition/test_jaryo_admission.mjs",
+        }
+        for name in ("source-checks.yml", "windows-edition.yml"):
+            with self.subTest(workflow=name):
+                workflow = (ROOT / ".github/workflows" / name).read_text()
+                patterns = re.search(r"node --require \S+ --test ((?:\s*\S+\.mjs)+)", workflow).group(1).split()
+                self.assertIn("test_*.mjs", patterns)
+                nested = {
+                    path.relative_to(ROOT).as_posix()
+                    for pattern in patterns
+                    for path in ROOT.glob(pattern)
+                    if path.parent != ROOT
+                }
+                self.assertEqual(nested, expected)
+
     def test_workflows_exist(self):
         self.assertTrue(WORKFLOWS)
 
