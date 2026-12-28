@@ -208,7 +208,10 @@ impl Dataset<'_> {
                     self.add_run(row, None)?;
                 }
             }
-            for (target, _) in extras {
+            for (mut target, known) in extras {
+                for (key, value) in pairs(&known) {
+                    target.set(key, value.clone());
+                }
                 self.add_run(&target, None)?;
             }
         }
