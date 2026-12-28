@@ -1019,7 +1019,7 @@ where
 }
 
 // telemetry.py: def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]
-fn shell_words(text: &str) -> Option<Vec<String>> {
+pub(crate) fn shell_words(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut started = false;

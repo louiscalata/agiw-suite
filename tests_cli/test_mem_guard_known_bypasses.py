@@ -6,6 +6,14 @@ import unittest.mock
 from pathlib import Path
 
 COMMANDS = (
+    "npm ci",
+    "env -u FOO npm ci",
+    "env -S ignored npm ci",
+    "env --split-string ignored npm ci",
+    "> npm ci",
+    "npm ci > build.log",
+    "bash -c 'npm ci'",
+    "cat <<EOF\nbody\nEOF\nnpm ci",
     "echo '>' ; npm ci",
     "echo '>' | npm ci",
     "echo > `npm ci`",
@@ -47,6 +55,47 @@ class TestMemGuardKnownBypasses(unittest.TestCase):
     def tearDownClass(cls):
         cls._env_patch.stop()
         cls._home.cleanup()
+
+    def test_shell_expansions_and_redirects(self):
+        for command in (
+            "env --split-string npm ci",
+            "env -S npm ci",
+            "env -S 'npm ci'",
+            "env --split-string='npm ci'",
+            "env -Snpm ci",
+            "env -u X -S 'npm' ci",
+            "cat <<EOF\n$(npm ci)\nEOF",
+            "cat <<< foo\nnpm ci",
+            "> out npm ci",
+            "2>> 'build log' npm ci",
+            "< in > out npm ci",
+            'cat <<< "$(npm ci)"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(mem_guard._match_command(command), ("npm ci", "build"))
+
+    def test_strongest_match_survives_both_parses(self):
+        for command in (
+            "env -S ignored lms load model",
+            "lms load model > out npm ci",
+            'env -S "\'" lms load model',
+            "npm ci; env -S 'lms load model'",
+            "npm ci; cat <<EOF\n$(lms load model)\nEOF",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(mem_guard._match_command(command), ("lms load", "model"))
+
+    def test_literal_input_is_not_a_command(self):
+        for command in (
+            "cat <<'EOF'\n$(npm ci)\nEOF",
+            'cat <<"EOF"\n$(npm ci)\nEOF',
+            "cat <<\\EOF\n$(npm ci)\nEOF",
+            "cat <<E'OF'\n$(npm ci)\nEOF",
+            "cat <<EOF\n\\$(npm ci)\nEOF",
+            "cat <<< '$(npm ci)'",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(mem_guard._match_command(command))
 
     def test_known_bypasses_stay_guarded(self):
         for c in COMMANDS:

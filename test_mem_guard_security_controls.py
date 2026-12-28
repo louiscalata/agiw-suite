@@ -108,7 +108,7 @@ MUTATIONS = (
     ),
     (
         "nested_shell_is_classified",
-        "return _match_command(args[index + 1], depth + 1)",
+        "return _match_pass(args[index + 1], depth + 1, expand)",
         "return None",
         "test_compounds_choose_heaviest_later_command_including_nested_shell",
     ),
@@ -206,7 +206,7 @@ MUTATIONS = (
     ),
     (
         "eval_and_xargs_operands_are_classified",
-        "        return _match_simple(nested, depth + 1)",
+        "        return _match_simple(nested, depth + 1, expand)",
         "        return None",
         "test_eval_and_xargs_operands_are_classified_as_nested_commands",
     ),

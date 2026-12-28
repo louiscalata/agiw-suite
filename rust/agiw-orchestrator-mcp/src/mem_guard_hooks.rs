@@ -122,7 +122,49 @@ fn heredoc(command: &str) -> Option<(&str, bool, &str)> {
 }
 
 // mem_guard.py: def _shell_text(command)
-pub fn shell_text(mut command: &str) -> String {
+pub fn shell_text(command: &str) -> String {
+    shell_input(command, false)
+}
+
+fn input_substitutions(text: &str, out: &mut String) {
+    let (mut end, mut quote) = (None, None);
+    let mut escaped = false;
+    let (mut level, mut start) = (0usize, 0);
+    for (i, ch) in text.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if end.is_none() {
+            if ch == '`' {
+                end = Some(ch);
+                start = i + 1;
+            } else if text[i..].starts_with("$(") {
+                end = Some(')');
+                start = i + 2;
+            }
+        } else if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            }
+        } else if Some(ch) == end {
+            level = level.saturating_sub(1);
+            if level == 0 {
+                out.push('\n');
+                out.push_str(&text[start..i]);
+                end = None;
+            }
+        } else if end == Some(')') && ch == '(' {
+            level += 1;
+        } else if end == Some(')') && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        }
+    }
+}
+
+fn shell_input(mut command: &str, expand: bool) -> String {
+    let mut substitutions = String::new();
+    let mut quoted = "";
     let mut out = String::with_capacity(command.len());
     let mut pending = Vec::new();
     let mut quote = None;
@@ -142,6 +184,12 @@ pub fn shell_text(mut command: &str) -> String {
         if let Some(delimiter) = quote {
             out.push(ch);
             if delimiter.ends_with(ch) {
+                if expand && ch == '"' {
+                    input_substitutions(
+                        &quoted[..quoted.len() - command.len()],
+                        &mut substitutions,
+                    );
+                }
                 quote = None;
                 word_start = false;
             }
@@ -152,14 +200,28 @@ pub fn shell_text(mut command: &str) -> String {
             command = &command[command.find('\n').unwrap_or(command.len())..];
             continue;
         }
+        if expand && command.starts_with("<<<") {
+            out.push_str(" <<< ");
+            command = &command[3..];
+            word_start = true;
+            continue;
+        }
         if ch == '<' && !command.starts_with("<<<") {
             if let Some((word, strip_tabs, after)) = heredoc(command) {
-                pending.push((word, strip_tabs));
+                let unquoted = !command[..command.len() - after.len()].contains(['\'', '"', '\\'])
+                    && after
+                        .chars()
+                        .next()
+                        .is_none_or(|c| WHITESPACE.contains(c) || OPERATORS.contains(c));
+                pending.push((word, strip_tabs, unquoted));
                 out.push_str(" ; ");
                 command = after;
                 word_start = true;
                 continue;
             }
+        }
+        if ch == '"' {
+            quoted = rest;
         }
         quote = match ch {
             '\'' if out.ends_with('$') => Some("$'"),
@@ -171,7 +233,8 @@ pub fn shell_text(mut command: &str) -> String {
         command = rest;
         word_start = WHITESPACE.contains(ch) || OPERATORS.contains(ch);
         if ch == '\n' {
-            for (word, strip_tabs) in pending.drain(..) {
+            for (word, strip_tabs, unquoted) in pending.drain(..) {
+                let body = command;
                 while !command.is_empty() {
                     let (line, after) = command.split_once('\n').unwrap_or((command, ""));
                     command = after;
@@ -184,15 +247,24 @@ pub fn shell_text(mut command: &str) -> String {
                         break;
                     }
                 }
+                if expand && unquoted {
+                    input_substitutions(&body[..body.len() - command.len()], &mut substitutions);
+                }
             }
         }
     }
+    out.push_str(&substitutions);
     out
 }
 
 // mem_guard.py: def _simple_commands(command)
 pub fn simple_commands(command: &str) -> Result<Vec<Vec<String>>, &'static str> {
-    let text = shell_text(command).replace('\n', " ; ");
+    parse_commands(command, false)
+}
+
+fn parse_commands(command: &str, expand: bool) -> Result<Vec<Vec<String>>, &'static str> {
+    let mut redirect = false;
+    let text = shell_input(command, expand).replace('\n', " ; ");
     let mut chars = text.chars().peekable();
     let mut commands = Vec::new();
     let mut current = Vec::new();
@@ -236,7 +308,28 @@ pub fn simple_commands(command: &str) -> Result<Vec<Vec<String>>, &'static str> 
                 }
             }
         }
-        if !token.is_empty() && token.chars().all(|ch| OPERATORS.contains(ch)) {
+        let operator = !token.is_empty() && token.chars().all(|ch| OPERATORS.contains(ch));
+        if redirect {
+            redirect = false;
+            if !operator {
+                continue;
+            }
+        }
+        if expand
+            && matches!(
+                token.as_str(),
+                "<" | ">" | ">>" | "<<<" | "<>" | ">|" | ">&" | "<&" | "&>" | "&>>"
+            )
+        {
+            if current.last().is_some_and(|word: &String| {
+                !word.is_empty() && word.bytes().all(|c| c.is_ascii_digit())
+            }) {
+                current.pop();
+            }
+            redirect = true;
+            continue;
+        }
+        if operator {
             if !current.is_empty() {
                 commands.push(std::mem::take(&mut current));
             }
@@ -397,7 +490,11 @@ fn docker_match(base: &str, args: &[&str]) -> Result<Option<HookMatch>, &'static
 }
 
 // mem_guard.py: def _match_simple(tokens, depth)
-fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, &'static str> {
+fn match_simple(
+    mut tokens: &[&str],
+    depth: usize,
+    expand: bool,
+) -> Result<Option<HookMatch>, &'static str> {
     let (base, args) = loop {
         let Some((&token, rest)) = tokens.split_first() else {
             return Ok(None);
@@ -444,6 +541,29 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
             if option == "--" {
                 break;
             }
+            if expand && wrapper == "env" {
+                let operand = if matches!(option, "-S" | "--split-string") {
+                    let Some((&value, tail)) = rest.split_first() else {
+                        return Ok(None);
+                    };
+                    tokens = tail;
+                    Some(value)
+                } else {
+                    option
+                        .strip_prefix("-S")
+                        .or_else(|| option.strip_prefix("--split-string="))
+                };
+                if let Some(value) = operand {
+                    let words = crate::telemetry_live::shell_words(value).ok_or(VALUE_ERROR)?;
+                    if depth >= 3 || words.len() + tokens.len() > 4096 {
+                        return Err(VALUE_ERROR);
+                    }
+                    let mut nested = vec!["env"];
+                    nested.extend(words.iter().map(String::as_str));
+                    nested.extend_from_slice(tokens);
+                    return match_simple(&nested, depth + 1, expand);
+                }
+            }
             if values.split_ascii_whitespace().any(|value| value == option) {
                 tokens = rest.get(1..).unwrap_or_default();
             }
@@ -459,7 +579,7 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
                 if depth >= 3 {
                     return Err(VALUE_ERROR);
                 }
-                return match_command(pair[1], depth + 1);
+                return match_pass(pair[1], depth + 1, expand);
             }
         }
         return Ok(None);
@@ -477,9 +597,9 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
             return Err(VALUE_ERROR);
         }
         if base == "eval" {
-            return match_command(&nested.join(" "), depth + 1);
+            return match_pass(&nested.join(" "), depth + 1, expand);
         }
-        return match_simple(nested, depth + 1);
+        return match_simple(nested, depth + 1, expand);
     }
     if matches!(base, "docker" | "docker-compose") {
         return docker_match(base, &args);
@@ -529,13 +649,33 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
 
 // mem_guard.py: def _match_command(command, depth=0)
 pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &'static str> {
+    let original = match_pass(command, depth, false)?;
+    if !command.contains(['<', '>'])
+        && !command.contains("-S")
+        && !command.contains("--split-string")
+    {
+        return Ok(original);
+    }
+    // Splitting at redirects can also expose commands. Keep those matches.
+    match (original, match_pass(command, depth, true)) {
+        (None, extra) => extra,
+        (Some(old), Ok(Some(new))) if hook_needs(new.1).0 > hook_needs(old.1).0 => Ok(Some(new)),
+        (old, _) => Ok(old),
+    }
+}
+
+fn match_pass(
+    command: &str,
+    depth: usize,
+    expand: bool,
+) -> Result<Option<HookMatch>, &'static str> {
     if crate::json::text::codepoints(command).count() > 64 << 10 {
         return Err(VALUE_ERROR);
     }
     let mut strongest: Option<HookMatch> = None;
-    for tokens in simple_commands(command)? {
+    for tokens in parse_commands(command, expand)? {
         let words: Vec<_> = tokens.iter().map(String::as_str).collect();
-        if let Some(found) = match_simple(&words, depth)? {
+        if let Some(found) = match_simple(&words, depth, expand)? {
             if strongest
                 .as_ref()
                 .is_none_or(|best| hook_needs(found.1).0 > hook_needs(best.1).0)
