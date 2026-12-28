@@ -460,17 +460,6 @@ fn wrapper_tar_headers_and_links() {
         let python = oracle.ask(&strings(&["wrapper-headers", arg, case]));
         // Keep the Python verdict even where the release policy is stricter.
         let expected = match case {
-            "links" => {
-                assert_eq!(
-                    python,
-                    response((
-                        1,
-                        "",
-                        "RecursionError: maximum recursion depth exceeded\n".into()
-                    ))
-                );
-                response((1, "", "tar link chain exceeds 8 hops\n".into()))
-            }
             "sparse" | "sparse-script" | "padding" => {
                 assert_eq!(python, accepted_archive(&path), "{case}");
                 let reason = if case == "padding" {
@@ -1003,20 +992,32 @@ fn wrapper_extension_ceiling_per_member() {
 fn wrapper_limits_all_link_chains_including_unrelated_members() {
     let mut oracle = Oracle::new(FRAGMENT);
     let depth = "tar link chain exceeds 8 hops";
-    for case in ["hard", "sym", "mixed", "unrelated"] {
-        policy_case(&mut oracle, case, "8", None, false);
-        policy_case(&mut oracle, case, "9", Some(depth), false);
+    let path = oracle.home.join("policy.tar");
+    let arg = path.to_str().unwrap();
+    // A required member that is a link is missing; hop limits still apply to unrelated links.
+    for case in ["hard", "sym", "mixed"] {
+        for variant in ["8", "9", "1100"] {
+            let python = oracle.ask(&strings(&["policy", arg, case, variant]));
+            assert_eq!(
+                wrapper_response(&[arg.to_owned()]),
+                wrapper_expected(python),
+                "{case} {variant}"
+            );
+        }
     }
-    policy_case(&mut oracle, "bad-pin", "9", None, false);
-    for case in ["hard", "sym"] {
-        policy_case(&mut oracle, case, "1100", Some(depth), true);
-    }
-    policy_case(
-        &mut oracle,
-        "cycle",
-        "script",
-        Some("cyclic tar link"),
-        true,
+    policy_case(&mut oracle, "unrelated", "8", None, false);
+    policy_case(&mut oracle, "unrelated", "9", Some(depth), false);
+    let python = oracle.ask(&strings(&["policy", arg, "bad-pin", "9"]));
+    assert_eq!(
+        wrapper_response(&[arg.to_owned()]),
+        wrapper_expected(python),
+        "bad-pin 9"
+    );
+    let python = oracle.ask(&strings(&["policy", arg, "cycle", "script"]));
+    assert_eq!(
+        wrapper_response(&[arg.to_owned()]),
+        wrapper_expected(python),
+        "cycle script"
     );
     policy_case(
         &mut oracle,

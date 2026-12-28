@@ -214,23 +214,34 @@ fn masters(root: &Path, ag: &Glyph, agiw: &Value) -> Result<()> {
 }
 
 // brand/build-icons.py: def main()
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    mkdir(to)?;
+    for entry in fs::read_dir(from).map_err(|e| error(from, e))? {
+        let entry = entry.map_err(|e| error(from, e))?;
+        let dest = to.join(entry.file_name());
+        let source = entry.path();
+        if source.is_dir() {
+            copy_dir(&source, &dest)?;
+        } else {
+            fs::copy(&source, &dest).map_err(|e| error(&dest, e))?;
+        }
+    }
+    Ok(())
+}
+
+// brand/build-icons.py: def main()
 fn macos(root: &Path, tmp: &Path, ag: &Glyph, run: &mut Run<'_>) -> Result<()> {
     let master = root.join("brand/agiw-app-icon-macos.svg");
     let iconset = tmp.join("AppIcon.iconset");
+    let staged = tmp.join("AppIcon.appiconset");
     let appiconset = root.join("wrapper-patch/app-icon/AppIcon.appiconset");
-    if appiconset.try_exists().map_err(|e| error(&appiconset, e))? {
-        if appiconset.is_symlink() {
-            return Err("OSError: Cannot call rmtree on a symbolic link".into());
-        }
-        fs::remove_dir_all(&appiconset).map_err(|e| error(&appiconset, e))?;
-    }
     let mut images = Vec::new();
     for base in [16, 32, 128, 256, 512] {
         let size = format!("{base}x{base}");
         for (scale, suffix) in [(1, ""), (2, "@2x")] {
             let name = format!("icon_{size}{suffix}.png");
             render(run, &master, &iconset.join(&name), base * scale, None)?;
-            render(run, &master, &appiconset.join(&name), base * scale, None)?;
+            render(run, &master, &staged.join(&name), base * scale, None)?;
             images.push(Value::object(vec![
                 ("size", Value::string(size.clone())),
                 ("idiom", Value::string("mac")),
@@ -244,7 +255,25 @@ fn macos(root: &Path, tmp: &Path, ag: &Glyph, run: &mut Run<'_>) -> Result<()> {
         ("author", Value::string("xcode")),
     ]);
     let contents = Value::object(vec![("images", Value::Array(images)), ("info", info)]);
-    write_json(&appiconset.join("Contents.json"), &contents, 2)?;
+    write_json(&staged.join("Contents.json"), &contents, 2)?;
+    for base in [16, 32, 128, 256, 512] {
+        for suffix in ["", "@2x"] {
+            let name = format!("icon_{base}x{base}{suffix}.png");
+            if !staged.join(&name).is_file() {
+                return Err("icon catalog replacement is incomplete".into());
+            }
+        }
+    }
+    if !staged.join("Contents.json").is_file() {
+        return Err("icon catalog replacement is incomplete".into());
+    }
+    if appiconset.try_exists().map_err(|e| error(&appiconset, e))? {
+        if appiconset.is_symlink() {
+            return Err("OSError: Cannot call rmtree on a symbolic link".into());
+        }
+        fs::remove_dir_all(&appiconset).map_err(|e| error(&appiconset, e))?;
+    }
+    copy_dir(&staged, &appiconset)?;
     let mac = root.join("brand/macos");
     mkdir(&mac)?;
     run(&[

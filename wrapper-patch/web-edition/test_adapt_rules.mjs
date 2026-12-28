@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { transformJs } from './engine.mjs';
+import { buildEdition } from './build.mjs';
 import * as rules from './appstore-rules.mjs';
 import { adaptEdition } from './jaryo-adapt.mjs';
+import { localModelCounts } from '../../web/monitor-store.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const web = join(here, '..', '..', 'web');
@@ -77,7 +80,8 @@ test('jaryo replacements apply where a legacy anchor was superseded', () => {
   assert.match(text, /'M '\+geometry\.sx/);
   assert.match(text, /Math\.max\(74,heading\.bottom-box\.top\+16\)/);
   assert.doesNotMatch(text, /bannerBottom|tableBottom|machineLanes/);
-  assert.match(text, /setInterval\(updateFreshness,1000\);openStream\(\)/);
+  assert.match(text, /setInterval\(updateFreshness,1000\);/);
+  assert.doesNotMatch(text, /setInterval\(updateFreshness,1000\);openStream\(\)/);
   assert.doesNotMatch(text, /bindMonitorTabs\(/);
 
   const drifted = 'function renderGraph(){const web=renderOther();\nreturn 1;}\n';
@@ -124,7 +128,6 @@ test('a symlink to the build script still runs it', () => {
 });
 
 test('the components screen reports a loaded count only from fresh complete residency', async () => {
-  const {runInNewContext} = await import('node:vm');
   const files = new Map([
     ['app.js', readFileSync(join(web, 'app.js'), 'utf8')],
     ['map-layout.mjs', readFileSync(join(web, 'map-layout.mjs'), 'utf8')],
@@ -136,21 +139,200 @@ test('the components screen reports a loaded count only from fresh complete resi
   const runtime = rules.js['app.js'].append.find(item => String(item).includes('function paintEditionComponents'));
   const elements = {componentServer: {}, componentModels: {}};
   const document = {getElementById: id => elements[id], querySelector: () => null, documentElement: {dataset: {screen: 'components'}}};
+  const paint = (snap, fresh) => {
+    runInNewContext(runtime, {
+      document, localModelCounts, setInterval() {},
+      window: {agiwFeed: {snapshot: () => snap, fresh: () => fresh}},
+    });
+    return elements.componentModels.textContent;
+  };
   for (const [fresh, loaded] of [[true, null], [false, true], [true, true]]) {
     const snap = {schemaVersion: 1, host: 'mac', sampledAt: fresh ? 100 : 90,
       sources: [{id: 'lms-ps', state: fresh ? 'unavailable' : 'live'}],
       models: [{host: 'mac', loaded}]};
-    runInNewContext(runtime, {document, window: {agiwFeed: {snapshot: () => snap, fresh: () => fresh}}, setInterval() {}});
-    if (fresh && loaded === true) assert.match(elements.componentModels.textContent, /1 loaded/);
-    else {
-      assert.match(elements.componentModels.textContent, /unknown/i);
-      assert.doesNotMatch(elements.componentModels.textContent, /\b[01] loaded\b/);
-    }
+    const text = paint(snap, fresh);
+    assert.match(text, /unknown/i);
+    assert.doesNotMatch(text, /\b[01] loaded\b/);
   }
+  const unavailableEmpty = {schemaVersion: 1, host: 'mac', sampledAt: 100,
+    sources: [{id: 'lms-ps', state: 'unavailable', label: 'Local server'}], models: []};
+  assert.match(paint(unavailableEmpty, true), /unknown/i);
+  assert.doesNotMatch(paint(unavailableEmpty, true), /\b0 loaded\b/);
+  const complete = {schemaVersion: 1, host: 'mac', sampledAt: 100, inventoryComplete: true,
+    sources: [{id: 'lmstudio-api', state: 'live', modelsComplete: true, ageSeconds: 0}],
+    models: [{id: 'm', host: 'mac', loaded: true, ageSeconds: 0, state: 'idle'}]};
+  assert.match(paint(complete, true), /1 loaded/);
+  const empty = {...complete, models: []};
+  assert.match(paint(empty, true), /0 loaded/);
 });
 
 test('override hashes for pinned keys are not described as the sync stop', () => {
   const header = readFileSync(new URL('./appstore-overrides.mjs', import.meta.url), 'utf8').split('export const overrides')[0];
   assert.match(header, /jaryo-adapt\.mjs PINS/);
   assert.match(header, /replaces the sha256 below before the sync check/);
+});
+
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+class FakeNode {
+  constructor(doc, tag) {
+    this.ownerDocument = doc;
+    this.nodeType = tag === '#text' ? 3 : 1;
+    this.tagName = String(tag).toUpperCase();
+    this.childNodes = [];
+    this.parentNode = null;
+    this.attributes = {};
+    this.dataset = {};
+    this.style = { setProperty(name, value) { this[name] = String(value); } };
+    this.listeners = {};
+    this.nodeValue = '';
+    const node = this;
+    this.classList = {
+      get set() { return new Set(String(node.className || '').split(/\s+/).filter(Boolean)); },
+      add(...names) { const s = this.set; names.forEach(n => s.add(n)); node.className = [...s].join(' '); },
+      remove(...names) { const s = this.set; names.forEach(n => s.delete(n)); node.className = [...s].join(' '); },
+      contains(name) { return this.set.has(name); },
+      toggle(name, force) { const on = force === undefined ? !this.contains(name) : Boolean(force); if (on) this.add(name); else this.remove(name); return on; },
+    };
+  }
+  get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+  get lastElementChild() { return this.children.at(-1) || null; }
+  get id() { return this.attributes.id || ''; }
+  set id(value) { this.attributes.id = value; }
+  get className() { return this.attributes.class || ''; }
+  set className(value) { this.attributes.class = String(value); }
+  get hidden() { return 'hidden' in this.attributes; }
+  set hidden(value) { if (value) this.attributes.hidden = ''; else delete this.attributes.hidden; }
+  get textContent() { return this.nodeType === 3 ? this.nodeValue : this.childNodes.map(c => c.textContent).join(''); }
+  set textContent(value) { this.childNodes = []; if (String(value) !== '') this.append(String(value)); }
+  get clientWidth() { return 820; }
+  get clientHeight() { return 604; }
+  append(...nodes) {
+    for (let node of nodes) {
+      if (typeof node === 'string') { const t = new FakeNode(this.ownerDocument, '#text'); t.nodeValue = node; node = t; }
+      node.parentNode?.removeChild(node);
+      node.parentNode = this;
+      this.childNodes.push(node);
+    }
+  }
+  removeChild(node) { this.childNodes = this.childNodes.filter(c => c !== node); node.parentNode = null; }
+  contains(node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; }
+  setAttribute(name, value) {
+    if (name === 'class') this.className = value;
+    else if (name === 'hidden') this.hidden = true;
+    else this.attributes[name] = String(value);
+    if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(value);
+  }
+  getAttribute(name) { return name in this.attributes ? this.attributes[name] : null; }
+  removeAttribute(name) { delete this.attributes[name]; if (name === 'hidden') this.hidden = false; }
+  addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+  replaceChildren(...nodes) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.append(...nodes); }
+  matches(selector) { return selector.split(',').some(s => matchFake(this, s.trim())); }
+  closest(selector) { for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (n.matches(selector)) return n; return null; }
+  querySelectorAll(selector) { const out = []; const walk = n => n.children.forEach(c => { if (c.matches(selector)) out.push(c); walk(c); }); walk(this); return out; }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  focus() { this.ownerDocument.activeElement = this; }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 820, bottom: 604, width: 820, height: 604 }; }
+}
+
+function matchFake(node, selector) {
+  const m = selector.match(/^([a-z0-9]*)((?:[.#][\w-]+|\[[^\]]+\])*)$/i);
+  if (!m) return false;
+  if (m[1] && node.tagName !== m[1].toUpperCase()) return false;
+  for (const part of m[2].match(/[.#][\w-]+|\[[^\]]+\]/g) || []) {
+    if (part[0] === '.' && !node.classList.contains(part.slice(1))) return false;
+    if (part[0] === '#' && node.id !== part.slice(1)) return false;
+    if (part[0] === '[') {
+      const parsed = part.match(/^\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\]$/);
+      if (!parsed || !(parsed[1] in node.attributes)) return false;
+      if (parsed[2] !== undefined && node.attributes[parsed[1]] !== parsed[2]) return false;
+    }
+  }
+  return true;
+}
+
+function fakeDocument(html) {
+  const doc = { activeElement: null, listeners: {}, hidden: false };
+  const body = new FakeNode(doc, 'body');
+  const htmlNode = new FakeNode(doc, 'html');
+  const stack = [body];
+  const bodyHtml = html.slice(html.indexOf('<body>') + 6, html.lastIndexOf('</body>')).replace(/<!--[\s\S]*?-->/g, '');
+  for (const m of bodyHtml.matchAll(/<\/?([a-zA-Z0-9]+)([^>]*)>|([^<]+)/g)) {
+    const top = stack[stack.length - 1];
+    if (m[3] !== undefined) { if (m[3].trim()) top.append(m[3].replace(/&amp;/g, '&')); continue; }
+    if (m[0][1] === '/') { stack.pop(); continue; }
+    const node = new FakeNode(doc, m[1].toLowerCase());
+    for (const a of m[2].matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) node.setAttribute(a[1], a[2] ?? '');
+    top.append(node);
+    if (!VOID.has(m[1].toLowerCase()) && !m[2].endsWith('/')) stack.push(node);
+  }
+  doc.body = body;
+  doc.documentElement = htmlNode;
+  const htmlTag = html.match(/<html([^>]*)>/);
+  if (htmlTag) for (const a of htmlTag[1].matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) htmlNode.setAttribute(a[1], a[2] ?? '');
+  doc.activeElement = body;
+  doc.getElementById = id => body.querySelector(`#${id}`);
+  doc.querySelectorAll = selector => selector.split(',').flatMap(s => body.querySelectorAll(s.trim()));
+  doc.querySelector = selector => doc.querySelectorAll(selector)[0] || null;
+  doc.createElement = tag => new FakeNode(doc, tag);
+  doc.createElementNS = (_, tag) => new FakeNode(doc, tag);
+  doc.createTextNode = text => { const t = new FakeNode(doc, '#text'); t.nodeValue = String(text); return t; };
+  doc.addEventListener = (type, listener) => { (doc.listeners[type] ||= []).push(listener); };
+  return doc;
+}
+
+function editionUpstream() {
+  const root = join(here, '..', '..');
+  const names = ['index.html', 'style.css', 'app.js', 'usage-format.mjs', 'map-layout.mjs', 'model-control-view.mjs',
+    'simple-view.mjs', 'simple-view.css', 'monitor-store.mjs', 'fleet-state.mjs'];
+  return new Map(names.map(name => {
+    const inWeb = join(root, 'web', name);
+    const path = existsSync(inWeb) ? inWeb : join(root, name);
+    return [name, readFileSync(path, 'utf8')];
+  }));
+}
+
+test('the built edition starts app.js after transport declarations exist', async () => {
+  const { files } = buildEdition(editionUpstream());
+  const dir = mkdtempSync(join(tmpdir(), 'agiw-edition-boot-'));
+  try {
+    for (const [name, text] of files) writeFileSync(join(dir, name), text);
+    const rewrite = name => {
+      const source = readFileSync(join(dir, name), 'utf8').replace(/from '\/([^']+)'/g, (_, dep) =>
+        `from ${JSON.stringify(pathToFileURL(join(dir, dep)).href)}`);
+      const out = join(dir, `${name}.boot.mjs`);
+      writeFileSync(out, source);
+      return pathToFileURL(out).href;
+    };
+    const doc = fakeDocument(files.get('index.html'));
+    const windowListeners = {};
+    const window = {
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      getComputedStyle: () => ({ transform: 'none' }),
+      addEventListener: (type, fn) => { (windowListeners[type] ||= []).push(fn); },
+      requestAnimationFrame: () => 1,
+      dispatchEvent() { return true; },
+      Event: class { constructor(type) { this.type = type; } },
+      CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
+    };
+    const context = createContext({
+      document: doc, window, fetch: async () => ({ ok: false, json: async () => ({}) }),
+      AbortController, performance: { now: () => 0 }, console,
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+      localStorage: { getItem: () => null, setItem() {} }, location: { href: 'agiw://app/', search: '' },
+      ResizeObserver: class { observe() {} }, DOMMatrixReadOnly: class { constructor() { this.m42 = 0; } },
+      Date, EventSource: class { constructor() { this.listeners = {}; } addEventListener() {} close() {} },
+    });
+    const app = files.get('app.js');
+    for (const m of app.matchAll(/^import \{([^}]*)\} from '\/([^']+)';$/gm)) {
+      const mod = await import(rewrite(m[2]));
+      for (const name of m[1].split(',')) context[name.trim()] = mod[name.trim()];
+    }
+    const decl = app.indexOf('let streamRetry');
+    const start = app.lastIndexOf('openStream();');
+    assert.ok(decl >= 0 && start > decl, 'streamRetry must be declared before the startup openStream call');
+    assert.doesNotThrow(() => runInContext(app.replace(/^import .*$/gm, ''), context, { filename: 'app.js' }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

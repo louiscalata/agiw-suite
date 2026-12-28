@@ -168,19 +168,28 @@ def main():
         # macOS: the full monitor's .icns and the App Store wrapper's appiconset.
         master = BRAND / "agiw-app-icon-macos.svg"
         iconset = tmp / "AppIcon.iconset"
+        staged = tmp / "AppIcon.appiconset"
         appiconset = ROOT / "wrapper-patch" / "app-icon" / "AppIcon.appiconset"
-        if appiconset.exists():
-            shutil.rmtree(appiconset)
         images = []
         for base in (16, 32, 128, 256, 512):
             for scale in (1, 2):
                 name = f"icon_{base}x{base}{'@2x' if scale == 2 else ''}.png"
                 render(master, iconset / name, base * scale)
-                render(master, appiconset / name, base * scale)
+                render(master, staged / name, base * scale)
                 images.append({"size": f"{base}x{base}", "idiom": "mac", "filename": name, "scale": f"{scale}x"})
-        (appiconset / "Contents.json").write_text(
+        (staged / "Contents.json").write_text(
             json.dumps({"images": images, "info": {"version": 1, "author": "xcode"}}, indent=2) + "\n"
         )
+        expected = [
+            f"icon_{base}x{base}{'@2x' if scale == 2 else ''}.png"
+            for base in (16, 32, 128, 256, 512)
+            for scale in (1, 2)
+        ]
+        if not (staged / "Contents.json").is_file() or any(not (staged / name).is_file() for name in expected):
+            raise SystemExit("icon catalog replacement is incomplete")
+        if appiconset.exists():
+            shutil.rmtree(appiconset)
+        shutil.move(str(staged), str(appiconset))
         (BRAND / "macos").mkdir(exist_ok=True)
         subprocess.run(
             ["iconutil", "-c", "icns", str(iconset), "-o", str(BRAND / "macos" / "AppIcon.icns")], check=True
