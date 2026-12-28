@@ -375,6 +375,14 @@ def _read_rows(path, day=None):
     return rows
 
 
+def _row_has_tokens(row):
+    for field in ("total_tokens", "tokens", "est_tokens"):
+        value = row.get(field)
+        if isinstance(value, (int, float)) and value >= 0:
+            return True
+    return False
+
+
 def _row_tokens(row):
     for field in ("total_tokens", "tokens", "est_tokens"):
         value = row.get(field)
@@ -392,19 +400,27 @@ def ledger_paths(machine):
 def usage_today(cfg, machine, day=None):
     """Return ({group: tokens}, {group: [billed model ids]}) for this machine's UTC day."""
     day = day or utc_day()
-    best, finished = {}, set()
+    best, finished, reserved, rows = {}, set(), set(), []
     for path in dict.fromkeys(ledger_paths(machine)):
         for row in _read_rows(path, day):
             if _row_day(row) != day:
                 continue
-            if row.get("kind") != "reservation" and row.get("reservation_id"):
-                finished.add(row["reservation_id"])
-            rid = row.get("response_id") or row.get("reservation_id") or row.get("entry_id")
-            rid = rid or hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-            if row.get("kind") == "reservation":
-                rid = "reservation:" + rid
-            if rid not in best or _row_tokens(row) > _row_tokens(best[rid]):
-                best[rid] = row
+            rows.append(row)
+            if row.get("kind") == "reservation" and row.get("reservation_id"):
+                reserved.add(row["reservation_id"])
+    for row in rows:
+        if row.get("kind") == "usage" and not _row_has_tokens(row):
+            if row.get("reservation_id") not in reserved:
+                raise Refused("BUDGET_UNAVAILABLE", EXIT_BUDGET)
+            continue
+        if row.get("kind") != "reservation" and row.get("reservation_id"):
+            finished.add(row["reservation_id"])
+        rid = row.get("response_id") or row.get("reservation_id") or row.get("entry_id")
+        rid = rid or hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+        if row.get("kind") == "reservation":
+            rid = "reservation:" + rid
+        if rid not in best or _row_tokens(row) > _row_tokens(best[rid]):
+            best[rid] = row
     totals, billed = {}, {}
     for rid, row in best.items():
         if rid.startswith("reservation:") and row.get("reservation_id") in finished:
@@ -452,35 +468,84 @@ def _append(path, row):
         os.close(fd)
 
 
+def _lock_nonblocking(fd):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_fd(fd):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _lock_matches_path(fd, path):
+    try:
+        held, current = os.fstat(fd), os.stat(path)
+    except OSError:
+        return False
+    return (held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
+
+
 class _Lock:
-    """Small cross-process lock (O_EXCL file) around plan + reservation."""
+    """Cross-process lock around plan + reservation. The OS releases it if the holder exits."""
 
     def __init__(self, directory, wait_s=15.0, stale_s=120.0):
         self.path = os.path.join(directory, ".free-pool-plan.lock")
         self.wait_s, self.stale_s = wait_s, stale_s
+        self.fd = None
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         deadline = time.monotonic() + self.wait_s
+        self.fd = None
         while True:
+            if self.fd is None:
+                self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
-                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - os.path.getmtime(self.path) > self.stale_s:
-                        os.remove(self.path)
-                except OSError:
-                    pass
+                _lock_nonblocking(self.fd)
+            except OSError:
                 if time.monotonic() >= deadline:
+                    os.close(self.fd)
+                    self.fd = None
                     raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
                 time.sleep(0.1)
+                continue
+            if _lock_matches_path(self.fd, self.path):
+                os.utime(self.fd, None)
+                return self
+            try:
+                _unlock_fd(self.fd)
+            except OSError:
+                pass
+            os.close(self.fd)
+            self.fd = None
+            if time.monotonic() >= deadline:
+                raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
 
     def __exit__(self, *_exc):
+        if self.fd is None:
+            return
+        fd, self.fd = self.fd, None
         try:
-            os.remove(self.path)
-        except OSError:
-            pass
+            try:
+                os.utime(fd, (0, 0))
+            except OSError:
+                pass
+            _unlock_fd(fd)
+        finally:
+            os.close(fd)
 
 
 def load_disabled(machine, day=None):

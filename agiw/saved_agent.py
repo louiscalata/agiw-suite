@@ -153,6 +153,13 @@ def consume(events: Iterable[dict], cancel: Callable[[str], None]) -> tuple[str,
             except (SystemExit, OSError, http.client.HTTPException) as error:
                 sys.exit(f"{message}; cancellation failed: {error}")
         sys.exit(message)
+    if session_id and not cancelled:
+        message = "agiw-helper: the stream ended without a final event"
+        try:
+            cancel(session_id)
+        except (SystemExit, OSError, http.client.HTTPException) as error:
+            sys.exit(f"{message}; cancellation failed: {error}")
+        sys.exit(message)
     return "".join(text), session_id, None
 
 

@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import random
@@ -167,9 +168,12 @@ class SavedAgentTests(unittest.TestCase):
 
     def test_a_failed_turn_and_a_truncated_stream_exit_nonzero(self):
         created = {"type": "agent.session.created", "session": {"id": "sess_1"}}
-        for answer in (stream(created, {"type": "agent.session.turn.failed"}), stream(created)):
-            with self.subTest(answer):
-                self.assertEqual(self.run_main(Service(answer=answer), "Is this public?")[0], 1)
+        self.assertEqual(
+            self.run_main(Service(answer=stream(created, {"type": "agent.session.turn.failed"})), "Is this public?")[0],
+            1,
+        )
+        with self.assertRaisesRegex(SystemExit, "stream ended without a final event"):
+            self.run_main(Service(answer=stream(created)), "Is this public?")
         with self.assertRaises(SystemExit):
             self.run_main(Service(answer=b""), "Is this public?")
 
@@ -223,6 +227,23 @@ class SavedAgentTests(unittest.TestCase):
                 self.assertEqual(send.call_count, 2 if events else 1)
                 if events:
                     self.assertEqual(send.call_args.args[2], "/v1/agents/sessions/sess_1/events")
+
+    def test_a_stream_that_ends_without_a_final_event_cancels_the_session(self):
+        cancelled = []
+        created = {"type": "agent.session.created", "session_id": "s"}
+        with self.assertRaisesRegex(SystemExit, "agiw-helper: the stream ended without a final event"):
+            sa.consume([created], cancelled.append)
+        self.assertEqual(cancelled, ["s"])
+
+    def test_unfinished_stream_cancel_failure_keeps_a_clear_message(self):
+        created = {"type": "agent.session.created", "session": {"id": "sess_1"}}
+        for error in (SystemExit("rejected"), OSError("broken pipe"), http.client.HTTPException("cancel down")):
+            with self.subTest(error=type(error).__name__):
+                with (
+                    patch.object(sa, "send", side_effect=[io.BytesIO(stream(created)), error]),
+                    self.assertRaisesRegex(SystemExit, "stream ended without a final event; cancellation failed"),
+                ):
+                    sa.ask({}, "agent_fixture", "Is this public?")
 
     def test_a_silent_stream_cancels_the_session(self):
         def lines():

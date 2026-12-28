@@ -5,6 +5,7 @@ import random
 import socket
 import string
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -209,16 +210,178 @@ class GuardTests(RoutingBase):
             self.assertIsNone(group["billed_models_today"])
 
     def test_stale_lock_retries_back_off_and_time_out(self):
+        held = fpc._Lock(self.root, wait_s=1)
+        held.__enter__()
+        self.addCleanup(held.__exit__)
+        os.utime(held.path, (1, 1))
+        waiter = fpc._Lock(self.root, wait_s=1, stale_s=0)
+        with patch("time.monotonic", side_effect=[0, 0.5, 2]):
+            with patch("time.sleep") as sleep, self.assertRaises(fpc.Refused) as ctx, waiter:
+                self.fail("lock acquired")
+        self.assertEqual(ctx.exception.code, "LEDGER_LOCK_BUSY")
+        sleep.assert_called_once_with(0.1)
+
+    def test_leftover_plan_lock_file_can_be_taken(self):
         lock = fpc._Lock(self.root, wait_s=1, stale_s=0)
         Path(lock.path).touch()
         os.utime(lock.path, (1, 1))
-        for removal in (PermissionError, None):
-            attempts = [removal, removal, AssertionError("spinning")]
-            with patch("os.remove", side_effect=attempts), patch("time.monotonic", side_effect=[0, 0.5, 2]):
-                with patch("time.sleep") as sleep, self.assertRaises(fpc.Refused) as ctx, lock:
-                    self.fail("lock acquired")
-            self.assertEqual(ctx.exception.code, "LEDGER_LOCK_BUSY")
-            sleep.assert_called_once_with(0.1)
+        with lock:
+            self.assertTrue(Path(lock.path).exists())
+            self.assertGreater(os.path.getmtime(lock.path), time.time() - 5)
+
+    def test_replaced_plan_lock_does_not_admit_two_holders(self):
+        holder = fpc._Lock(self.root, wait_s=1)
+        holder.__enter__()
+        self.addCleanup(holder.__exit__)
+
+        def replace():
+            try:
+                os.remove(holder.path)
+            except FileNotFoundError:
+                pass
+            Path(holder.path).touch()
+
+        replace()
+        opened, resume = threading.Event(), threading.Event()
+        held, waiter_b = [], fpc._Lock(self.root, wait_s=5)
+        waiter_c = fpc._Lock(self.root, wait_s=1)
+        real_open = os.open
+        b_thread = []
+
+        def opener(path, flags, mode=0o777):
+            fd = real_open(path, flags, mode)
+            if path == holder.path and b_thread and threading.current_thread() is b_thread[0]:
+                opened.set()
+                resume.wait(2)
+            return fd
+
+        def run_b():
+            try:
+                waiter_b.__enter__()
+            except fpc.Refused:
+                return
+            held.append("B")
+            waiter_b.__exit__(None, None, None)
+
+        with patch.object(fpc.os, "open", side_effect=opener):
+            thread = threading.Thread(target=run_b)
+            b_thread.append(thread)
+            thread.start()
+            self.assertTrue(opened.wait(2))
+            replace()
+            waiter_c.__enter__()
+            held.append("C")
+            resume.set()
+            thread.join(0.3)
+            self.assertEqual(held, ["C"])
+            waiter_c.__exit__(None, None, None)
+            thread.join(2)
+
+    def test_released_plan_lock_lets_an_old_excl_client_in_at_once(self):
+        lock = fpc._Lock(self.root, wait_s=1)
+        with lock:
+            pass
+        try:
+            fd = os.open(lock.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            self.assertGreater(time.time() - os.path.getmtime(lock.path), 120)
+            os.remove(lock.path)
+            fd = os.open(lock.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+
+    def test_suspended_owner_keeps_the_plan_lock(self):
+        machine = self.machine()
+        req = {
+            "est_in": 50,
+            "max_out": 45,
+            "kind": "docs_text",
+            "model": None,
+            "source": "code",
+            "lane": "unit-test",
+            "project": "agiw-suite",
+            "prompt_sha256": "",
+        }
+        plan = fpc._plan_for_machine
+        real_lock = fpc._Lock
+
+        def short_lock(directory, wait_s=15.0, stale_s=120.0):
+            return real_lock(directory, wait_s=0.2, stale_s=stale_s)
+
+        def suspended(*args):
+            answer = plan(*args)
+            os.utime(real_lock(machine["receipts_dir"]).path, (1, 1))
+            with patch.object(fpc, "_plan_for_machine", plan), self.assertRaises(fpc.Refused) as caught:
+                fpc._reserve(*args)
+            self.assertEqual(caught.exception.code, "LEDGER_LOCK_BUSY")
+            return answer
+
+        with patch.object(fpc, "_Lock", short_lock), patch.object(fpc, "_plan_for_machine", suspended):
+            fpc._reserve(self.cfg, machine, req)
+        used, _ = fpc.usage_today(self.cfg, machine)
+        reserved = [row for row in self.ledger_rows() if row.get("kind") == "reservation"]
+        self.assertEqual(len(reserved), 1)
+        self.assertEqual(used[reserved[0]["group"]], reserved[0]["est_tokens"])
+
+    def test_null_usage_does_not_retire_a_reservation_or_count_as_zero(self):
+        self.seed(kind="reservation", reservation_id="r", model="gpt-5.4-mini", group="official_10M", est_tokens=95)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 95)
+        self.seed(kind="usage", reservation_id="r", model="gpt-5.4-mini", group="official_10M", total_tokens=None)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 95)
+        code, report = self.run_cli("--budget-only")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["groups"]["official_10M"]["used"], 95)
+        self.assertEqual(self.run_cli("--dry-run", "--kind", "docs_text")[0], 0)
+        self.seed(kind="usage", reservation_id="r", model="gpt-5.4-mini", group="official_10M", total_tokens=40)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 40)
+
+    def test_null_usage_without_a_reservation_is_unavailable(self):
+        self.seed(kind="usage", reservation_id="missing", model="gpt-5.4-mini", group="official_10M", total_tokens=None)
+        with self.assertRaises(fpc.Refused) as caught:
+            fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(caught.exception.code, "BUDGET_UNAVAILABLE")
+        code, report = self.run_cli("--budget-only")
+        self.assertEqual((code, report["error"]), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+        self.assertIsNone(report["groups"]["official_10M"]["used"])
+
+    def test_response_without_usage_charges_the_estimate_on_the_next_plan(self):
+        payload = api_payload()
+        payload.pop("usage")
+        with self.opener(payload):
+            code, out = self.run_cli(*self.real("--kind", "docs_text"))
+        self.assertEqual(code, 0)
+        reservation = [row for row in self.ledger_rows() if row.get("kind") == "reservation"][-1]
+        usage = [row for row in self.ledger_rows() if row.get("kind") == "usage"][-1]
+        self.assertEqual(usage["total_tokens"], reservation["est_tokens"])
+        self.assertIsNone(usage["input_tokens"])
+        self.assertIsNone(usage["output_tokens"])
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used[reservation["group"]], reservation["est_tokens"])
+        self.assertEqual(self.run_cli(str(self.prompt), "--kind", "docs_text", "--dry-run")[0], 0)
+        self.assertEqual(out["usage"], {})
+
+    def test_old_null_usage_row_does_not_block_today(self):
+        path = self.root / "receipts" / fpc.LEDGER_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "kind": "usage",
+                    "utc_day": "2000-01-01",
+                    "group": "official_10M",
+                    "reservation_id": "old",
+                    "model": "gpt-5.4-mini",
+                    "total_tokens": None,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used.get("official_10M", 0), 0)
+        self.assertEqual(self.run_cli("--dry-run", "--kind", "docs_text")[0], 0)
 
     def test_append_retries_short_writes_and_separates_a_torn_line(self):
         path = self.root / fpc.LEDGER_NAME

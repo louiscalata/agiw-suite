@@ -675,14 +675,247 @@ fn stale_lock_cleanup_respects_deadline() {
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH)
         .unwrap();
-    let busy = || {
+    drop(f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::ZERO).unwrap());
+    let held = f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::from_secs(120)).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(
         f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::ZERO)
             .map(drop)
             .unwrap_err()
-    };
-    assert_eq!(busy().code, "LEDGER_LOCK_BUSY");
+            .code,
+        "LEDGER_LOCK_BUSY"
+    );
+    drop(held);
+    let released = fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(released, std::time::UNIX_EPOCH);
+    fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    assert_eq!(busy().code, "LEDGER_LOCK_BUSY");
+    assert!(f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::ZERO).is_err());
+}
+
+#[test]
+fn replaced_plan_lock_does_not_admit_two_holders() {
+    let tmp = Temp(urandom::mkdtemp("pool-replaced-lock-").unwrap());
+    let path = tmp.0.join(".free-pool-plan.lock");
+    let holder = f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::from_secs(120)).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::File::create(&path).unwrap();
+    let ready = tmp.0.join("b.ready");
+    let go = tmp.0.join("b.go");
+    let held = tmp.0.join("b.held");
+    let python = r#"
+import os, sys
+path, ready, go, held = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+real_open = os.open
+def opener(name, flags, mode=0o777):
+    fd = real_open(name, flags, mode)
+    if name == path:
+        open(ready, "w").close()
+        while not os.path.exists(go):
+            pass
+    return fd
+os.open = opener
+from agiw import free_pool_call as f
+lock = f._Lock(os.path.dirname(path), wait_s=5)
+try:
+    lock.__enter__()
+except f.Refused:
+    sys.exit(0)
+open(held, "w").close()
+sys.stdin.read()
+lock.__exit__(None, None, None)
+"#;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let mut child = std::process::Command::new("python3")
+        .args([
+            "-B",
+            "-c",
+            python,
+            path.to_str().unwrap(),
+            ready.to_str().unwrap(),
+            go.to_str().unwrap(),
+            held.to_str().unwrap(),
+        ])
+        .current_dir(root)
+        .env("PYTHONPATH", root)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::remove_file(&path).unwrap();
+    fs::File::create(&path).unwrap();
+    let second =
+        f::Lock::acquire(&tmp.0, Duration::from_secs(1), Duration::from_secs(120)).unwrap();
+    fs::File::create(&go).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!held.exists());
+    drop(second);
+    drop(child.stdin.take());
+    let _ = child.wait();
+    drop(holder);
+}
+
+#[test]
+fn released_plan_lock_lets_an_old_excl_client_in_at_once() {
+    let tmp = Temp(urandom::mkdtemp("pool-excl-lock-").unwrap());
+    let path = tmp.0.join(".free-pool-plan.lock");
+    drop(f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::from_secs(120)).unwrap());
+    let age = fs::metadata(&path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap_or_default();
+    if fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .is_err()
+    {
+        assert!(age > Duration::from_secs(120));
+        fs::remove_file(&path).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+    }
+}
+
+#[test]
+fn python_and_rust_plan_locks_exclude_each_other() {
+    let tmp = Temp(urandom::mkdtemp("pool-cross-lock-").unwrap());
+    let path = tmp.0.join(".free-pool-plan.lock");
+    let python = r#"
+import fcntl, os, sys
+path = sys.argv[1]
+fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("held", flush=True)
+sys.stdin.read()
+"#;
+    let mut child = std::process::Command::new("python3")
+        .args(["-B", "-c", python, path.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0; 5];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+    assert_eq!(&ready, b"held\n");
+    assert_eq!(
+        f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::from_secs(120))
+            .map(drop)
+            .unwrap_err()
+            .code,
+        "LEDGER_LOCK_BUSY"
+    );
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let held = f::Lock::acquire(&tmp.0, Duration::ZERO, Duration::from_secs(120)).unwrap();
+    let probe = fs::File::open(&path).unwrap();
+    assert!(matches!(
+        probe.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    drop(held);
+}
+
+#[test]
+fn null_usage_does_not_retire_a_reservation() {
+    let tmp = Temp(urandom::mkdtemp("pool-null-usage-").unwrap());
+    let cfg = parse(CONFIG);
+    let dir = s(tmp.0.to_str().unwrap());
+    let machine = Json::object(vec![("receipts_dir", dir.clone())]);
+    let case = Json::object(vec![("op", s("usage")), ("cfg", cfg.clone()), ("dir", dir)]);
+    fs::write(
+        tmp.0.join(f::LEDGER_NAME),
+        concat!(
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"reservation\",\"reservation_id\":\"r\",\"est_tokens\":95,\"model\":\"a\",\"group\":\"official_1M\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"usage\",\"reservation_id\":\"r\",\"total_tokens\":null,\"model\":\"a\",\"group\":\"official_1M\"}\n"
+        ),
+    )
+    .unwrap();
+    let (used, _) = f::usage_today(&cfg, &machine, DAY).unwrap();
+    assert_eq!(at(&used, "official_1M"), &int(95));
+    assert_eq!(
+        oracle(SCRIPT, std::slice::from_ref(&case)),
+        [usage(&cfg, &machine)]
+    );
+    fs::write(
+        tmp.0.join(f::LEDGER_NAME),
+        concat!(
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"reservation\",\"reservation_id\":\"r\",\"est_tokens\":95,\"model\":\"a\",\"group\":\"official_1M\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"usage\",\"reservation_id\":\"r\",\"total_tokens\":null,\"model\":\"a\",\"group\":\"official_1M\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"usage\",\"reservation_id\":\"r\",\"total_tokens\":40,\"model\":\"a\",\"group\":\"official_1M\"}\n"
+        ),
+    )
+    .unwrap();
+    let (used, _) = f::usage_today(&cfg, &machine, DAY).unwrap();
+    assert_eq!(at(&used, "official_1M"), &int(40));
+    fs::write(
+        tmp.0.join(f::LEDGER_NAME),
+        "{\"utc_day\":\"2024-01-01\",\"kind\":\"usage\",\"reservation_id\":\"missing\",\"total_tokens\":null,\"model\":\"a\",\"group\":\"official_1M\"}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        f::usage_today(&cfg, &machine, DAY).unwrap_err().code,
+        "BUDGET_UNAVAILABLE"
+    );
+    fs::write(
+        tmp.0.join(f::LEDGER_NAME),
+        "{\"utc_day\":\"2023-12-31\",\"kind\":\"usage\",\"reservation_id\":\"old\",\"total_tokens\":null,\"model\":\"a\",\"group\":\"official_1M\"}\n",
+    )
+    .unwrap();
+    let (used, _) = f::usage_today(&cfg, &machine, DAY).unwrap();
+    assert_eq!(used, Json::object(vec![]));
+    assert_eq!(oracle(SCRIPT, &[case]), [usage(&cfg, &machine)]);
+}
+
+#[test]
+fn response_without_usage_charges_the_estimate() {
+    let tmp = Temp(urandom::mkdtemp("pool-no-usage-").unwrap());
+    let cfg = parse(CONFIG);
+    let machine = Json::object(vec![
+        ("receipts_dir", s(tmp.0.to_str().unwrap())),
+        ("machine_id", s("fixture")),
+    ]);
+    let req = parse(
+        r#"{"source":"spec","lane":"test","kind":null,"project":"nisi","prompt_sha256":"fixture","est_in":50,"max_out":45}"#,
+    );
+    f::append(
+        &tmp.0.join(f::LEDGER_NAME),
+        &parse(r#"{"utc_day":"2024-01-01","kind":"reservation","reservation_id":"sample","est_tokens":95,"model":"a","group":"official_1M"}"#),
+    )
+    .unwrap();
+    let reservation = f::Reservation {
+        key: "a".into(),
+        route: Null,
+        id: "sample".into(),
+    };
+    let response = parse(
+        r#"{"id":"resp","model":"a","billing":{"payer":"openai"},"output":[{"content":[{"type":"output_text","text":"result"}]}]}"#,
+    );
+    let (code, result) =
+        f::record_response(&cfg, &machine, &req, reservation, &response, || NOW).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(at(at(&result, "receipt"), "total_tokens"), &int(95));
+    assert_eq!(at(at(&result, "receipt"), "input_tokens"), &Null);
+    let (used, _) = f::usage_today(&cfg, &machine, DAY).unwrap();
+    assert_eq!(at(&used, "official_1M"), &int(95));
 }
 
 #[test]
