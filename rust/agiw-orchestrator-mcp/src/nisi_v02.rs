@@ -9,7 +9,7 @@ use crate::json::{self, Value};
 use crate::machine_state::{observed_time, utc_iso, utc_parts};
 use crate::mem_guard_common::{filename, number, os_error};
 use crate::posix_path;
-use crate::process::ChildGuard;
+use crate::process::BoundedChild;
 use crate::sha256::hexdigest;
 use crate::telemetry_live::{read_pipe, PipeProgress};
 use std::collections::HashSet;
@@ -573,7 +573,7 @@ pub fn collect_nisi_v02(now: &Value, home: &Path) -> Outcome<(Value, Value)> {
 }
 
 struct StatusChild {
-    child: ChildGuard,
+    child: BoundedChild,
     completed: bool,
 }
 
@@ -581,7 +581,7 @@ impl Drop for StatusChild {
     // nisi_v02.py: def _bounded_process(argv, home, timeout, output_limit)
     fn drop(&mut self) {
         if !self.completed {
-            let group = self.child.0.id() as i32;
+            let group = self.child.id() as i32;
             drop(agiw_posix_sys::kill(-group, agiw_posix_sys::SIGKILL));
         }
     }
@@ -641,10 +641,12 @@ fn bounded_process_os(
         .env("LC_ALL", "C");
     // Match Popen's execve behavior. Command::spawn can retry ENOEXEC via a shell.
     let paths = crate::process::executable_list(&command, false);
-    let child = agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, false)
-        .map_err(|e| process_error(e, Some(Path::new(executable))))?;
+    let child = BoundedChild::spawn(|| {
+        agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, false)
+    })
+    .map_err(|e| process_error(e, Some(Path::new(executable))))?;
     let mut guard = StatusChild {
-        child: ChildGuard(child),
+        child,
         completed: false,
     };
     let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
@@ -665,7 +667,7 @@ fn bounded_process_os(
             }
         }
         if eof {
-            if let Some(code) = agiw_posix_sys::peek_exit_code(&guard.child.0).map_err(failure)? {
+            if let Some(code) = agiw_posix_sys::peek_exit_code(&guard.child).map_err(failure)? {
                 // EOF and a final status complete the observation even on failure.
                 // Only incomplete observations need process-group cleanup.
                 guard.completed = true;

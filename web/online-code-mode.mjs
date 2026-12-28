@@ -24,7 +24,7 @@ export function routeRunRows(mode) {
     return {
       runId: row.runId,
       state,
-      stateLabel: (RUN_STATES[row.state] || 'State unknown') + (held ? ' (run lock held)' : '')
+      stateLabel: (row.layout === 'legacy' && state === 'unverified' ? 'Owner process unverified' : RUN_STATES[row.state] || 'State unknown') + (held ? ' (run lock held)' : '')
         + (row.collision === true ? ' · run ID in both journal layouts' : ''),
       client: CLIENTS.includes(row.client) ? row.client : null,
       host: ['mac', 'windows', 'auto'].includes(row.host) ? row.host : null,

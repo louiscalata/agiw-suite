@@ -293,6 +293,7 @@ def supervise(config, stop, spawn=subprocess.Popen, pause=2.0):
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
             break
         if time.monotonic() - started >= 60:
             delay = pause

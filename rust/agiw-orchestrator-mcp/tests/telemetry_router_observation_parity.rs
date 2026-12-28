@@ -261,7 +261,7 @@ fn ps_line(pid: u64, extra: u32, cmd: &str) -> String {
 // telemetry.py: def _parse_lsof(listing: str) -> list[tuple[int, str, str]]
 fn lsof_owner(root: &Path) -> String {
     let owner = root.join("owner.lock");
-    format!("p41\nf1\tau\nn{}\n", owner.to_str().unwrap())
+    format!("p41\nf1\nau\nn{}\n", owner.to_str().unwrap())
 }
 
 // telemetry.py: def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], now: float) -> tuple[str, str]
@@ -1007,6 +1007,46 @@ fn observe_router_parity() {
         "legacy-live",
         &mut flags,
     );
+    let lock = root.join("locks").join(format!("{RUN_A}.lock"));
+    write_private(&lock, b"");
+    write_run(
+        &root,
+        RUN_A,
+        SHA,
+        "started",
+        b"",
+        Some(lock_identity(&lock)),
+        10,
+    );
+    for pass in [0, 2] {
+        let mut replies = owner_replies(&root);
+        replies[pass] = ("TIMEOUTERROR".into(), String::new());
+        let observation = ask(
+            &mut oracle,
+            &root,
+            uid,
+            false,
+            false,
+            replies,
+            "lookup-timeout",
+            &mut flags,
+        );
+        assert_eq!(rows(&observation).len(), 2);
+        assert_eq!(
+            observation
+                .get("primary")
+                .and_then(|row| row.get("state"))
+                .and_then(Value::as_str),
+            Some("unverified")
+        );
+        assert!(rows(&observation)
+            .iter()
+            .any(
+                |row| row.get("layout").and_then(Value::as_str) == Some("legacy")
+                    && row.get("state").and_then(Value::as_str) == Some("unverified")
+                    && row.get("collision") == Some(&Value::Bool(true))
+            ));
+    }
     drop(owner);
     let root = make_root(&home, "legacy-dead");
     write_json(

@@ -299,3 +299,36 @@ time.sleep(2)
     }
     panic!("analyzer did not receive Ctrl-C");
 }
+
+#[test]
+fn delayed_exits_are_reaped_without_another_sample() {
+    let mut pids = Vec::new();
+    let mut writers = Vec::new();
+    for _ in 0..12 {
+        // Hold the leader alive past the cleanup deadline, as after a failed kill.
+        let mut child = process::BoundedChild::spawn(|| {
+            Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+        })
+        .unwrap();
+        pids.push(child.id());
+        writers.push(child.stdin.take().unwrap());
+        child.reap_after_kill();
+    }
+    drop(writers);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        pids.retain(|&pid| match agiw_posix_sys::peek_pid_exit_code(pid) {
+            Err(error) if error.raw_os_error() == Some(10) => false, // ECHILD
+            Err(error) => panic!("waitid: {error}"),
+            Ok(_) => true,
+        });
+        if pids.is_empty() || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(pids.len(), 0, "unreaped children");
+}

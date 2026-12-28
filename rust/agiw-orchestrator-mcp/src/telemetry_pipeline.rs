@@ -153,6 +153,9 @@ fn pipeline_primary(
         }
         pipeline.set("steps", steps);
     }
+    if get(primary, "_verdict").as_str() == Some("unverified") && !recovery {
+        pipeline.set("status", s("unknown"));
+    }
     Ok(Primary::Checkpoint)
 }
 

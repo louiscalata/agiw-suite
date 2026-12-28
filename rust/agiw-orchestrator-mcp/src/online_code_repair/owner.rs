@@ -9,7 +9,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Condvar;
 use std::time::Instant;
 
@@ -150,7 +150,7 @@ pub struct CommandResult {
 }
 
 struct OwnerChild {
-    child: Child,
+    child: crate::process::BoundedChild,
     stopped: bool,
 }
 
@@ -457,8 +457,10 @@ impl OwnerGuard {
         let program = PathBuf::from(command.get_program());
         let inherit_env = root.is_none();
         let paths = crate::process::executable_list(&command, inherit_env);
-        let child = agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, inherit_env)
-            .map_err(|error| path_error(error, &program))?;
+        let child = crate::process::BoundedChild::spawn(|| {
+            agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, inherit_env)
+        })
+        .map_err(|error| path_error(error, &program))?;
         let tracked = Self {
             owner,
             child: Arc::new(Mutex::new(OwnerChild {
@@ -1023,15 +1025,24 @@ pub fn probe_outcome(result: Result<CommandResult>) -> Result<Value> {
 
 // telemetry.py: def _windows_worker_stuck_readers()
 pub fn windows_worker_stuck_readers() -> Option<usize> {
-    windows_worker_stuck_readers_at(&std::env::home_dir()?, agiw_posix_sys::getuid())
+    windows_worker_stuck_readers_at(
+        &std::env::home_dir()?,
+        agiw_posix_sys::getuid(),
+        Duration::from_secs(1),
+    )
 }
 
 // telemetry.py: def _windows_worker_stuck_readers()
-pub(crate) fn windows_worker_stuck_readers_at(root: &Path, uid: u32) -> Option<usize> {
+pub(crate) fn windows_worker_stuck_readers_at(
+    root: &Path,
+    uid: u32,
+    budget: Duration,
+) -> Option<usize> {
     crate::telemetry_windows_worker_live::stuck_readers(
         root,
         uid,
         current_owner().map(|owner| owner.cancelled.clone()),
+        budget,
     )
 }
 

@@ -1,4 +1,5 @@
 use crate::json::{self, Value};
+use crate::process::BoundedChild;
 use crate::py_int::PyInt;
 use crate::python_str::{decimal_value, isspace, lstrip, splitlines, strip, universal_newlines};
 use crate::telemetry::{lsof_pid, parse_lsof};
@@ -15,7 +16,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, LazyLock, Mutex, TryLockError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ROUTER_READ_RETRIES: usize = 3;
@@ -204,7 +205,7 @@ enum Cleanup {
 }
 
 struct ChildGuard {
-    child: Option<Child>,
+    child: Option<BoundedChild>,
     group: i32,
     cleanup: Cleanup,
 }
@@ -213,61 +214,16 @@ struct ChildGuard {
 const ESRCH: i32 = 3;
 const ECHILD: i32 = 10;
 
-// CPython subprocess._active: sampling may move between threads. Sending a
-// still-owned child never waits for another sampler to finish reaping.
-struct PendingLms {
-    sender: mpsc::Sender<Child>,
-    receiver: Mutex<mpsc::Receiver<Child>>,
-}
-
-static PENDING_LMS: LazyLock<PendingLms> = LazyLock::new(|| {
-    let (sender, receiver) = mpsc::channel();
-    PendingLms {
-        sender,
-        receiver: Mutex::new(receiver),
-    }
-});
-
-// CPython subprocess._cleanup. Bound the work per spawn, never evict a live
-// leader. Take the batch before requeueing so each child is polled once.
-fn reap_pending_lms() {
-    let receiver = match PENDING_LMS.receiver.try_lock() {
-        Ok(receiver) => receiver,
-        Err(TryLockError::Poisoned(error)) => error.into_inner(),
-        Err(TryLockError::WouldBlock) => return,
-    };
-    let batch: Vec<_> = receiver.try_iter().take(16).collect();
-    drop(receiver);
-    for mut child in batch {
-        // _internal_poll(_deadstate=...) discards non-waitable handles.
-        if matches!(child.try_wait(), Ok(None)) {
-            PENDING_LMS.sender.send(child).expect("static LMS receiver");
-        }
-    }
-}
-
 impl Drop for ChildGuard {
-    // telemetry.py: _bounded_command and _bounded_lms_json finally blocks
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if self.cleanup == Cleanup::GroupIfRunning {
-                // The explicit finally path already attempted cleanup. A timeout
-                // or error leaves the handle here for nonblocking reaping only.
-                PENDING_LMS.sender.send(child).expect("static LMS receiver");
-                return;
-            }
-            if self.cleanup == Cleanup::Child {
-                drop(child.kill());
-                drop(child.wait());
-                return;
-            }
-            drop(agiw_posix_sys::kill(-self.group, agiw_posix_sys::SIGKILL));
-            drop(child.kill());
-            let deadline = Instant::now() + Duration::from_millis(100);
-            while Instant::now() < deadline {
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => return,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(1)),
+            match self.cleanup {
+                Cleanup::GroupIfRunning => child.defer(),
+                Cleanup::Child => drop(child),
+                Cleanup::GroupOnFailure => {
+                    drop(agiw_posix_sys::kill(-self.group, agiw_posix_sys::SIGKILL));
+                    drop(child.kill());
+                    child.reap_after_kill();
                 }
             }
         }
@@ -718,7 +674,7 @@ impl<A> CommandSpec<A> {
 
 impl ChildGuard {
     // telemetry.py: _bounded_command and _bounded_lms_json
-    fn new<A>(child: Child, request: &CommandSpec<A>) -> Self {
+    fn new<A>(child: BoundedChild, request: &CommandSpec<A>) -> Self {
         let cleanup = match (request.kill_process_group, request.return_on_exit) {
             (false, _) => Cleanup::Child,
             (true, false) => Cleanup::GroupOnFailure,
@@ -794,7 +750,7 @@ impl ChildGuard {
             }
             Err(error) => return Err(error),
         };
-        self.child.take();
+        self.child.take().expect("waited child").defer();
         Ok(Some(code))
     }
 }
@@ -843,8 +799,7 @@ pub(crate) fn system_run_os(request: &CommandSpec<impl AsRef<OsStr>>) -> Command
     if let Err(error) = agiw_posix_sys::start_new_session(&mut command) {
         return CommandOutcome::NotStarted(error_code(&error));
     }
-    reap_pending_lms();
-    let child = match command.spawn() {
+    let child = match BoundedChild::spawn(|| command.spawn()) {
         Ok(child) => child,
         Err(error) => return CommandOutcome::NotStarted(error_code(&error)),
     };
@@ -1425,7 +1380,7 @@ where
     let request = CommandSpec {
         arguments,
         limit: ROUTER_LSOF_MAX,
-        timeout: Duration::from_millis(500),
+        timeout: Duration::from_secs(1),
         cancel: None,
         ok_codes: vec![0, 1],
         merge_stderr: false,

@@ -1,6 +1,6 @@
 # Router state contract
 
-Contract version: **1.0.0** · schema `agiw.router-state-contract.v1` · reader identifier `codemode.router.readers.v2`
+Contract version: **1.1.0** · schema `agiw.router-state-contract.v1` · reader identifier `codemode.router.readers.v2`
 
 This page states exactly what the Monitor reads from the state of the separately managed coding router: which files, which fields, how old they may be, and what the Monitor shows when a file is missing, unsafe or malformed. It is derived from the readers in [telemetry.py](../telemetry.py) and [activity.py](../activity.py). The machine-readable half is [test_support/router_contract/contract.json](../test_support/router_contract/contract.json); [test_router_contract.py](../test_router_contract.py) keeps this page, that file, the readers and the fixture writers in agreement.
 
@@ -214,17 +214,17 @@ Each listed run is one row with one state:
 | `admitting` | Live, and its note says it is being admitted, or it has no record and no valid note |
 | `unresolved` | Not live, record present, no archive |
 | `archived-uncleared` | Not live, record present, archive present |
-| `unverified` | The run lock is missing, replaced, unsafe or could not be probed, or it is held but the record that binds it was not read |
+| `unverified` | The run lock is missing, replaced, unsafe or could not be probed, or it is held but the record that binds it was not read. For a legacy run, the owner lookup failed |
 | `unreadable` | The record could not be read whole or fails the closed schema, even if its run lock is held |
 | `changing` | Legacy only: the record, process or lock changed during the sample. It is checked again in the next sample and is not counted |
 
 When several conditions apply, the first of these wins: live; run lock missing, replaced, unsafe or not probed (`unverified`); record unreadable (`unreadable`); run lock held beside a record that was not read (`unverified`); then `archived-uncleared` or `unresolved`. An unreadable record whose lock file is also missing is therefore `unverified`.
 
-`waiting` and `admitting` rows are queued. Counts are `running` (live and not queued), `queued`, and `unresolved` (every row that is not live and not `changing`).
+`waiting` and `admitting` rows are queued. Counts are `running` (live and not queued), `queued`, and `unresolved` (non-live rows except `changing` and legacy `unverified`). A failed legacy owner lookup leaves counts incomplete. The `live` flag records positive proof only.
 
-The single route older consumers read is the newest live row that is not queued, else the newest queued row, else the newest remaining row. A queued-only route is reported as `queued` and is never shown as processing.
+The single route older consumers read is the newest live row that is not queued, else the newest queued row, else the newest remaining row. At equal start times an unverified legacy row with a collision takes precedence among remaining rows. A queued-only route is reported as `queued` and is never shown as processing.
 
-One run identifier in both layouts is one row (the per-run one) only when the per-run record is valid, has the same `inputSha256`, and the legacy route is not live. Otherwise both rows are shown and the identifier is reported as a collision.
+One run identifier in both layouts is one row (the per-run one) only when the per-run record is valid, has the same `inputSha256`, and the legacy route is neither live, `changing` nor `unverified`. Otherwise both rows are shown and the identifier is reported as a collision.
 
 The counts are marked complete only when the journal is initialized, nothing was truncated, the observation has no error, no row is `unreadable`, `unverified` or `changing`, and every row is either verified live in this sample or has a checkpoint within `checkpointFreshSeconds`.
 
@@ -252,7 +252,9 @@ A missing or unusable reading is reported as unknown. It is never reported as id
 | One archive file unusable (unsafe, not JSON, deeply nested, or removed after the directory listing: before its stat, or before the mtime fallback) | That archive is skipped; the sample continues |
 | Any other error inside the run observation | An empty observation with "Router run observation failed"; activity `unknown` |
 
-`lsof` or `ps` unavailable, or timing out, leaves legacy liveness unverified (`unresolved`) and per-run process attribution unknown. It never makes a run live.
+A failed, blocked or timed-out `lsof` or `ps` lookup on either legacy check gives `unverified`. If that row is primary, task activity and pipeline status are `unknown` unless recovery takes precedence. A completed initial lookup with no matching work process gives `unresolved` or `archived-uncleared`. A changed owner on confirmation gives `changing`. Per-run attribution can fail independently of the lock proof. The run stays live and its PID is unknown.
+
+The reader safety check and `lsof` share up to one second per pass. The process match uses up to half a second. All passes and per-run attribution share the same `ownerLookupSeconds` deadline in one observation.
 
 ## 9. Freshness
 
@@ -284,6 +286,7 @@ A missing or unusable reading is reported as unknown. It is never reported as id
 | `readRetrySeconds` | 0.02 | Wait between those reads |
 | `checkpointFreshSeconds` | 300 | Checkpoint freshness |
 | `readinessFreshSeconds` | 600 | Readiness receipt freshness |
+| `ownerLookupSeconds` | 2 | Shared deadline for process lookups per observation |
 | `processStartWindowSeconds` | 660 | Largest gap between a work process start and its record |
 | `markerFutureSeconds` | 5 | Clock tolerance for a marker's start |
 | `largestExactInteger` | 9,007,199,254,740,991 | Largest integer accepted as a number |
@@ -303,7 +306,7 @@ A run older than the newest `fullRecordReads` records is still listed with its l
 | `per_run/router_fence.py` | `install-fence.json` |
 | `legacy/pipeline_router_state.py` | The legacy layout: begin, checkpoint, finish |
 
-`test_router_contract.py` runs every router dual-read case in `test_telemetry.py` and `test_activity.py` against these fixtures, with no router installed. That covers the 45 cases that need a journal writer (39 in `RouterDualReadTests`, 6 in `DualReadActivityTests`) and the 6 that do not. It also checks that `contract.json` matches the readers' constants, that the fixtures write exactly the files and modes listed here, and that this page states the same values.
+`test_router_contract.py` runs every router dual-read case in `test_telemetry.py` and `test_activity.py` against these fixtures, with no router installed. The live-holder tests retry a failed process lookup up to twice. A completed lookup without a match fails the assertion immediately. It also checks that `contract.json` matches the readers' constants, that the fixtures write exactly the files and modes listed here, and that this page states the same values.
 
 What a pass establishes: the Monitor reads a journal shaped as this page describes, and reports the listed failures as listed.
 

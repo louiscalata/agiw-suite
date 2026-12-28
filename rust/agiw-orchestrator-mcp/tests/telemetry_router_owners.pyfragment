@@ -37,7 +37,10 @@ def run(case):
     try:
         kind = case["kind"]
         if kind == "router_owner_process":
-            return telemetry._router_owner_process(case["started"])
+            try:
+                return telemetry._router_owner_process(case["started"])
+            except OSError:
+                return "unverified"
         if kind == "run_owners":
             rows = case["rows"]
             telemetry._run_owners(root, rows)

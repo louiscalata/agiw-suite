@@ -169,6 +169,7 @@ class RouterContractDocumentTests(unittest.TestCase):
             "checkpointFreshSeconds": telemetry._MAX_AGE,
             "readinessFreshSeconds": telemetry._READINESS_MAX_AGE,
             "processStartWindowSeconds": telemetry._ROUTER_START_WINDOW,
+            "ownerLookupSeconds": telemetry._ROUTER_LOOKUP_SECONDS,
             "markerFutureSeconds": 5,
             "largestExactInteger": telemetry._MAX_EXACT_INT,
             "archiveNamesScanned": activity._MAX_ARCHIVE_SCAN,

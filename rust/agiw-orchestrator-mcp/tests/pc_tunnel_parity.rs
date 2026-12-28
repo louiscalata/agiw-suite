@@ -47,7 +47,9 @@ def lifecycle(config, limit, lifetime, timeout, on_spawn, pause):
             return 0 if self.remaining < 0 else None
         def terminate(self):
             log.append("terminate")
-        def wait(self, timeout=0):
+        def wait(self, timeout=None):
+            if timeout is None:
+                return
             log.append(["exit", timeout])
             if expires:
                 raise subprocess.TimeoutExpired("ssh", timeout)

@@ -21,7 +21,10 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+
+import bounded_child
 
 try:
     import fcntl
@@ -263,7 +266,7 @@ def _bounded_command(
     """Read only bounded process metadata; never invoke a shell or router command."""
     if cancel is not None and cancel.is_set():
         raise TimeoutError("process metadata cancelled")
-    process = subprocess.Popen(
+    process = bounded_child.start(
         arguments,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -312,21 +315,27 @@ def _bounded_command(
         completed = True
         return result
     finally:
-        if not completed:
-            # The dispatcher starts a nested SMB reader. Killing only its CLI
-            # parent on a timeout leaves that reader behind on a stuck mount.
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                process.wait(timeout=0.1)
-            except subprocess.TimeoutExpired:
-                pass
-        if selector is not None:
-            selector.close()
-        if process.stdout is not None:
-            process.stdout.close()
+        try:
+            if not completed:
+                _stop_session(process)
+        finally:
+            bounded_child.finish(process)
+            if selector is not None:
+                selector.close()
+            if process.stdout is not None:
+                process.stdout.close()
+
+
+def _stop_session(process: subprocess.Popen) -> None:
+    # A dispatcher can leave a nested reader holding the pipe.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        process.wait(timeout=0.1)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 # --- Router run readers: both journal layouts (router-concurrency spec 6.12, R2.9) ---------
@@ -353,6 +362,7 @@ _ROUTER_SCAN = 4096  # directory entries examined at most
 # runLock inode is still checked.
 _ROUTER_FULL_READS = 4
 _ROUTER_ATTRIBUTED = 8  # live per-run lock files attributed to a process per sample
+_ROUTER_LOOKUP_SECONDS = 2
 _ROUTER_START_WINDOW = 660.0  # a run's record starts at most this long after its process
 _ROUTER_READ_RETRIES = 3
 _ROUTER_READ_RETRY_S = 0.02
@@ -991,6 +1001,19 @@ def _runs_as(pid: int, path: str) -> bool:
         return False
 
 
+_OWNER_DEADLINE: ContextVar[float | None] = ContextVar("owner_deadline", default=None)
+
+
+def _owner_timeout(limit: float) -> float:
+    deadline = _OWNER_DEADLINE.get()
+    if deadline is None:
+        return limit
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("router owner lookup timed out")
+    return min(limit, remaining)
+
+
 def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]:
     """{pid: (start, argv)} from one bounded ps for at most 16 pids."""
     wanted = sorted(set(pid for pid in pids if type(pid) is int and pid > 0))[:16]
@@ -1003,6 +1026,7 @@ def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]:
     listing = _bounded_command(
         ["/bin/ps", "-p", ",".join(str(pid) for pid in wanted), "-o", "pid=", "-o", "lstart=", "-o", "command="],
         limit=4096 * len(wanted),
+        timeout=_owner_timeout(0.5),
         ok_codes=(0, 1),
         env=child_env,
     )
@@ -1060,9 +1084,20 @@ def _router_openers(root: Path) -> list[tuple[int, str, str]] | None:
     args += ["--", str(root / "owner.lock")]
     try:
         # lsof exits 1 when a named file is open nowhere; its output is still complete.
-        return _parse_lsof(_bounded_command(args, limit=_ROUTER_LSOF_MAX, ok_codes=(0, 1)))
+        return _parse_lsof(_bounded_command(args, limit=_ROUTER_LSOF_MAX, ok_codes=(0, 1), timeout=_owner_timeout(1.0)))
     except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
         return None
+
+
+def _guarded_router_openers(root: Path) -> list[tuple[int, str, str]] | None:
+    # lsof can itself stall on an unrelated SMB reader.
+    deadline = _OWNER_DEADLINE.get()
+    limit = time.monotonic() + 1.0
+    budget = _OWNER_DEADLINE.set(min(deadline, limit) if deadline is not None else limit)
+    try:
+        return None if _windows_worker_reader_blocked() else _router_openers(root)
+    finally:
+        _OWNER_DEADLINE.reset(budget)
 
 
 def _router_owner_process(started: float | None = None) -> tuple[int, float] | None:
@@ -1076,18 +1111,13 @@ def _router_owner_process(started: float | None = None) -> tuple[int, float] | N
     owner.lock open while they poll, so "exactly one opener" is not a test; the flock
     probes (rules (i)-(iii)) decide who holds it and this only names the process.
     """
-    # lsof enumerates process file descriptors and can itself enter U state
-    # while an unrelated SharedChami SMB reader is stalled. Without a safe
-    # local process inspection, leave route ownership unverified.
-    if _windows_worker_reader_blocked():
-        return None
     root = _router_root()
     lock_path = str(_real_root(root) / "owner.lock")
     lock_prefix = str(_real_root(root) / "locks") + "/"
     try:
-        openers = _router_openers(root)
+        openers = _guarded_router_openers(root)
         if openers is None:
-            return None
+            raise OSError("router openers unavailable")
         run_lock_openers = {pid for pid, _, name in openers if name.startswith(lock_prefix)}
         candidates = sorted(
             {
@@ -1096,7 +1126,9 @@ def _router_owner_process(started: float | None = None) -> tuple[int, float] | N
                 if name == lock_path and access == "u" and pid not in run_lock_openers
             }
         )
-        if not candidates or len(candidates) > 16:
+        if len(candidates) > 16:
+            raise OSError("too many router owner candidates")
+        if not candidates:
             return None
         # lsof can show an open descriptor without reporting flock on macOS.
         # Require the exact canonical work process and check its start time.
@@ -1109,8 +1141,8 @@ def _router_owner_process(started: float | None = None) -> tuple[int, float] | N
             and (started is None or 0 <= started - table[pid][0] <= _ROUTER_START_WINDOW)
         ]
         return matches[0] if len(matches) == 1 else None
-    except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
-        return None
+    except (ValueError, subprocess.SubprocessError) as exc:
+        raise OSError("router owner inspection failed") from exc
 
 
 def _run_owners(root: Path, rows: list[dict[str, Any]]) -> None:
@@ -1119,9 +1151,9 @@ def _run_owners(root: Path, rows: list[dict[str, Any]]) -> None:
     and that equals the note's pid when there is a note.  Ambiguous stays None ("live,
     process unknown"); liveness itself is the lock probe, never this."""
     live = [row for row in rows if row["live"] and row["layout"] != "legacy" and row["runId"]][:_ROUTER_ATTRIBUTED]
-    if not live or _windows_worker_reader_blocked():
+    if not live:
         return
-    openers = _router_openers(root)
+    openers = _guarded_router_openers(root)
     if not openers:
         return
     by_path: dict[str, set[int]] = {}
@@ -1154,7 +1186,7 @@ def _run_owners(root: Path, rows: list[dict[str, Any]]) -> None:
 def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], now: float) -> tuple[str, str]:
     """Legacy record liveness (spec R2.9 rule 3): (verdict, evidence), verdict one of
     'processing', 'unfinished' (unresolved: live work unverified), 'unknown' (the record
-    or its owner changed during the observation) or 'invalid'.
+    or its owner changed), 'unverified' (lookup failed) or 'invalid'.
 
     Live iff (i) owner.lock is held EX (a fresh SH|NB probe fails), (ii) no ``locks/*.lock``
     is held, (iii) the fence is absent, installed or rolled-back, no install transition is in
@@ -1201,7 +1233,11 @@ def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], n
         return "unfinished", (
             f"{record}, but a per-run router lock is held; the owner lock holder is not the legacy route"
         )
-    owner = _router_owner_process(started)
+    unavailable = ("unverified", f"{record}; router owner lookup unavailable")
+    try:
+        owner = _router_owner_process(started)
+    except OSError:
+        return unavailable
     if owner is None or not (0 <= started - owner[1] <= _ROUTER_START_WINDOW):
         return "unfinished", f"{record}; matching live owner process unverified"
     # A route may finish while process metadata is sampled. Re-read its exact
@@ -1211,7 +1247,11 @@ def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], n
             return "unknown", "Router route changed during observation"
     except Exception:
         return "unknown", "Router route changed during observation"
-    if _router_owner_process(started) != owner:
+    try:
+        confirmed = _router_owner_process(started)
+    except OSError:
+        return unavailable
+    if confirmed != owner:
         return "unknown", "Router owner process changed during observation"
     if _probe_lock(root / "owner.lock") != "held":
         return "unknown", "Router owner lock was released during observation"
@@ -1264,8 +1304,9 @@ def _router_observation(now: float) -> dict[str, Any]:
     Row ``state``: a live run shows its note phase ('running', 'waiting', 'admitting';
     'running' without a readable note); an incomplete checkpoint stays 'unresolved' even
     while its bound lock is held; a dead run with a record is 'unresolved', or
-    'archived-uncleared' when its archive also exists; 'unverified' when a per-run run lock
-    is missing, replaced, unsafe or could not be probed, or is held while the record that
+    'archived-uncleared' when its archive also exists; 'unverified' when a legacy owner
+    lookup fails or a per-run lock is missing, replaced, unsafe, could not be probed,
+    or is held while the record that
     binds it was not read (liveness cannot be proven, so never idle); 'unreadable' when the
     record could not be read whole or fails the closed envelope, even while its run lock is
     held (``lockHeld``: only a valid record's bound inode makes a held lock this run's
@@ -1415,44 +1456,57 @@ def _router_observation(now: float) -> dict[str, Any]:
             row["state"] = "archived-uncleared" if row["archived"] else "unresolved"
         if row["layout"] == "note" and note:
             row["_mtime"] = note["sinceUnix"]
-    for row in [row for row in rows if row["layout"] == "legacy"]:
-        if not row["readable"] or row["runId"] is None:
-            row.update(state="unreadable", evidence="Router active record invalid or unreadable")
-            continue
-        verdict, evidence = _legacy_liveness(row, root, install, now)
-        row["evidence"] = evidence
-        row["_verdict"] = verdict
-        row["live"] = verdict == "processing"
-        # 'unknown' means the record or its owner changed while it was observed (usually a
-        # live route writing a checkpoint): 'changing', re-checked next sample, never counted
-        # or shown as an unresolved run.
-        row["state"] = (
-            "running"
-            if row["live"]
-            else "unreadable"
-            if verdict == "invalid"
-            else "changing"
-            if verdict == "unknown"
-            else "archived-uncleared"
-            if row["archived"]
-            else "unresolved"
-        )
-    # One run ID in both layouts.  It is one run (one row, the per-run one) only when the
-    # per-run record is valid, describes the same input, and the legacy route is not live.
-    # Otherwise both rows stay and the collision is reported: a live legacy route is never
-    # hidden behind an unreadable or foreign per-run record.
-    per_run = {row["runId"]: row for row in rows if row["layout"] == "per-run"}
-    for row in [row for row in rows if row["layout"] == "legacy" and row["runId"] in per_run]:
-        twin = per_run[row["runId"]]
-        if not row["live"] and twin["valid"] and row["inputSha256"] == twin["inputSha256"]:
-            rows.remove(row)
-        else:
-            row["collision"] = twin["collision"] = True
-            observation["collisions"].append(row["runId"])
-    legacy_rows = [row for row in rows if row["layout"] == "legacy"]
-    _run_owners(root, rows)
+    budget = _OWNER_DEADLINE.set(time.monotonic() + _ROUTER_LOOKUP_SECONDS)
+    try:
+        for row in [row for row in rows if row["layout"] == "legacy"]:
+            if not row["readable"] or row["runId"] is None:
+                row.update(state="unreadable", evidence="Router active record invalid or unreadable")
+                continue
+            verdict, evidence = _legacy_liveness(row, root, install, now)
+            row["evidence"] = evidence
+            row["_verdict"] = verdict
+            row["live"] = verdict == "processing"
+            # 'unknown' means the record or its owner changed while it was observed (usually a
+            # live route writing a checkpoint): 'changing', re-checked next sample, never counted
+            # or shown as an unresolved run.
+            row["state"] = (
+                "running"
+                if row["live"]
+                else "unreadable"
+                if verdict == "invalid"
+                else "unverified"
+                if verdict == "unverified"
+                else "changing"
+                if verdict == "unknown"
+                else "archived-uncleared"
+                if row["archived"]
+                else "unresolved"
+            )
+        # One run ID in both layouts.  It is one run (one row, the per-run one) only when the
+        # records agree and the legacy route is neither live nor pending verification.
+        per_run = {row["runId"]: row for row in rows if row["layout"] == "per-run"}
+        for row in [row for row in rows if row["layout"] == "legacy" and row["runId"] in per_run]:
+            twin = per_run[row["runId"]]
+            if (
+                not row["live"]
+                and row["state"] not in ("unverified", "changing")
+                and twin["valid"]
+                and row["inputSha256"] == twin["inputSha256"]
+            ):
+                rows.remove(row)
+            else:
+                row["collision"] = twin["collision"] = True
+                observation["collisions"].append(row["runId"])
+        legacy_rows = [row for row in rows if row["layout"] == "legacy"]
+        _run_owners(root, rows)
+    finally:
+        _OWNER_DEADLINE.reset(budget)
     rows.sort(
-        key=lambda row: row["startedUnix"] if row["startedUnix"] is not None else row.get("_mtime") or 0.0, reverse=True
+        key=lambda row: (
+            row["startedUnix"] if row["startedUnix"] is not None else row.get("_mtime") or 0.0,
+            row["collision"] and row.get("_verdict") == "unverified",
+        ),
+        reverse=True,
     )
     observation["rows"] = rows
     observation["collisions"] = observation["collisions"][:_ROUTER_PROJECTED]
@@ -1559,7 +1613,7 @@ def _router_projection(observation: dict[str, Any], now: float) -> dict[str, Any
             )
             if row["live"]:
                 running += 1
-            elif row["state"] != "changing":
+            elif row["state"] != "changing" and not (row["layout"] == "legacy" and row["state"] == "unverified"):
                 unresolved += 1
     active_count, queued_count = len(active), len(queued)
     complete = (
@@ -2055,7 +2109,7 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
     if not executable:
         raise FileNotFoundError("lms unavailable")
     _require_lmstudio_running()
-    process = subprocess.Popen(
+    process = bounded_child.start(
         [executable, *arguments],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -2064,12 +2118,13 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
         start_new_session=True,
         env=_lms_environment(),
     )
-    assert process.stdout is not None
-    output = bytearray()
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    deadline = time.monotonic() + timeout
+    selector = None
     try:
+        assert process.stdout is not None
+        output = bytearray()
+        selector = selectors.DefaultSelector()
+        selector.register(process.stdout, selectors.EVENT_READ)
+        deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -2097,19 +2152,15 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
             raise OSError("lms status failed")
         return json.loads(output.decode("utf-8"))
     finally:
-        selector.close()
-        process.stdout.close()
-        if process.poll() is None:
-            # Kill the session, not only the direct child, and do not wait forever.
-            # A process that survives SIGKILL must not hold the sampler.
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                process.wait(timeout=0.1)
-            except subprocess.TimeoutExpired:
-                pass
+        try:
+            if selector is not None:
+                selector.close()
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.poll() is None:
+                _stop_session(process)
+        finally:
+            bounded_child.finish(process)
 
 
 def _pipeline_primary(
@@ -2191,6 +2242,8 @@ def _pipeline_primary(
             current["state"] = "blocked"
         if recovery:
             pipeline["status"] = "recovery-required"
+    if primary.get("_verdict") == "unverified" and not recovery:
+        pipeline["status"] = "unknown"
 
 
 def _pipeline(now: float, router: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -2382,7 +2435,7 @@ def _windows_worker_stuck_readers() -> int | None:
         listing = _bounded_command(
             ["/bin/ps", "-axo", "uid=,state=,command=", "-ww"],
             limit=_MAX_CLI,
-            timeout=1.0,
+            timeout=_owner_timeout(1.0),
             cancel=_WINDOWS_WORKER_CANCEL,
         )
         if listing:

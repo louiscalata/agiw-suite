@@ -215,13 +215,8 @@ fn ask_owner(
     ]);
     let python = oracle.ask(&case);
     let mut runner = scripted(replies);
-    let rust = owner_value(router_owner_process(
-        &mut runner,
-        root,
-        SCRIPT,
-        blocked,
-        started,
-    ));
+    let rust = router_owner_process(&mut runner, root, SCRIPT, blocked, started)
+        .map_or_else(|_| Value::string("unverified"), owner_value);
     same(&python, &rust, name);
     python
 }

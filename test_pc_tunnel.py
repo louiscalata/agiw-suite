@@ -243,6 +243,20 @@ class TunnelTests(unittest.TestCase):
         self.assertEqual(len(started), 1)
         self.assertTrue(started[0][-1].endswith("@pc.example"))
 
+    def test_supervisor_reaps_after_forced_stop(self):
+        config = dict(user="pc", host="pc.example", identityFile="/fixture", forwards=list(FIXTURE_FORWARDS))
+        stop = threading.Event()
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [pc_tunnel.subprocess.TimeoutExpired("ssh", 2), -9]
+
+        def spawn(argv):
+            stop.set()
+            return proc
+
+        pc_tunnel.supervise(config, stop, spawn=spawn)
+        proc.assert_has_calls([mock.call.wait(timeout=2), mock.call.kill(), mock.call.wait()])
+
 
 if __name__ == "__main__":
     unittest.main()

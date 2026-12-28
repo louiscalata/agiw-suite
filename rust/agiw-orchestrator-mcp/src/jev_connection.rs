@@ -1,5 +1,5 @@
 use crate::json::{self, Parsed, Value};
-use crate::process::ChildGuard;
+use crate::process::BoundedChild;
 use crate::python_str;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
@@ -150,18 +150,20 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
     let Some(path) = helper.filter(|path| path.is_absolute() && path.is_file()) else {
         return Ok(None);
     };
-    let Ok(child) = agiw_posix_sys::subprocess::spawn_closed(
-        Command::new(path)
-            .arg(command)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    ) else {
+    let Ok(child) = BoundedChild::spawn(|| {
+        agiw_posix_sys::subprocess::spawn_closed(
+            Command::new(path)
+                .arg(command)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+    }) else {
         return Ok(None);
     };
-    match capture_helper(ChildGuard(child), timeout, MAX_STATUS + 1, 0) {
+    match capture_helper(child, timeout, MAX_STATUS + 1, 0) {
         Ok(Some(Output { status, stdout, .. })) => Ok(status
             .code()
             .or_else(|| status.signal().map(|signal| -signal))
@@ -173,7 +175,7 @@ fn helper_command(helper: Option<&Path>, command: &str, timeout: Duration) -> He
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
 pub(crate) fn capture_helper(
-    mut guard: ChildGuard,
+    mut child: BoundedChild,
     timeout: Duration,
     stdout_limit: usize,
     stderr_limit: usize,
@@ -181,7 +183,6 @@ pub(crate) fn capture_helper(
     let Some(deadline) = Instant::now().checked_add(timeout) else {
         return Ok(None);
     };
-    let child = &mut guard.0;
     let remaining = || deadline.saturating_duration_since(Instant::now());
     agiw_posix_sys::set_nonblocking(child.stdout.as_ref().ok_or(ErrorKind::BrokenPipe)?)?;
     agiw_posix_sys::set_nonblocking(child.stderr.as_ref().ok_or(ErrorKind::BrokenPipe)?)?;
