@@ -2425,6 +2425,18 @@ class WindowsSecurity(PeerLinkCase):
 
 
 class TrustFolder(PeerLinkCase):
+    def test_repair_clears_only_that_peers_warning_after_write(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = pl.TrustStore(Path(folder))
+            other = "11111111-1111-4111-8111-111111111111"
+            with mock.patch.dict(pl._quarantined, {str(store.dir): [PEER, other, PEER]}):
+                with mock.patch.object(pl, "_write_private", side_effect=PermissionError):
+                    with self.assertRaises(PermissionError):
+                        store.pin(PEER, "pc", "windows", b"x" * 32)
+                self.assertEqual(store.quarantined, [PEER, other, PEER])
+                store.pin(PEER, "pc", "windows", b"x" * 32)
+                self.assertEqual(store.quarantined, [other])
+
     def test_trust_folder_is_validated_before_it_is_listed(self):
         state = Path(tempfile.mkdtemp())
         (state / "trusted").mkdir()

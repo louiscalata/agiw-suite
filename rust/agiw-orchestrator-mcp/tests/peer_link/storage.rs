@@ -294,6 +294,22 @@ fn trust(
 }
 
 #[test]
+fn successful_repair_clears_only_the_paired_node() {
+    let home = Temp::new();
+    let store = TrustStore::new(&home.0);
+    let other = "11111111-1111-4111-8111-111111111111";
+    for node in [NODE, other] {
+        store.pin(node, "pc", "windows", &[0; 32]).unwrap();
+        let path = store.dir.join(format!("{node}.json"));
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(store.load().unwrap().is_empty());
+    assert_eq!(store.quarantined().len(), 2);
+    store.pin(NODE, "pc", "windows", &[1; 32]).unwrap();
+    assert_eq!(store.quarantined(), [other]);
+}
+
+#[test]
 // peer_link.py: def load(self)
 fn private_files_and_trust() {
     let home = Temp::new();

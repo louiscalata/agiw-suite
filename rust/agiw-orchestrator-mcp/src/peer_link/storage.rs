@@ -868,7 +868,15 @@ impl TrustStore {
             ("linkKey", Value::string(hex(key))),
             ("pinnedAt", milliseconds()),
         ]);
-        write_private(&path, &json::dumps(&record, DUMPS))
+        write_private(&path, &json::dumps(&record, DUMPS))?;
+        if let Some(nodes) = QUARANTINED
+            .lock()
+            .expect("quarantine lock")
+            .get_mut(&self.dir)
+        {
+            nodes.retain(|peer| !peer.eq_ignore_ascii_case(node));
+        }
+        Ok(())
     }
 
     // peer_link.py: def remove(self, node)
