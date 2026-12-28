@@ -269,6 +269,26 @@ pub(super) fn validate_provenance_at(
     Ok(())
 }
 
+pub(super) fn run_conditions(row: &Value, run: &mut Value) -> Result<()> {
+    for key in IDENTITY.into_iter().chain(COMPARISON_IDS) {
+        let value = if key == "machine" {
+            row.get(key).unwrap_or_else(|| get(row, "host"))
+        } else {
+            get(row, key)
+        };
+        let value = text(value, key, false)?;
+        run.set(
+            key,
+            match value {
+                Value::String(ref v) if key == "machine" => Value::String(v.to_lowercase()),
+                _ => value,
+            },
+        );
+    }
+    run.set("settings", settings(row)?);
+    Ok(())
+}
+
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 fn settings(row: &Value) -> Result<Value> {
     let source = get(row, "settings");
@@ -589,22 +609,7 @@ pub(super) fn normalize_run_with_id(
     {
         return Err(Error::validation("unknown run status"));
     }
-    for key in IDENTITY.into_iter().chain(COMPARISON_IDS) {
-        let value = if key == "machine" {
-            row.get(key).unwrap_or_else(|| get(row, "host"))
-        } else {
-            get(row, key)
-        };
-        let value = text(value, key, false)?;
-        run.set(
-            key,
-            match value {
-                Value::String(ref v) if key == "machine" => Value::String(v.to_lowercase()),
-                _ => value,
-            },
-        );
-    }
-    run.set("settings", settings(row)?);
+    run_conditions(row, &mut run)?;
     for key in METRICS {
         let alias = match key {
             "memory_bytes" => "mem_bytes",

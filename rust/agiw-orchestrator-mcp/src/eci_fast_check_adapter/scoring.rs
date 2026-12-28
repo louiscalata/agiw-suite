@@ -423,6 +423,28 @@ pub fn numeric_final(value: impl Into<PyStr>) -> Option<(PyStr, &'static str)> {
 
 const CURRENCIES: [char; 4] = ['$', '£', '€', '¥'];
 
+pub(super) fn canonical_unit(unit: &str) -> &str {
+    if unit == "inches" {
+        return "inch";
+    }
+    match unit.strip_suffix('s').unwrap_or(unit) {
+        "dollar" | "usd" => "$",
+        "euro" | "eur" => "€",
+        "pound" | "gbp" => "£",
+        "yen" => "¥",
+        "percent" => "%",
+        "kilometer" => "km",
+        "meter" | "metre" => "m",
+        "centimeter" | "centimetre" => "cm",
+        "feet" => "foot",
+        "kilogram" => "kg",
+        "gram" => "g",
+        "liter" | "litre" => "l",
+        "people" => "person",
+        other => other,
+    }
+}
+
 // eci_fast_check_adapter.py: def number_parts(text)
 fn unit_allowed(value: &str) -> bool {
     const WORDS: &[&str] = &[
@@ -924,7 +946,8 @@ pub fn parse_answer(
         };
         let cents = |v: &Value| matches!(v, Value::String(v) if matches!(v.as_str(),Some("cent")|Some("cents")));
         if value == Value::Null
-            || unit != reference_unit && (cents(&unit) || cents(&reference_unit))
+            || unit == Value::Null && cents(&reference_unit)
+            || reference_unit == Value::Null && cents(&unit)
         {
             return Ok(missing);
         }

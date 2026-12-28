@@ -224,6 +224,21 @@ class TuningTests(unittest.TestCase):
         self.assertIsNone(data["items"][0]["tokens_out"])
         self.assertIsNone(e.recommend(data)["routes"]["general"]["model"])
 
+    def test_csv_identifiers_stay_text(self):
+        path = self.path / "items.csv"
+        path.write_text(
+            "run_id,model,benchmark,item_id,inference_id,scorer_id,epoch,correct,latency_s,split,machine\n"
+            "123,1e3,7,42,true,strict_choice,2,False,0.25,,null\n"
+        )
+        (item,) = e.ingest([path])["items"]
+        self.assertEqual(
+            [item[k] for k in ("run_id", "model", "benchmark", "item_id", "inference_id")],
+            ["123", "1e3", "7", "42", "true"],
+        )
+        self.assertEqual((item["epoch"], item["latency_s"], item["split"]), (2, 0.25, None))
+        self.assertIs(item["correct"], False)
+        self.assertIsNone(item["machine"])
+
     def test_analysis_table_layout_and_integer_correctness(self):
         path = self.path / "runs.csv"
         path.write_text(
@@ -735,6 +750,36 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(data["runs"][0]["protocol_id"], "fixture-protocol")
         with self.assertRaises(e.ValidationError):
             e.ingest([self.file("extra-conflict.json", [dict(first, protocol_id="different"), second])])
+
+    def test_extra_score_run_conditions_must_agree(self):
+        first = dict(
+            run_id="r",
+            model="m",
+            benchmark="A",
+            raw_score=0.8,
+            status="OK",
+            host="Mac",
+            hardware_profile_id="h",
+            backend_version="1",
+            settings={"temperature": 0.1},
+        )
+        second = dict(first, benchmark="B", machine="mac", temperature="0.10")
+        for changes in (
+            dict(model="other"),
+            dict(machine="pc"),
+            dict(hardware_profile_id="other"),
+            dict(backend_version="2"),
+            dict(temperature=0.7),
+        ):
+            other = dict(second, **changes)
+            for rows in ([first, other], [other, first]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(e.ValidationError, "extra-score .* conflict"):
+                    e.ingest([self.file("extra.json", rows)])
+        unknown = dict(run_id="r", model="m", benchmark="C", raw_score=0.5)
+        with self.assertRaisesRegex(e.ValidationError, "temperature conflict"):
+            e.ingest([self.file("extra.json", [unknown, first, dict(second, temperature=0.7)])])
+        (run,) = e.ingest([self.file("extra.json", [first, second])])["runs"]
+        self.assertEqual(set(run["components"]), {"A", "B"})
 
     def test_multi_component_extra_scores_keep_component_fields_off_the_run(self):
         first = dict(model_id="fixture", benchmark="first", raw_score=0.9, stderr=0.01, n_items=10, status="OK")

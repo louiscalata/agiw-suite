@@ -208,7 +208,7 @@ impl Dataset<'_> {
                     self.add_run(row, None)?;
                 }
             }
-            for target in extras {
+            for (target, _) in extras {
                 self.add_run(&target, None)?;
             }
         }
@@ -268,7 +268,12 @@ impl Dataset<'_> {
 }
 
 // eci_tuning.py: def ingest(paths, hint=None, require_normalized=False, _documents=None)
-fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) -> Result<()> {
+fn extra(
+    extras: &mut Vec<(Value, Value)>,
+    path: &Path,
+    row: &Value,
+    hint: Option<&str>,
+) -> Result<()> {
     let component_class = comparability(row, hint)?;
     let protocol = eci_protocol(row)?;
     let key = match get(row, "run_id") {
@@ -294,16 +299,16 @@ fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) 
     };
     let index = extras
         .iter()
-        .position(|target| equal(get(target, "run_id"), &key))
+        .position(|(target, _)| equal(get(target, "run_id"), &key))
         .unwrap_or_else(|| {
             let mut target = row.clone();
             target.set("run_id", key);
             target.set("status", s("NOT_COMPUTED"));
             target.set("components", Value::Object(Vec::new()));
-            extras.push(target);
+            extras.push((target, Value::Object(Vec::new())));
             extras.len() - 1
         });
-    let target = &mut extras[index];
+    let (target, known) = &mut extras[index];
     let existing = eci_protocol(target)?;
     if existing != Value::Null && protocol != Value::Null && existing != protocol {
         return Err(Error::validation("extra-score protocol conflict"));
@@ -327,6 +332,34 @@ fn extra(extras: &mut Vec<Value>, path: &Path, row: &Value, hint: Option<&str>) 
             return Err(Error::validation("extra-score comparability conflict"));
         }
         target.set("comparability_class", component_class);
+    }
+    let mut conditions = Value::Object(Vec::new());
+    run_conditions(row, &mut conditions)?;
+    let model = row
+        .get("model")
+        .filter(|v| v.truthy())
+        .unwrap_or_else(|| get(row, "model_id"));
+    conditions.set("model", text(model, "model", false)?);
+    let settings = at(&conditions, "settings");
+    for key in IDENTITY
+        .into_iter()
+        .chain(COMPARISON_IDS)
+        .chain(["model"])
+        .chain(SETTINGS)
+    {
+        let value = conditions.get(key).unwrap_or_else(|| get(settings, key));
+        if key == "scorer_id" || value == &Value::Null {
+            continue;
+        }
+        if known
+            .get(key)
+            .is_some_and(|previous| !equal(previous, value))
+        {
+            return Err(Error::validation(format!(
+                "extra-score {key} conflict; use distinct run IDs"
+            )));
+        }
+        known.set(key, value.clone());
     }
     if at(target, "components").truthy() {
         let Value::Object(fields) = target else {
