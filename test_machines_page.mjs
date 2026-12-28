@@ -127,6 +127,8 @@ test('Machines subscribes to the shared snapshot and follows its freshness on ev
   const snapshot = {host: 'mac', sampledAt: 999};
   listener({snapshot, snapshotStatus: {fresh: true}});
   assert.equal(els.machinesStatus.textContent, 'Live sample.');
+  listener({snapshot, snapshotStatus: {fresh: true, error: {stage: 'snapshot_request', code: 'unavailable', failedAt: 1000}}});
+  assert.equal(els.machinesStatus.textContent, 'Last sample, not live.');
   listener({snapshot, snapshotStatus: {fresh: false}});
   assert.equal(els.machinesStatus.textContent, 'Last sample, not live.');
   assert.deepEqual(starts, [{snapshot: true}]);

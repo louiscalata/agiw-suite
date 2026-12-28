@@ -15,6 +15,7 @@ function step(id, title, status, evidence, next = null, link = null) {
 }
 
 function machinesStep(snapshot, fresh) {
+  if (snapshot && !fresh) return step('machines', 'Other machines (optional)', 'UNKNOWN', 'Other-machine evidence is stale or unavailable; current state is unknown.', null, '/machines');
   const contract = snapshot?.fleetState;
   if (contract?.schemaVersion === 1 && Array.isArray(contract.facts)) {
     // The shared store has aged each canonical fact against its own producer expiry.
@@ -31,7 +32,6 @@ function machinesStep(snapshot, fresh) {
           ? 'Other-machine evidence is stale; current endpoint coverage is unknown.'
           : 'No answering identity endpoint observed; host health is unknown.', null, '/machines');
   }
-  if (snapshot && !fresh) return step('machines', 'Other machines (optional)', 'UNKNOWN', 'Other-machine evidence is stale or unavailable; current state is unknown.', null, '/machines');
   // This machine is the first row that names the snapshot's host (as the Machines page and the peer map read it); a
   // second PC or a second Mac is another machine and counts.
   const rows = Array.isArray(snapshot?.machines) ? snapshot.machines.filter(row => row && typeof row === 'object') : [];
@@ -245,7 +245,7 @@ export function mountSetup({document, fetch, now = () => Date.now() / 1000, stor
     } finally { cancel(timer); requests.delete(controller); }
   };
   const paint = state => {
-    if (!stopped) paintSetup(document, {snapshot: state.snapshot, fresh: state.snapshotStatus.fresh,
+    if (!stopped) paintSetup(document, {snapshot: state.snapshot, fresh: state.snapshotStatus.fresh && !state.snapshotStatus.error,
       components, jev});
   };
   const unsubscribe = store.subscribe(state => {

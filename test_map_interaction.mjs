@@ -471,6 +471,18 @@ test('Pause display updates sets aria-pressed, shows the captured time and stops
   assert.match(view.$('mapAnnounce').textContent, /PC fast: ENDPOINT ANSWERING to ENDPOINT UNAVAILABLE/);
 });
 
+test('an inference feed error draws retained answering facts as disconnected', () => {
+  const view = page();
+  view.publish(sample());
+  const fast = view.groups().find(group => group.dataset.id === 'registry:pc:fast');
+  assert.match(fast.textContent, /ENDPOINT ANSWERING/);
+  view.publish(sample(), {code: 'request_failed'});
+  assert.equal(view.$('tunnel').textContent, 'Monitor feed unavailable');
+  const held = view.groups().find(group => group.dataset.id === 'registry:pc:fast');
+  assert.match(held.textContent, /DISCONNECTED/);
+  assert.doesNotMatch(held.textContent, /ENDPOINT ANSWERING/);
+});
+
 test('state transitions are announced once per update in one batch; ages and the first sample are not', () => {
   assert.match(html, /<p id="mapAnnounce"[^>]*role="status"[^>]*aria-live="polite"[^>]*>/);
   const view = page();

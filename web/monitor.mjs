@@ -198,8 +198,8 @@ function mapFocus() {
 }
 
 function statusWord(node) {
-  if (node.factState) return node.factState.toUpperCase();
   if (feedUnavailable) return 'DISCONNECTED';
+  if (node.factState) return node.factState.toUpperCase();
   if (node.health === 'ok') return 'OK';
   if (node.health === 'degraded') return 'DEGRADED';
   if (node.health === 'down') return 'DOWN';

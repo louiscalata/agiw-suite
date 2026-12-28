@@ -73,7 +73,7 @@ test('pending dataset reads retry until ready with a strict attempt bound', asyn
     const timers = []; let calls = 0;
     const context = {document:{...fixtureDocument(),getElementById:id=>nodes[id]},
       fetch:async () => ({ok:true,json:async () => ++calls >= readyAfter ? {dataset:{status:'configured',as_of:null},policy:{origin:'bundled reference',routes:{general:{status:'NOT_COMPUTED'}}}} : {dataset:{status:'unknown',pending:true,reason:'Dataset validation is in progress; retry shortly.'}}}),
-      setTimeout:callback => timers.push(callback)};
+      setTimeout:callback => timers.push(callback), clearTimeout() {}};
     vm.runInNewContext(source, context);
     for(let step=0;step<12;step++) {
       await new Promise(setImmediate);

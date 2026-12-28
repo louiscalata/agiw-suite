@@ -27,6 +27,44 @@ test('comparison and policy provenance remain separate, with unknowns explicit',
   assert.deepEqual(view.activation, ['NOT_APPLIED','unknown']);
   assert.equal(view.policyOrigin, 'saved');
 });
+test('a failed scores read retries until the observer answers', async () => {
+  const status = {textContent: ''};
+  const root = {replaceChildren() {}, append() {}, children: []};
+  const timers = [];
+  let reads = 0;
+  const previous = {document: globalThis.document, fetch: globalThis.fetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout};
+  const doc = fixtureDocument();
+  doc.getElementById = id => id === 'tuningStatus' ? status : id === 'tuningEvidence' ? root : null;
+  globalThis.document = doc;
+  globalThis.fetch = async path => {
+    if (path === '/api/eci-jobs') return {status: 404, json: async () => ({})};
+    if (path !== '/api/eci-tuning') throw new Error('unexpected ' + path);
+    reads++;
+    if (reads === 1) throw new Error('unavailable');
+    return {ok: true, json: async () => ({dataset: {status: 'bundled'}, rankings: {}, pending: []})};
+  };
+  globalThis.setTimeout = (fn, ms) => { timers.push({fn, ms}); return timers.length; };
+  globalThis.clearTimeout = () => {};
+  try {
+    const source = readFileSync(new URL('./web/eci-tuning.mjs', import.meta.url), 'utf8');
+    await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+    await new Promise(resolve => previous.setTimeout(resolve, 20));
+    assert.equal(status.textContent, 'Recorded scores unavailable. Status unknown; no model selection changed.');
+    assert.equal(reads, 1);
+    const retries = timers.filter(timer => timer.ms === 10000);
+    assert.ok(retries.length >= 1, 'evaluation retries after a failed scores read');
+    retries.at(-1).fn();
+    await new Promise(resolve => previous.setTimeout(resolve, 20));
+    assert.equal(reads, 2);
+    assert.equal(status.textContent, 'Recorded scores loaded. No live inference tested.');
+  } finally {
+    globalThis.document = previous.document;
+    globalThis.fetch = previous.fetch;
+    globalThis.setTimeout = previous.setTimeout;
+    globalThis.clearTimeout = previous.clearTimeout;
+  }
+});
+
 test('page uses local font fallbacks, read-only fetch and safe text rendering', () => {
   const source = readFileSync(new URL('./web/eci-tuning.mjs',import.meta.url),'utf8');
   const css = readFileSync(new URL('./web/eci-tuning.css',import.meta.url),'utf8');

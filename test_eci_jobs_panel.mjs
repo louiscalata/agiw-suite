@@ -121,7 +121,7 @@ test('the page reads /api/eci-jobs once with GET and offers no action', async ()
   const doc = fixtureDocument();
   const nodes = {tuningStatus:{textContent:''}, tuningEvidence:doc.createElement('main')};
   const requests = [];
-  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:() => {},
+  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:() => {}, clearTimeout() {},
     fetch:async (url, options) => {
       requests.push([url, options]);
       if (url === '/api/eci-jobs') return {ok:false, status:404, json:async () => ({})};
@@ -140,7 +140,7 @@ async function runPage(jobsFetch, dataset = {status:'configured'}) {
   const doc = fixtureDocument();
   const nodes = {tuningStatus:{textContent:''}, tuningEvidence:doc.createElement('main')};
   const timers = [];
-  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:(fn, ms) => { timers.push([fn, ms]); },
+  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:(fn, ms) => { timers.push([fn, ms]); }, clearTimeout() {},
     fetch:async url => url === '/api/eci-jobs' ? jobsFetch() : {ok:true, status:200, json:async () => ({dataset, policy:{origin:'saved', routes:{}}})}};
   vm.runInNewContext(source.replaceAll('export ', ''), context);
   const settle = async () => { for (let step = 0; step < 5; step++) await new Promise(setImmediate); };
