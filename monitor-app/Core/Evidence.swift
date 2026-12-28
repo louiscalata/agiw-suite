@@ -38,14 +38,34 @@ struct Evidence: Sendable {
         let state: String
         let reason: String?
         let ageSeconds: Double?
+        private let sampleFreshness: Freshness
 
         var id: String { fact.id }
         var parentId: String? { fact.parentId }
         var label: String { fact.label ?? id }
 
+        var displayState: String {
+            switch sampleFreshness {
+            case .current: return state
+            case .stale: return "stale"
+            case .unknown: return "unknown"
+            }
+        }
+
+        var displayWord: String {
+            switch displayState {
+            case "endpoint answering": return "Answering"
+            case "endpoint unavailable": return "Unavailable"
+            case "reported": return "Reported"
+            case "stale": return "Stale"
+            default: return "Unknown"
+            }
+        }
+
         // web/fleet-state.mjs: function fleetState(input, {now = Date.now() / 1000} = {})
-        init(_ fact: Snapshot.Fact, now: Double) {
+        init(_ fact: Snapshot.Fact, now: Double, sampleFreshness: Freshness) {
             self.fact = fact
+            self.sampleFreshness = sampleFreshness
             let at = Freshness.timestamp(fact.observedAt)
             let expiry = Freshness.timestamp(fact.expiresAt)
             ageSeconds = Freshness.age(at, at: now)
@@ -92,7 +112,9 @@ struct Evidence: Sendable {
         } else {
             freshness = .unknown
         }
-        let readings = snapshot.fleetState?.facts.map { Reading($0, now: now) } ?? []
+        let readings = snapshot.fleetState?.facts.map { [freshness] in
+            Reading($0, now: now, sampleFreshness: freshness)
+        } ?? []
         lanes = readings.filter { $0.fact.scope == "lane" }
         machines = readings.filter { $0.fact.scope == "machine" }
         if let registry = snapshot.fleetState?.registry {
