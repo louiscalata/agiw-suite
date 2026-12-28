@@ -131,7 +131,7 @@ fn open_peer_link(feed: &Arc<impl PeerFeed>, store: Arc<SnapshotStore>) -> Outco
         "mac",
         name,
         Box::new(move || {
-            provider.mac_presence(store.latest().map_err(store::control_error)?, &lower)
+            provider.mac_presence(store.read().map_err(store::control_error)?, &lower)
         }),
     ) {
         Ok(link) => Ok(LockedPeerLink { link, lock }),

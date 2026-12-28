@@ -1010,6 +1010,26 @@ class LmStudioCap(unittest.TestCase):
         with mock.patch.object(pl.urllib.request, "urlopen", urlopen):
             return pl.lmstudio_status()()
 
+    def test_complete_lmstudio_list_reports_loaded_count(self):
+        from agiw.contract import status_document
+
+        loaded = {"id": "m", "type": "llm", "state": "loaded"}
+        inactive = {"id": "v", "type": "vlm", "state": "not-loaded"}
+        for items, count in (([loaded], 1), ([loaded, inactive], 1), ([], 0)):
+            doc = pl.project_status(self.status("/api/v0/models", items))
+            status = status_document({"self": {"host": "mac"}, "selfStatus": doc}, now=doc["observedUnix"])
+            self.assertEqual(status["machines"][0]["loadedCount"], count)
+            self.assertEqual(doc["modelsTotal"], len(items))
+        for items in ([loaded, {"id": "u"}], [loaded] * (pl.MAX_MODELS + 1)):
+            self.assertIsNot(self.status("/api/v0/models", items).get("loadedListComplete"), True)
+
+    def test_embeddings_do_not_consume_model_slots(self):
+        items = [{"id": f"e{i}", "type": "embeddings"} for i in range(pl.MAX_MODELS)]
+        items.append({"id": "m", "type": "llm", "state": "loaded"})
+        doc = self.status("/api/v0/models", items)
+        self.assertEqual([row["id"] for row in doc["models"]], ["m"])
+        self.assertEqual(doc["modelsTotal"], 1)
+
     def test_a_capped_listing_says_it_is_not_whole(self):
         for path in ("/api/v0/models", "/v1/models"):
             for count, total in ((pl.MAX_MODELS, None), (pl.MAX_MODELS + 1, pl.MAX_MODELS + 1)):

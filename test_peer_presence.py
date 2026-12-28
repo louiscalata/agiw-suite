@@ -1270,6 +1270,25 @@ class StartPeerLink(unittest.TestCase):
             link = server.start_peer_link(store, report=reported.append)
         return link, reported, err.getvalue()
 
+    def test_provider_ages_the_original_inventory(self):
+        import server
+
+        store = server.SnapshotStore()
+        data = snapshot(
+            sampledAt=100, models=[dict(host="mac", id="m", state="idle", loaded=True, source="lms-ps", ageSeconds=0)]
+        )
+        store.publish(server.LiveFeed().overlay(data, [], now=100.75), partial=True)
+        with mock.patch("agiw.state_lock.StateLock"), mock.patch.object(peer_link, "PeerLink") as link:
+            server.start_peer_link(store)
+            provide = link.call_args.args[3]
+        with mock.patch("time.time", return_value=103):
+            doc = provide()
+            self.assertEqual(doc["models"][0]["activity"], "idle")
+            self.assertEqual(doc["observedUnix"], 100)
+            self.assertEqual(peer_link._parse_iso(doc["observedAt"]), 100)
+        with mock.patch("time.time", return_value=103.1), self.assertRaises(peer_feed.InventoryUnknown):
+            provide()
+
     def test_corrupt_control_token_is_rotated_and_never_used(self):
         # peer_link now treats an unreadable token like an exposed one: it is replaced, never used, and the link
         # goes on to start (here the start stub refuses to bind, which is the reported failure).

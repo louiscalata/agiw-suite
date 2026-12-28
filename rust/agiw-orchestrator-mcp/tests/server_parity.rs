@@ -658,3 +658,23 @@ fn liveness_preserves_numeric_kind_and_precision() {
         }
     }
 }
+
+#[test]
+fn reading_overlay_keeps_presence_time() {
+    let data = decode(r#"{"sampledAt":101,"fullSampledAt":100,"activityKnown":true,"models":[]}"#);
+    let doc = agiw_orchestrator_mcp::peer_feed::mac_presence(&data, "mac", None, None).unwrap();
+    assert_eq!(get(&doc, "observedUnix"), &Float(100.));
+}
+
+#[test]
+fn reading_separate_instance_expires() {
+    let data = decode(
+        r#"{"sampledAt":100,"localInstanceObservations":[{"host":"mac","id":"m","state":"idle","loaded":true,"ageSeconds":0}]}"#,
+    );
+    let store = SnapshotStore::with_clock(|| 160.);
+    store.publish(&data, false).unwrap();
+    let result = store.read().unwrap().unwrap();
+    let row = &array(get(&result, "localInstanceObservations"))[0];
+    assert_eq!(get(row, "state"), &s("unknown"));
+    assert_eq!(get(row, "loaded"), &Null);
+}

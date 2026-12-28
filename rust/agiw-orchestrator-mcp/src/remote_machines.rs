@@ -774,12 +774,19 @@ pub fn nodes(
         let mut document = Value::object(vec![("nodes", Array(children))]);
         expire_map(&mut document, &Float(now))?;
         let children = array(get(&document, "nodes"));
-        let stamp = children
+        let oldest = children
             .iter()
-            .map(|child| get(child, "observedAt"))
-            .min_by_key(|v| crate::fleet_state::text(v))
-            .unwrap_or(const { &Null });
-        let mut root = machine_node(&id, get(machine, "label"), children, stamp, &Null, &Null)?;
+            .map(|child| observations.get(text(get(child, "id")))?.completed)
+            .reduce(|a, b| Some(a?.min(b?)))
+            .flatten();
+        let mut root = machine_node(
+            &id,
+            get(machine, "label"),
+            children,
+            &iso(oldest)?,
+            &Null,
+            &Null,
+        )?;
         if children.iter().any(|c| get(c, "health") != &s("ok")) {
             root.set("health", s("not_measured"));
             root.set("reason", s("lane_unknown"));

@@ -95,12 +95,14 @@ pub(crate) fn expire_models(data: &mut Value, now: f64, elapsed: f64) -> Outcome
         || number(full).is_none_or(|at| !at.is_finite() || now - at > FULL_SAMPLE_MAX_AGE);
     let liveness = get(data, "liveness").clone();
     let mut activity_expired = expired;
-    for row in rows_mut(data, "models") {
-        if (expired && string(row, "host") == Some("mac"))
-            || !row_is_live_after(row, &liveness, elapsed.max(0.))?
-        {
-            expire_model(row);
-            activity_expired = true;
+    for key in ["models", "localInstanceObservations"] {
+        for row in rows_mut(data, key) {
+            if (expired && string(row, "host") == Some("mac"))
+                || !row_is_live_after(row, &liveness, elapsed.max(0.))?
+            {
+                expire_model(row);
+                activity_expired = true;
+            }
         }
     }
     if activity_expired {

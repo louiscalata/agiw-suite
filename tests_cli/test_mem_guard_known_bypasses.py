@@ -64,6 +64,7 @@ class TestMemGuardKnownBypasses(unittest.TestCase):
             "env --split-string='npm ci'",
             "env -Snpm ci",
             r"env -S 'npm\_ci'",
+            r"env -S 'npm\_ci'; echo `docker run --bad`",
             r"env -S 'npm ci\cignored'",
             "env -S 'npm ci # --help'",
             r"""env -S 'sh -c "npm\_ci"'""",
@@ -78,6 +79,33 @@ class TestMemGuardKnownBypasses(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertEqual(mem_guard._match_command(command), ("npm ci", "build"))
+
+    def test_backtick_substitutions(self):
+        for command in (
+            "echo `npm ci`",
+            'echo "`npm ci`"',
+            r"echo `echo \`npm ci\``",
+            r'echo "`echo \`npm ci\``"',
+            'echo "$(echo `npm ci`)"',
+            "echo `npm ci` `unfinished",
+            "echo $(echo `npm ci`)",
+            "echo `echo $(npm ci)`",
+            "cat <<EOF\n`npm ci`\nEOF",
+        ):
+            with self.subTest(command=command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                self.assertEqual(mem_guard.hook_match(payload), ("npm ci", "build"))
+        for command in (
+            "echo '`npm ci`'",
+            r"echo \`npm ci\`",
+            "echo `npm ci",
+            r"echo `echo '\`npm ci\`'`",
+            "cat <<'EOF'\n`npm ci`\nEOF",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(mem_guard._match_command(command))
+        self.assertEqual(mem_guard._match_command("npm ci; echo `lms load m`"), ("lms load", "model"))
+        self.assertEqual(mem_guard._match_command("npm ci; echo `unfinished"), ("npm ci", "build"))
 
     def test_strongest_match_survives_both_parses(self):
         for command in (

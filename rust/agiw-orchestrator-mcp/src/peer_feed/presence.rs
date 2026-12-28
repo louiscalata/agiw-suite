@@ -319,7 +319,8 @@ fn sampled_at(snapshot: &Value) -> FeedResult<f64> {
     if !snapshot.truthy() {
         return Err(FeedError::new("ValueError", "no snapshot yet"));
     }
-    let value = inference_stats::required(snapshot, "sampledAt").map_err(row_error)?;
+    let sampled = inference_stats::required(snapshot, "sampledAt").map_err(row_error)?;
+    let value = snapshot.get("fullSampledAt").unwrap_or(sampled);
     let seconds = match value {
         Float(n) => *n,
         Bool(b) => f64::from(*b),

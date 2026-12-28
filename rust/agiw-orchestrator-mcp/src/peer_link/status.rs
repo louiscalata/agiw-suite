@@ -572,17 +572,18 @@ pub(super) fn lmstudio_status_with(
         Some(data) if !data.iter().all(clean_id) => {
             return Err(Error::value("LM Studio inventory invalid"))
         }
-        Some(data) => data,
+        Some(mut data) => {
+            data.retain(|item| {
+                matches!(field(item, "type"), Value::Null)
+                    || matches!(text(item, "type"), Some("llm" | "vlm"))
+            });
+            data
+        }
         None => read("/v1/models")?.ok_or_else(|| Error::value("/v1/models has no model list"))?,
     };
     let mut models = Vec::new();
     for item in items.iter().take(MAX_MODELS) {
         let (value, inactive) = if lm {
-            if !matches!(field(item, "type"), Value::Null)
-                && !matches!(text(item, "type"), Some("llm" | "vlm"))
-            {
-                continue;
-            }
             (field(item, "state"), "not-loaded")
         } else {
             if !clean_id(item) {
@@ -618,21 +619,19 @@ pub(super) fn lmstudio_status_with(
     let omitted = items
         .iter()
         .skip(MAX_MODELS)
-        .filter(|item| {
-            if lm {
-                matches!(field(item, "type"), Value::Null)
-                    || matches!(text(item, "type"), Some("llm" | "vlm"))
-            } else {
-                clean_id(item)
-            }
-        })
+        .filter(|item| lm || clean_id(item))
         .count();
     let total = models.len() + omitted;
+    let complete = lm
+        && omitted == 0
+        && models
+            .iter()
+            .all(|m| text(m, "loadedState") != Some("unknown"));
     let stamp = now();
     let mut doc = presence(host, &hostname()?, stamp, Some(models))?;
-    if omitted > 0 {
+    if omitted > 0 || complete {
         doc.set("modelsTotal", Value::integer(total as i128));
-        doc.set("loadedListComplete", Value::Bool(false));
+        doc.set("loadedListComplete", Value::Bool(complete));
     }
     Ok(doc)
 }

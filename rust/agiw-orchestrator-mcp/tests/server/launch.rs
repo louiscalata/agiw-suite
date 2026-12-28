@@ -158,6 +158,35 @@ fn peer_lock_status(dir: &Path) -> &'static str {
 }
 
 #[test]
+fn lan_provider_uses_expired_snapshot() {
+    let root = Temp::new();
+    let feed = Arc::new(Fixture {
+        failure: 0,
+        trace: Arc::default(),
+        diagnostics: Arc::default(),
+        state_dir: root.0.clone(),
+    });
+    let store = Arc::new(SnapshotStore::with_clock(|| 104.));
+    let data = super::decode(
+        r#"{"sampledAt":102,"fullSampledAt":100,"models":[{"host":"mac","id":"m","state":"idle","loaded":true,"ageSeconds":2}]}"#,
+    );
+    store.publish(&data, true).unwrap();
+    let expected = store.read().unwrap().unwrap();
+    assert_ne!(store.latest().unwrap().as_ref(), Some(&expected));
+    let link = start_peer_link(feed.clone(), store, None, |_| {}).unwrap();
+    assert_eq!(
+        *feed.trace.lock().unwrap(),
+        [Array(vec![
+            s("start"),
+            s("mac"),
+            s("Fixture"),
+            Array(vec![expected, s("fixture")])
+        ])]
+    );
+    link.stop().unwrap();
+}
+
+#[test]
 // server.py: def main()
 fn peers_endpoint_and_bind_refusal() {
     let root = Temp::new();
