@@ -13,6 +13,8 @@ import time
 from . import fleet_jev
 
 LIMIT = 65536
+# A staged diff can expand to twelve bytes per character under JSON escaping.
+RECEIPT_BODY_LIMIT = 262144 * 12 + 256 * 1024
 SOURCE_LIMIT = 4 * 1024 * 1024
 JOB_KIND = "agiw.windows.job-receipt.v1"
 JOB_SCHEMA_VERSION = 2
@@ -270,7 +272,7 @@ def main(argv=None):
         if not args.expected_worker:
             p.error("--expected-worker is required with --mode job")
         try:
-            receipt = parse_receipt(read_regular(args.receipt, LIMIT))
+            receipt = parse_receipt(read_regular(args.receipt, RECEIPT_BODY_LIMIT))
         except (OSError, ValueError, TypeError, RecursionError):
             _emit(json.dumps({"kind": JOB_KIND, "valid": False, "reason": "input-unreadable-unsafe-or-malformed"}))
             return 2

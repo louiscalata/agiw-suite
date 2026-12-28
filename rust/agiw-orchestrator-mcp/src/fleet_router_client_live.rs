@@ -3,7 +3,7 @@ use crate::fleet_jev::{self, Judge};
 use crate::fleet_router_client::{FleetRouterClient, RequestError, RunError, Transport};
 use crate::fleet_state::FleetError;
 use crate::json::{self, PyStr, Value};
-use crate::windows_worker_receipt_check::parse_receipt;
+use crate::windows_worker_receipt_check::{parse_receipt, RECEIPT_BODY_LIMIT};
 use crate::{
     fleet, fleet_local_pilot as pilot, http_client, inference_collect, posix_path, python_str,
     url_split,
@@ -15,9 +15,6 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
-
-// A staged diff can expand to twelve bytes per character under JSON escaping.
-const RECEIPT_BODY_LIMIT: usize = 262_144 * 12 + 256 * 1024;
 
 const DESCRIPTION: &str =
     "Probe forwarded workers, pre-analyze the fixed program task, dispatch one local job.

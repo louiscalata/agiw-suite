@@ -166,6 +166,22 @@ class JobReceiptCheckTests(unittest.TestCase):
         self.assertFalse(verdict["valid"])
         self.assertEqual(verdict["reason"], reason)
 
+    def test_cli_receipt_limits(self):
+        from agiw.fleet_router_client import RECEIPT_BODY_LIMIT
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td).resolve() / "receipt"
+            args = ["--receipt", str(path), "--expected-worker", "dual-gpu-pc", "--expected-model", "fixture-model"]
+            for mode, size, code in (
+                ("heartbeat", 65537, 2),
+                ("job", 70000, 0),
+                ("job", RECEIPT_BODY_LIMIT, 0),
+                ("job", RECEIPT_BODY_LIMIT + 1, 2),
+            ):
+                with self.subTest(mode=mode, size=size), contextlib.redirect_stdout(io.StringIO()):
+                    path.write_bytes(json.dumps(self.receipt).encode().ljust(size))
+                    self.assertEqual(main(["--mode", mode, *args]), code)
+
     def test_missing_route(self):
         del self.receipt["route"]
         self.assert_refused("ROUTE_MISSING")
