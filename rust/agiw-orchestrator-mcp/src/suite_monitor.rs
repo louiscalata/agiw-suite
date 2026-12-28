@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Integer, Null, Object, String as Text};
@@ -492,7 +493,11 @@ fn route(raw: &[u8]) -> Option<Value> {
 }
 
 type Receiver = mpsc::Receiver<Outcome<Collection>>;
-static COLLECTING: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+struct CollectSlot {
+    key: (PathBuf, usize),
+    cancel: Arc<AtomicBool>,
+}
+static COLLECTING: Mutex<Vec<CollectSlot>> = Mutex::new(Vec::new());
 
 struct Collecting((PathBuf, usize));
 
@@ -502,7 +507,19 @@ impl Drop for Collecting {
         COLLECTING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|key| key != &self.0);
+            .retain(|slot| slot.key != self.0);
+    }
+}
+
+fn cancel_collector(home: &Path, index: usize) {
+    if let Some(slot) = COLLECTING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|slot| slot.key.0 == home && slot.key.1 == index)
+    {
+        slot.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -516,17 +533,23 @@ fn run_collector(
 ) -> Outcome<Option<Receiver>> {
     let key = (home.to_owned(), index);
     let mut active = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
-    if active.contains(&key) {
+    if active.iter().any(|slot| slot.key == key) {
         return Ok(None);
     }
-    active.push(key.clone());
+    let cancel = Arc::new(AtomicBool::new(false));
+    active.push(CollectSlot {
+        key: key.clone(),
+        cancel: cancel.clone(),
+    });
     drop(active);
     let slot = Collecting(key);
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name(format!("suite-lane-{index}"))
         .spawn(move || {
+            frontier::install_collect_cancel(cancel);
             let result = collector(now, &config);
+            frontier::clear_collect_cancel();
             drop(slot);
             let _ = tx.send(result);
         })
@@ -611,6 +634,7 @@ fn collect_with_frames(
             }
             Ok(Err(e)) => errors.push(collector_errors(id, &e, home)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                cancel_collector(home, if id == "claude-code" { 0 } else { 1 });
                 const REASON: &str = "collector timed out";
                 errors.push(error_row(id, REASON));
                 let reason = PyStr::from(REASON);

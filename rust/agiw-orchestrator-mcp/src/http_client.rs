@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 pub const MAX_LINE: usize = 65536;
 pub const MAX_HEADERS: usize = 100;
 pub(crate) const MAX_INTERIM_RESPONSES: usize = 100;
-// The readiness GET has a tighter budget than CPython's general response reader.
-const MAX_CONTINUE: usize = 8;
+// CPython 3.13 accepts 99 interim 100 Continue replies before the final response.
+const MAX_CONTINUE: usize = 99;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -510,12 +510,12 @@ mod tests {
         );
         assert_eq!(fetch(b"garbage\r\n\r\n"), None);
         let interim = "HTTP/1.1 100 Continue\r\n\r\n";
-        for count in [1, 8] {
+        for count in [1, 8, 9, 99] {
             let wire = interim.repeat(count) + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
             let body = fetch(wire.as_bytes()).expect("continue").body;
             assert_eq!(body, b"{}", "{count}");
         }
-        let flood = interim.repeat(9) + "HTTP/1.1 200 OK\r\n\r\n";
+        let flood = interim.repeat(100) + "HTTP/1.1 200 OK\r\n\r\n";
         assert_eq!(fetch(flood.as_bytes()), None);
     }
 

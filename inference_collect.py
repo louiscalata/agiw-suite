@@ -240,6 +240,8 @@ def loopback_get(url, timeout=0.4, limit=1024 * 1024, *, strict=False):
         except UnicodeDecodeError as err:
             raise ProbeError("invalid_utf8") from err
         return response.status, decoded, (time.monotonic() - started) * 1000
+    except UnicodeEncodeError as err:
+        raise ProbeError("unavailable") from err
     except ProbeError as err:
         if expired.is_set() or time.monotonic() >= deadline:
             raise ProbeError("timeout") from err

@@ -231,6 +231,30 @@ class LocalLaneTests(unittest.TestCase):
         self.assertIsNone(flagged["metrics"]["slots_total"])
         self.assertEqual(flagged["reason"], "health ok")
 
+    def test_non_ascii_path_is_a_failed_probe(self):
+        class Socket:
+            def sendall(self, data):
+                raise AssertionError(data)
+
+            def makefile(self, mode):
+                raise AssertionError(mode)
+
+            def shutdown(self, how):
+                pass
+
+            def close(self):
+                pass
+
+        def connect(connection):
+            connection.sock = Socket()
+
+        with mock.patch.object(local.http.client.HTTPConnection, "connect", connect):
+            with self.assertRaises(OSError):
+                local._get("http://127.0.0.1:18888/\u00e9")
+            lane = local._llama("linux-5080", "http://127.0.0.1:18888/\u00e9", "now", None)
+        self.assertEqual(lane["state"], "unknown")
+        self.assertEqual(lane["reason"], "probe failed or timed out")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -970,3 +970,49 @@ fn monitor_bounds_ledger_rows_and_errors() {
     assert_eq!(routes.len(), 1);
     assert_eq!(get(&routes[0], "task"), &s("last"));
 }
+
+#[test]
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn cancelled_collector_releases_its_slot() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cooperative: suite::Collector = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            while !agiw_orchestrator_mcp::suite_lanes_frontier::collect_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok((vec![], vec![], vec![]))
+        })
+    };
+    let oracle = suite_oracle::Oracle::new(SOURCE);
+    let home = oracle.home.clone();
+    let first = suite::collect_suite_with(
+        NOW,
+        &Value::Object(vec![]),
+        &home,
+        |_, _| Ok(vec![]),
+        [cooperative.clone(), cooperative.clone()],
+        Duration::from_millis(40),
+    )
+    .unwrap();
+    assert!(matches!(first.get("errors"), Some(Array(errors)) if errors.len() >= 2));
+    let started = Instant::now();
+    while calls.load(Ordering::SeqCst) < 2 && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let before = calls.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    suite::collect_suite_with(
+        NOW,
+        &Value::Object(vec![]),
+        &home,
+        |_, _| Ok(vec![]),
+        [cooperative.clone(), cooperative],
+        Duration::from_millis(40),
+    )
+    .unwrap();
+    assert!(calls.load(Ordering::SeqCst) > before);
+}

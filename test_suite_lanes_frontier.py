@@ -497,6 +497,20 @@ class FrontierTests(unittest.TestCase):
         self.assertIsNone(lane["observed_at"])
         self.assertEqual(lane["recent"][0]["at"], "2026-11-30T19:30:00Z")
 
+    def test_codex_scan_still_reads_the_newest_sessions(self):
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir(parents=True)
+        for index in range(3):
+            path = sessions / f"{index}.jsonl"
+            path.write_text(
+                json.dumps({"timestamp": "2026-11-30T19:00:00Z", "type": "session_meta"}) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(path, (self.now.timestamp() - 10 + index, self.now.timestamp() - 10 + index))
+        lane, _ = lanes._codex(self.config(), self.now, [])
+        self.assertEqual(lane["state"], "up")
+        self.assertEqual(lane["usage"]["runs_started_24h"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

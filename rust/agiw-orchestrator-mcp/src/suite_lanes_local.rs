@@ -6,7 +6,7 @@ use crate::{http_client, python_sum, url_split};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT: f64 = 1.5;
@@ -14,6 +14,16 @@ pub const TIMEOUT: f64 = 1.5;
 pub const PROBE_WAIT: Duration = Duration::from_millis(2100);
 const LIMIT: usize = 1024 * 1024;
 const FAILED: &str = "probe failed or timed out";
+static LANE_BUSY: Mutex<[bool; 3]> = Mutex::new([false; 3]);
+static LOCAL_COLLECT: Mutex<()> = Mutex::new(());
+
+struct LaneBusy(usize);
+
+impl Drop for LaneBusy {
+    fn drop(&mut self) {
+        LANE_BUSY.lock().unwrap_or_else(|e| e.into_inner())[self.0] = false;
+    }
+}
 
 struct Local {
     id: &'static str,
@@ -437,7 +447,16 @@ fn request<S: Read + Write>(
     port: u16,
     path: &str,
 ) -> Result<Option<Vec<u8>>, ProbeError> {
-    let request = transport::request_text(port, path)?;
+    let request = transport::request_text(port, path).map_err(|error| {
+        if error.code == "UNICODEENCODEERROR" {
+            ProbeError {
+                code: "OSERROR",
+                message: error.message,
+            }
+        } else {
+            error
+        }
+    })?;
     reader
         .get_mut()
         .stream
@@ -919,6 +938,7 @@ pub fn collect_local_lanes_in(
     router: ProbeContext,
     fetch: impl Fn(&PyStr, ProbeContext) -> Reply + Send + Sync + 'static,
 ) -> Result<Vec<Value>, ProbeError> {
+    let _serial = LOCAL_COLLECT.lock().unwrap_or_else(|e| e.into_inner());
     let fetch = Arc::new(fetch);
     let base = |item: &Local| match config.get("local_urls").and_then(|row| row.get(item.id)) {
         Some(Value::String(url)) => Ok(url.clone()),
@@ -934,14 +954,23 @@ pub fn collect_local_lanes_in(
         }
     };
     let mut pending = Vec::new();
-    for item in &LANES[..3] {
+    for (index, item) in LANES[..3].iter().enumerate() {
         let (send, receive) = mpsc::channel();
         pending.push(receive);
+        let mut busy = LANE_BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        if busy[index] {
+            let _ = send.send(Ok(lane(item.id, now, "unknown", FAILED, None, None)));
+            continue;
+        }
+        busy[index] = true;
+        drop(busy);
         let url = base(item);
         let now = now.to_owned();
         let fetch = Arc::clone(&fetch);
-        std::thread::Builder::new()
+        let guard = LaneBusy(index);
+        if std::thread::Builder::new()
             .spawn(move || {
+                let guard = guard;
                 let fetch = move |url: &PyStr| fetch(url, ProbeContext::DIRECT);
                 let row = url.and_then(|url| {
                     if item.id == "mini-ollama" {
@@ -950,9 +979,14 @@ pub fn collect_local_lanes_in(
                         llama(item.id, &url, &now, item.model, &fetch)
                     }
                 });
+                drop(guard);
                 let _ = send.send(row);
             })
-            .map_err(|_| refusal("RUNTIMEERROR", "can't start new thread"))?;
+            .is_err()
+        {
+            LANE_BUSY.lock().unwrap_or_else(|e| e.into_inner())[index] = false;
+            return Err(refusal("RUNTIMEERROR", "can't start new thread"));
+        }
     }
     let router = fetch(&(base(&LANES[3])? + "/stats"), router);
     if let Err(e) = &router {
@@ -1056,4 +1090,99 @@ fn get_with_expired_deadline() {
         Array(vec![s(error.code), s(error.message)]),
         array(&expected)[0]
     );
+}
+
+#[test]
+fn real_get_times_out_when_the_peer_stalls() {
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn stall(drip: bool) -> io::Result<(u16, Arc<AtomicBool>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            if drip {
+                let mut buf = [0u8; 256];
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let _ = stream.read(&mut buf);
+                // Headers arrive at once so a later byte keeps resetting the socket timeout.
+                if stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {
+                    return;
+                }
+                while !flag.load(Ordering::SeqCst) {
+                    if stream.write_all(b" ").is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                }
+            } else {
+                while !flag.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        Ok((port, stop))
+    }
+
+    let timeout = 0.3;
+    let limit = Duration::from_secs_f64(timeout + 0.5);
+    for drip in [false, true] {
+        let (port, stop) = stall(drip).expect("loopback listener");
+        let url = format!("http://127.0.0.1:{port}/stats");
+        let started = Instant::now();
+        let error = get(&url, timeout).unwrap_err();
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(error.code, "TIMEOUTERROR", "{error:?} drip={drip}");
+        assert!(elapsed <= limit, "{elapsed:?} drip={drip}");
+    }
+}
+
+#[test]
+fn overlapping_collect_does_not_start_a_second_worker_per_lane() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    let inflight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let fetch = {
+        let inflight = Arc::clone(&inflight);
+        let peak = Arc::clone(&peak);
+        Arc::new(move |url: &PyStr| {
+            let n = inflight.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(n, Ordering::SeqCst);
+            if !url.ends_with("/stats") {
+                thread::sleep(Duration::from_millis(2500));
+            }
+            inflight.fetch_sub(1, Ordering::SeqCst);
+            Ok((Value::object(Vec::<(&str, Value)>::new()), 200))
+        })
+    };
+    let done = Arc::new(AtomicBool::new(false));
+    let first = {
+        let fetch = Arc::clone(&fetch);
+        let done = Arc::clone(&done);
+        thread::spawn(move || {
+            let result = collect_local_lanes_with("now", &Value::Object(vec![]), fetch);
+            done.store(true, Ordering::SeqCst);
+            result
+        })
+    };
+    let started = std::time::Instant::now();
+    while !done.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(4) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let second = collect_local_lanes_with("now", &Value::Object(vec![]), fetch).unwrap();
+    drop(first);
+    assert!(
+        peak.load(Ordering::SeqCst) <= 5,
+        "{}",
+        peak.load(Ordering::SeqCst)
+    );
+    assert_eq!(second[0].get("reason"), Some(&Value::string(FAILED)));
 }
