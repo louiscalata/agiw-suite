@@ -211,13 +211,14 @@ pub fn validate_output(output: &str, state: &str, port: u16) -> Result<(), Calle
     }
     let mut process = false;
     let mut named = false;
+    let mut socket_complete = None;
     let wildcard = format!("*:{port}");
     for line in lines {
         if strip(line).is_empty() {
             continue;
         }
         if let Some(value) = line.strip_prefix('p') {
-            if process && !named {
+            if process && socket_complete != Some(true) {
                 return Err(invalid("lsof process incomplete"));
             }
             if !(1..=10).contains(&value.len())
@@ -228,11 +229,17 @@ pub fn validate_output(output: &str, state: &str, port: u16) -> Result<(), Calle
             }
             process = true;
             named = false;
+            socket_complete = None;
         } else if let Some(value) = line.strip_prefix('c') {
             if !process || named || value.is_empty() {
                 return Err(invalid("lsof command without process"));
             }
             named = true;
+        } else if let Some(value) = line.strip_prefix('f') {
+            if !named || value.is_empty() || socket_complete == Some(false) {
+                return Err(invalid("lsof file incomplete"));
+            }
+            socket_complete = Some(false);
         } else if let Some(value) = line.strip_prefix('n') {
             if !named || value.is_empty() {
                 return Err(invalid("lsof socket without process"));
@@ -240,9 +247,10 @@ pub fn validate_output(output: &str, state: &str, port: u16) -> Result<(), Calle
             if state == "LISTEN" && value != wildcard && endpoint(value).is_none() {
                 return Err(invalid("lsof listener endpoint malformed"));
             }
+            socket_complete = Some(true);
         }
     }
-    if process && !named {
+    if process && socket_complete != Some(true) {
         return Err(invalid("lsof process incomplete"));
     }
     Ok(())

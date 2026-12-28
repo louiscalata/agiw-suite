@@ -95,7 +95,27 @@ fn protected(row: &Value, protect: &HashSet<String>) -> bool {
         })
 }
 
+fn known_idle(row: &Value) -> bool {
+    number(field(row, "ageSeconds")).is_some_and(|age| (0.0..=FRESH_SECONDS).contains(&age))
+        && string(field(row, "state")) == Some("idle")
+        && matches!(field(row, "queued"), Value::Integer(s) if s == "0")
+}
+
 impl Engine {
+    pub(super) fn interrupt_idle(&mut self, snapshot: &Value, mono: f64) {
+        for row in array(field(snapshot, "models")).unwrap_or_default() {
+            if string(field(row, "host")) != Some("mac")
+                || string(field(row, "source")) != Some("lms-ps")
+                || known_idle(row)
+            {
+                continue;
+            }
+            if let Some(track) = string(field(row, "id")).and_then(|id| self.tracks.get_mut(id)) {
+                track.last_active = track.last_active.max(mono);
+            }
+        }
+    }
+
     // auto_unload.py: def _observe(self, snapshot, mono, threshold, normal)
     pub(super) fn observe(
         &mut self,
@@ -125,10 +145,7 @@ impl Engine {
             let key = model_id(field(row, "modelKey"));
             let state = field(row, "state");
             let queued = field(row, "queued");
-            let known_idle = number(field(row, "ageSeconds"))
-                .is_some_and(|age| (0.0..=FRESH_SECONDS).contains(&age))
-                && string(state) == Some("idle")
-                && matches!(queued, Value::Integer(s) if s == "0");
+            let known_idle = known_idle(row);
             let track = self.tracks.entry(instance.to_owned()).or_insert(Track {
                 last_active: mono,
                 last_seen: mono,

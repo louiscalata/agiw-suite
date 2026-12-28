@@ -107,6 +107,19 @@ fn sample(rows: Vec<Value>) -> Value {
 }
 
 #[test]
+fn overlays_do_not_refresh_model_evidence() {
+    let mut model = row(true);
+    model.set("ageSeconds", Value::Float(0.8));
+    let mut snapshot = sample(vec![model]);
+    snapshot.set("fullSampledAt", Value::Float(999.2));
+    assert!(!control::observed(&snapshot, "load", MODEL, MODEL, 999.5).unwrap());
+    assert!(!control::positive_settlement(&snapshot, "load", MODEL, MODEL, 999.5, 1000.1).unwrap());
+    assert!(control::target(&snapshot, &s("unload"), &s(MODEL), 1002.7).is_err());
+    snapshot.set("fullSampledAt", Value::Float(1000.0));
+    assert!(control::target(&snapshot, &s("unload"), &s(MODEL), 1002.7).is_err());
+}
+
+#[test]
 // model_control.py: def _positive_settlement(snapshot, action, model_id, model_key, after)
 fn inventory_and_admission() {
     let seed = std::env::var("AGIW_FUZZ_SEED").map_or(0x5EED_A61F, |s| s.parse().expect("seed"));
@@ -218,7 +231,7 @@ fn inventory_and_admission() {
                 999.0,
                 None,
             );
-            for field in ["sampledAt", "models", "sources", "memory"] {
+            for field in ["sampledAt", "fullSampledAt", "models", "sources", "memory"] {
                 let mut snap = base.clone();
                 snap.set(field, value.clone());
                 check(snap, action, MODEL, MODEL, 999.0, None);

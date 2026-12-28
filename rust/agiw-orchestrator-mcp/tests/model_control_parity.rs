@@ -275,6 +275,8 @@ fn fixture(action: &str, mode: &str, model: &str) -> Value {
         "stale" => during.set("sampledAt", Value::Float(91.0)),
         "invalid" => before.set("models", Value::Null),
         "cli_integer" | "recovery_integer" => after.set("sampledAt", Value::integer(101)),
+        "cli_overlay" | "recovery_overlay" => after.set("fullSampledAt", Value::Float(100.125)),
+        "recovery_old_overlay" => after.set("fullSampledAt", Value::Float(99.5)),
         "recovery_stale" => after.set("sampledAt", Value::Float(99.5)),
         "recovery_malformed" => after.set("models", Value::Null),
         "recovery_unknown" => after.set("sources", Value::Null),
@@ -289,6 +291,7 @@ fn fixture(action: &str, mode: &str, model: &str) -> Value {
                 | "finish_fault"
                 | "durable"
                 | "cli_ok"
+                | "cli_overlay"
                 | "cli_error"
                 | "cli_integer"
         );
@@ -560,6 +563,9 @@ fn controller() {
         "recovery_malformed",
         "recovery_unknown",
         "recovery_old",
+        "recovery_old_overlay",
+        "recovery_overlay",
+        "cli_overlay",
         "cli_ok",
         "cli_integer",
         "recovery_integer",

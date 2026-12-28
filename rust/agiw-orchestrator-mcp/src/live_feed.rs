@@ -341,6 +341,9 @@ impl<'a> LiveFeed<'a> {
             });
         }
         shift_ages(&mut data, &delta)?;
+        if !data.contains_key("liveGroups") && !data.contains_key("fullSampledAt") {
+            data.set("fullSampledAt", required(&data, "sampledAt")?.clone());
+        }
         data.set("sampledAt", now.clone());
         data.set("observedAt", iso(&now)?);
         let mut sources = data

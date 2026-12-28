@@ -392,6 +392,9 @@ class LocalCallerTests(unittest.TestCase):
     def test_lsof_diagnostics_and_partial_results_are_unavailable(self):
         for phase in ("LISTEN", "ESTABLISHED"):
             for result in (
+                completed("p982\ncStudio\nf4\n"),
+                completed("p982\ncStudio\nf4\nf5\nn127.0.0.1:1235\n"),
+                completed("p982\ncStudio\nf4\np982\ncStudio\nn127.0.0.1:1235\n"),
                 completed("", 1, "lsof: permission denied"),
                 completed("lsof: permission denied", 1),
                 completed("p9\ncodex\nnx\n", 1),

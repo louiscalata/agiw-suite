@@ -100,6 +100,21 @@ fn thresholds() -> Value {
     ])
 }
 
+#[test]
+fn generating_during_inventory_outage_restarts_idle() {
+    let live = snapshot(vec![row("target")]);
+    let busy = patch(row("target"), r#"{"state":"generating"}"#);
+    let outage = patch(
+        snapshot(vec![busy]),
+        r#"{"sources":[{"id":"lms-ps","state":"live"},{"id":"lmstudio-api","state":"unavailable"}]}"#,
+    );
+    compare_ticks(&[scenario(vec![
+        drive(&live, 6),
+        tick(&outage, 1.0),
+        tick(&live, 1.0),
+    ])]);
+}
+
 // auto_unload.py: def _observe(self, snapshot: dict, mono: float, threshold: int, normal: int)
 fn observations() -> Value {
     let live = snapshot(vec![row("target")]);

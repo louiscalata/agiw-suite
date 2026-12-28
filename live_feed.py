@@ -100,6 +100,8 @@ class LiveFeed:
         if delta < 0:
             raise ValueError("snapshot is from the future")
         shift_ages(data, delta)
+        if "liveGroups" not in data:
+            data.setdefault("fullSampledAt", data["sampledAt"])
         data["sampledAt"] = now
         data["observedAt"] = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).isoformat().replace("+00:00", "Z")
         sources = data.get("sources", [])
