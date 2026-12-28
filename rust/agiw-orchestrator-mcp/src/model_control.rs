@@ -568,6 +568,7 @@ impl ModelControl {
             model_id,
             RequestSource::Explicit(guard),
             speculative,
+            None,
             &self.options.store,
         )
     }
@@ -579,6 +580,7 @@ impl ModelControl {
         model_id: &Value,
         source: RequestSource,
         speculative: Option<Value>,
+        reviewed_key: Option<&str>,
         read: impl FnOnce() -> Outcome<Value>,
     ) -> Outcome<Value> {
         self.state
@@ -593,6 +595,12 @@ impl ModelControl {
             memory_gate(&snapshot, selected, &self.options.memory_config)?;
         }
         let key = text(get(selected, "modelKey"));
+        if reviewed_key.is_some_and(|reviewed| reviewed != key) {
+            return Err(ControlError::new(
+                409,
+                "The model on this instance changed. Review the current model before unloading.",
+            ));
+        }
         let mut state = self.state.lock().expect("model control");
         state.check_available()?;
         let started = (self.options.now)();

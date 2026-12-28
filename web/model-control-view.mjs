@@ -27,13 +27,13 @@ export const MODEL_CONTROL_UNKNOWN = 'Model control outcome unknown: the request
  * outcome: 'accepted' (readable 2xx answer), 'refused' (the server answered with an error status, so nothing
  * started) or 'unknown' (no answer, or an unreadable 2xx answer: the operation may have started).
  */
-export async function submitModelControl(fetcher, action, modelId) {
+export async function submitModelControl(fetcher, action, modelId, modelKey) {
   let response;
   try {
     response = await fetcher('/api/models/control', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, modelId }),
+      body: JSON.stringify({ action, modelId, modelKey }),
     });
   } catch {
     return { ok: false, statusCode: null, outcome: 'unknown', result: { message: MODEL_CONTROL_UNKNOWN } };

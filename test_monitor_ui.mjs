@@ -2865,6 +2865,31 @@ test('the model review names the host the POST acts on, for both hosts', async (
   }
 });
 
+test('unload review binds the model key through confirmation and submission', async () => {
+  const writes=[];
+  const {api,$}=harness({extra:{fetch:async(url,options)=>{
+    if(options?.method==='POST')writes.push(JSON.parse(options.body));
+    return {ok:true,status:200,json:async()=>({status:'idle'})};
+  }}});
+  const show=modelKey=>{
+    const model={id:'alias',instanceId:'alias',modelKey,host:'mac',source:'lms-ps',state:'idle',
+      loaded:true,queued:0,loadedInstanceIds:['alias'],ageSeconds:0};
+    api.setFeed({...pendingFeed(),host:'mac',modelControl:{supported:true},models:[model]});
+    api.spyScope();api.setModelScope('all');api.select('model:mac:alias');
+  };
+  show('vendor/model');
+  await api.requestModelAction();
+  assert.equal($('actionReviewTarget').textContent,'This Mac · vendor/model · instance alias');
+  show('other/model');
+  api.confirmActionReview();
+  await settle();
+  assert.equal(writes.length,0);
+  await api.requestModelAction();
+  api.confirmActionReview();
+  await settle();
+  assert.deepEqual(writes,[{action:'unload',modelId:'alias',modelKey:'other/model'}]);
+});
+
 test('model review binds exact model and action and rechecks freshness before confirmation', async () => {
   const calls=[];
   const {api,doc,$}=harness({extra:{fetch:async(url,options)=>{

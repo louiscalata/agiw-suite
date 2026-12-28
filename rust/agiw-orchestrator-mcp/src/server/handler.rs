@@ -765,17 +765,33 @@ impl Handler {
                 },
             );
         } else {
-            if fields != 2 || !data.contains_key("action") || !data.contains_key("modelId") {
+            let reviewed_key = if fields == 3
+                && get(&data, "action") == &s("unload")
+                && data.contains_key("modelId")
+                && data.contains_key("modelKey")
+            {
+                let key = get(&data, "modelKey").as_str();
+                if !key.is_some_and(crate::telemetry_inventory::valid_model_id) {
+                    return Ok(Response::control_error(
+                        400,
+                        "A valid exact model key is required.",
+                    ));
+                }
+                key
+            } else if fields == 2 && data.contains_key("action") && data.contains_key("modelId") {
+                None
+            } else {
                 return Ok(Response::control_error(
                     400,
                     "Body must contain only action and modelId.",
                 ));
-            }
+            };
             self.model_control.request_with_store(
                 get(&data, "action"),
                 get(&data, "modelId"),
                 model_control::RequestSource::Explicit(None),
                 None,
+                reviewed_key,
                 || self.request_snapshot(),
             )
         };

@@ -1,6 +1,7 @@
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
+import io
 import json
 import os
 import tempfile
@@ -8,7 +9,7 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager, nullcontext
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPMessage
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -17,7 +18,7 @@ import online_code_repair
 import telemetry
 from durable_model_journal import DurableModelJournal, JournalError
 from model_control import ControlError, ModelControl, _find_lms, _observed, _run_cli, _target
-from server import MonitorServer, SnapshotStore
+from server import Handler, MonitorServer, SnapshotStore
 
 
 def inventory(*, model_id="publisher/model", loaded=True, state="idle", queued=0, source="lms-ps", sampled=None):
@@ -110,6 +111,48 @@ class SelectionTest(unittest.TestCase):
 
 
 class OperationTest(unittest.TestCase):
+    def test_reviewed_unload_rechecks_alias_before_admission_and_dispatch(self):
+        row = inventory(model_id="alias")
+        row["models"][0]["modelKey"] = "vendor/model"
+        rebound = inventory(model_id="alias")
+        rebound["models"][0]["modelKey"] = "other/model"
+        runner = Mock()
+        store = Mock()
+        store.read.side_effect = [rebound, row, rebound, row, row]
+        control = ModelControl(store, runner=runner)
+
+        def post(**fields):
+            raw = json.dumps({"action": "unload", "modelId": "alias", **fields}).encode()
+            handler = Handler.__new__(Handler)
+            handler.path = "/api/models/control"
+            handler.server = Mock(control_capability="fixture", model_control=control)
+            handler.same_origin = Mock(return_value=True)
+            handler.headers = HTTPMessage()
+            handler.headers["Content-Type"] = "application/json"
+            handler.headers["Content-Length"] = str(len(raw))
+            handler.headers["X-AGIW-Control"] = "fixture"
+            handler.rfile = io.BytesIO(raw)
+            handler.reply = lambda status, data, mime: (status, json.loads(data))
+            return handler.do_POST()
+
+        self.assertEqual(post(modelKey=None)[0], 400)
+        self.assertEqual(post(modelKey="bad key")[0], 400)
+        self.assertEqual(post(action="load", modelKey="vendor/model")[0], 400)
+        self.assertEqual(post(modelKey="vendor/model", extra=True)[0], 400)
+        status, error = post(modelKey="vendor/model")
+        self.assertEqual(status, 409)
+        self.assertIn("changed", error["message"])
+        self.assertEqual(control.read()["status"], "idle")
+        self.assertEqual(post(modelKey="vendor/model")[0], 202)
+        self.assertTrue(control.join(2))
+        self.assertIn("changed", control.read()["message"])
+        runner.assert_not_called()
+
+        runner.side_effect = ControlError(503, "Mock command stopped.")
+        self.assertEqual(post()[0], 202)
+        self.assertTrue(control.join(2))
+        runner.assert_called_once_with("unload", "alias")
+
     def test_worker_guard_spans_cli_and_fresh_inventory_confirmation(self):
         store = MutableStore(inventory())
         held, released, runner_started, proceed = (threading.Event() for _ in range(4))
