@@ -7,75 +7,132 @@ the folder are included. Subdirectories are not walked.
 
 import argparse
 import hashlib
+import os
+import secrets
+import stat
 import sys
-import tempfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 SUM_NAME = "SHA256SUMS.txt"
 
 
-def _same_sum_file(folder: Path, path: Path) -> bool:
-    """True when this entry is SHA256SUMS.txt under the volume's case folding."""
-    if path.name.casefold() != SUM_NAME.casefold():
-        return False
-    if path.name == SUM_NAME:
-        return True
-    # Two listed names are two directory entries: a case-sensitive volume keeps both.
-    listed = {entry.name for entry in folder.iterdir()}
-    if SUM_NAME in listed and path.name in listed:
-        return False
+@contextmanager
+def _directory(folder):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        # lstat does not follow links, so a dangling case-folded name still conflicts.
-        left, right = path.lstat(), (folder / SUM_NAME).lstat()
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _entry(directory, name):
+    try:
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
-        return False
-    return left.st_ino == right.st_ino and left.st_dev == right.st_dev
+        return None
 
 
-def _files(folder: Path) -> list[Path]:
+def _files(directory, writing=False):
     found = []
-    for path in folder.iterdir():
-        if _same_sum_file(folder, path) or path.is_symlink() or not path.is_file():
+    listed = os.listdir(directory)
+    target = _entry(directory, SUM_NAME)
+    for name in listed:
+        if name == SUM_NAME:
             continue
-        found.append(path)
-    found.sort(key=lambda item: item.name)
-    return found
+        info = _entry(directory, name)
+        if info is None:
+            continue
+        # Two listed spellings are distinct entries even for hard links.
+        if (
+            name.casefold() == SUM_NAME.casefold()
+            and SUM_NAME not in listed
+            and target
+            and os.path.samestat(info, target)
+        ):
+            if writing:
+                raise SystemExit(f"refusing to replace {name}: matches {SUM_NAME} on this volume")
+            continue
+        if stat.S_ISREG(info.st_mode):
+            found.append(name)
+    return sorted(found)
 
 
-def _line(path: Path) -> str:
-    if path.name.splitlines() != [path.name]:
+def _read(directory, name):
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {name}")
+        return handle.read()
+
+
+def _line(directory, name):
+    if name.splitlines() != [name]:
         raise SystemExit("refusing to write checksums for a file name containing a line break")
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    return f"{digest}  {path.name}\n"
+    digest = hashlib.sha256(_read(directory, name)).hexdigest()
+    return f"{digest}  {name}\n"
+
+
+def _publish(folder, directory, name, previous, owns_entry):
+    if not os.path.samestat(folder.stat(), os.fstat(directory)):
+        raise SystemExit("Checksum directory changed")
+    if previous is not None:
+        current = _entry(directory, SUM_NAME)
+        if not current or not os.path.samestat(previous, current) or stat.S_ISLNK(current.st_mode):
+            raise SystemExit(f"refusing to replace {SUM_NAME}")
+    if not owns_entry():
+        raise SystemExit("Temporary checksum file changed")
+    try:
+        if previous is None:
+            os.link(name, SUM_NAME, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        else:
+            os.replace(name, SUM_NAME, src_dir_fd=directory, dst_dir_fd=directory)
+    except FileExistsError:
+        raise SystemExit(f"refusing to replace {SUM_NAME}") from None
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror, str(folder.absolute() / name), None, str(folder / SUM_NAME)) from exc
 
 
 def write_sums(folder: Path) -> None:
-    conflict = next((path for path in folder.iterdir() if path.name != SUM_NAME and _same_sum_file(folder, path)), None)
-    if conflict is not None:
-        raise SystemExit(f"refusing to replace {conflict.name}: matches {SUM_NAME} on this volume")
-    body = "".join(_line(path) for path in _files(folder))
-    target = folder / SUM_NAME
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=folder, prefix=f".{SUM_NAME}.", suffix=".tmp", delete=False
-    ) as staged:
-        temporary = Path(staged.name)
+    with _directory(folder) as directory, ExitStack() as stack:
+        previous = _entry(directory, SUM_NAME)
+        body = "".join(_line(directory, name) for name in _files(directory, writing=True))
+        name = f".{SUM_NAME}.{secrets.token_hex(4)}.tmp"
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        opened = os.fstat(fd)
+
+        def owns_entry():
+            current = _entry(directory, name)
+            return current and os.path.samestat(opened, current)
+
         try:
-            staged.write(body)
-            staged.close()
-            # A temporary file is private; the sums ship with the release.
-            temporary.chmod(0o644)
-            temporary.replace(target)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(body.encode())
+                handle.flush()
+                os.fchmod(fd, 0o644)
+                if not owns_entry():
+                    raise SystemExit("Temporary checksum file changed")
+                reader = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                stack.callback(os.close, reader)
+                if not os.path.samestat(opened, os.fstat(reader)):
+                    raise SystemExit("Temporary checksum file changed")
+            _publish(folder, directory, name, previous, owns_entry)
+        finally:
+            if owns_entry():
+                os.unlink(name, dir_fd=directory)
 
 
 def check_sums(folder: Path) -> list[str]:
     """Return a list of problems. An empty list means the sums match."""
-    target = folder / SUM_NAME
-    if not target.is_file():
+    with _directory(folder) as directory:
+        return _check_sums(directory)
+
+
+def _check_sums(directory):
+    target = _entry(directory, SUM_NAME)
+    if not target or not stat.S_ISREG(target.st_mode):
         return [f"{SUM_NAME} is missing"]
-    text = target.read_text(encoding="utf-8")
+    text = _read(directory, SUM_NAME).decode().replace("\r\n", "\n").replace("\r", "\n")
     if text and not text.endswith("\n"):
         return [f"{SUM_NAME} does not end with a newline"]
     listed = {}
@@ -95,15 +152,15 @@ def check_sums(folder: Path) -> list[str]:
             problems.append(f"duplicate name {name}")
             continue
         listed[name] = digest
-    expected = {path.name for path in _files(folder)}
+    expected = set(_files(directory))
     for name in sorted(expected - set(listed)):
         problems.append(f"missing from {SUM_NAME}: {name}")
     for name, digest in listed.items():
-        path = folder / name
-        if not path.is_file() or path.is_symlink():
+        info = _entry(directory, name) if "\0" not in name else None
+        if not info or not stat.S_ISREG(info.st_mode):
             problems.append(f"missing file: {name}")
             continue
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        actual = hashlib.sha256(_read(directory, name)).hexdigest()
         if actual != digest:
             problems.append(f"checksum mismatch: {name}")
     return problems

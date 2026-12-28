@@ -121,23 +121,28 @@ pub fn relative_member(name: &PyStr) -> Option<PyStr> {
 }
 
 // check-wrapper-archive.py: def names_of(archive)
-fn names(entries: &[Member]) -> (HashSet<PyStr>, Vec<&PyStr>) {
+fn names(entries: &[Member]) -> io::Result<(HashSet<PyStr>, Vec<&PyStr>)> {
+    // Count expanded characters before copying shared PAX paths.
+    let mut remaining: usize = 1 << 20;
     let mut found = HashSet::new();
     let mut unsafe_names = Vec::new();
     for member in entries {
         if let Some(name) = relative_member(&member.name) {
             found.insert(name);
         } else if !member.name.is_empty() {
+            remaining = remaining
+                .checked_sub("unsafe member name ".len() + member.name.len())
+                .ok_or_else(|| io::Error::other("ReadError: too many unsafe member names"))?;
             unsafe_names.push(member.name.as_ref());
         }
     }
-    (found, unsafe_names)
+    Ok((found, unsafe_names))
 }
 
 // check-wrapper-archive.py: def names_of(archive)
 pub fn names_of(archive: &Path) -> io::Result<(HashSet<PyStr>, Vec<PyStr>)> {
     let (entries, _, _) = members(&fs::read(archive)?)?;
-    let (found, unsafe_names) = names(&entries);
+    let (found, unsafe_names) = names(&entries)?;
     Ok((found, unsafe_names.into_iter().cloned().collect()))
 }
 
@@ -232,7 +237,7 @@ pub fn check(archive: &Path) -> io::Result<Vec<PyStr>> {
     let mut problems = Vec::new();
     let bytes = fs::read(archive)?;
     let (entries, compression, policy) = members(&bytes)?;
-    let (found, unsafe_names) = names(&entries);
+    let (found, unsafe_names) = names(&entries)?;
     for path in REQUIRED {
         if !found.contains(&PyStr::from(path)) {
             problems.push(format!("missing {path}").into());

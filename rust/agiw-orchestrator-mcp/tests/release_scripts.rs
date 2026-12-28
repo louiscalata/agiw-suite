@@ -1565,3 +1565,75 @@ fn git_status_waits_for_completion() {
         expected
     );
 }
+
+#[test]
+fn wrapper_complete_manifest_does_not_override_format_checks() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    for format in ["bzip2", "XZ", "gzip", "raw"] {
+        // Python accepts the extra sparse file. Rust keeps the release restriction.
+        let reason = match format {
+            "bzip2" | "XZ" => {
+                format!("unsupported {format} compression (expected plain tar or gzip)")
+            }
+            _ => "unsupported GNU sparse PAX key 'GNU.sparse.map'".to_owned(),
+        };
+        policy_case(
+            &mut oracle,
+            "compressed-sparse",
+            format,
+            Some(&reason),
+            false,
+        );
+        rejected_pair(&mut oracle, "broken-followup", format);
+    }
+}
+
+#[test]
+fn wrapper_bounds_repeated_unsafe_pax_names() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let path = oracle.home.join("shared.tar.gz");
+    let arg = path.to_str().unwrap();
+    let expected = oracle.ask(&strings(&["policy", arg, "unsafe-global", ""]));
+    assert_eq!(wrapper_response(&[arg.to_owned()]), expected);
+    assert!(wrapper::names_of(&path).is_err());
+    assert!(wrapper::check(&path).is_err());
+    let (code, out, err) = wrapper::main(&[arg.to_owned()]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert!(err.contains("unsafe member names"));
+}
+
+#[test]
+fn export_never_writes_through_swapped_payload() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let root = oracle.home.join("repo");
+    fixture(&root);
+    let exporter = export::Exporter::with_system_owners(scripted_git(&mut oracle, "exit 0"));
+    let parent = oracle.home.join("bundles");
+    let outside = oracle.home.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let dest = parent.join("output");
+    let result = exporter.export(&root, &dest, |path| {
+        if path == root.join("web/app.js") {
+            let stage = fs::read_dir(&parent)?.next().unwrap()?.path();
+            let web = stage.join("payload/mac-web/web");
+            fs::rename(&web, oracle.home.join("moved"))?;
+            symlink(&outside, &web)?;
+        }
+        fs::read(path)
+    });
+    assert!(result.is_err());
+    assert!(!dest.exists());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn sums_refuse_a_link_at_the_publication_name() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let folder = oracle.home.join("release");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join(sums::SUM_NAME);
+    symlink("other", &target).unwrap();
+    compare_sums(&mut oracle, &[folder.to_str().unwrap()]);
+    assert!(target.is_symlink());
+}

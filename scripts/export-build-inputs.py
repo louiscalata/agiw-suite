@@ -15,15 +15,19 @@ and the Windows tests. The archive contains no .git directory.
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import hashlib
+import os
 import re
-import shutil
+import secrets
 import stat
 import subprocess
 import sys
 import tarfile
-import tempfile
+from contextlib import ExitStack, suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,12 +60,106 @@ def regular_file(path: Path) -> None:
         raise SystemExit(f"Missing or non-regular input: {path.relative_to(ROOT)}")
 
 
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def same_entry(parent, name, opened):
+    try:
+        return os.path.samestat(opened, os.stat(name, dir_fd=parent, follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
+def publish(parent, staging, destination):
+    libc = ctypes.CDLL(None, use_errno=True)
+    args = (parent, os.fsencode(staging), parent, os.fsencode(destination.name))
+    if sys.platform == "darwin":
+        result = libc.renameatx_np(*args, 4)  # RENAME_EXCL
+    elif sys.platform.startswith("linux"):
+        result = libc.renameat2(*args, 1)  # RENAME_NOREPLACE
+    else:
+        raise OSError("Atomic directory rename without replacement is unavailable")
+    if result:
+        code = ctypes.get_errno()
+        if code == errno.EEXIST:
+            if not destination.is_symlink() or destination.exists():
+                raise SystemExit(f"Refusing to replace {destination}")
+            code = errno.ENOTDIR
+        raise OSError(code, os.strerror(code), str(destination.absolute().with_name(staging)), None, str(destination))
+
+
+class Staging:
+    def __init__(self, stack, parent, name):
+        self.stack = stack
+        self.dirs = {}
+        self.entries = {}
+        self.mkdir(Path(), parent, name, 0o700)
+
+    def mkdir(self, path, parent, name, mode):
+        os.mkdir(name, mode, dir_fd=parent)
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        self.stack.callback(os.close, fd)
+        self.dirs[path] = fd
+        self.entries[path] = parent, name, os.fstat(fd)
+
+    def create(self, path):
+        if path.is_absolute() or ".." in path.parts:
+            raise SystemExit(f"Invalid staging path: {path}")
+        for directory in reversed(path.parents):
+            if directory not in self.dirs:
+                self.mkdir(directory, self.dirs[directory.parent], directory.name, 0o777)
+        parent = self.dirs[path.parent]
+        fd = os.open(path.name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o666, dir_fd=parent)
+        self.entries[path] = parent, path.name, os.fstat(fd)
+        return os.fdopen(fd, "w+b")
+
+    def write(self, name, data, mode=None):
+        with self.create(Path(name)) as handle:
+            handle.write(data)
+            if mode is not None:
+                os.fchmod(handle.fileno(), mode)
+
+    def add(self, tar, path):
+        if path not in self.entries:
+            raise SystemExit("Unexpected staging entry")
+        parent, name, opened = self.entries[path]
+        if path in self.dirs:
+            directory = self.dirs[path]
+            handle = SimpleNamespace(name=name, fileno=lambda: directory)
+            tar.addfile(tar.gettarinfo(arcname=str(path), fileobj=handle))
+            for child in sorted(os.listdir(directory)):
+                self.add(tar, path / child)
+        else:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as stream:
+                if not os.path.samestat(opened, os.fstat(fd)):
+                    raise SystemExit("Staged file changed")
+                tar.addfile(tar.gettarinfo(arcname=str(path), fileobj=stream), stream)
+
+    def verify(self):
+        if not all(same_entry(*entry) for entry in self.entries.values()):
+            raise SystemExit("Staging directory changed")
+
+    def cleanup(self):
+        if not same_entry(*self.entries[Path()]):
+            return
+        for path, (parent, name, opened) in reversed(self.entries.items()):
+            if same_entry(parent, name, opened):
+                remove = os.rmdir if path in self.dirs else os.unlink
+                with suppress(OSError):
+                    remove(name, dir_fd=parent)
+
+
+def read_input(path, root):
+    relative = path.relative_to(ROOT)
+    if ".." in relative.parts:
+        raise SystemExit(f"Invalid input path: {relative}")
+    with ExitStack() as stack:
+        for part in relative.parts[:-1]:
+            root = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+            stack.callback(os.close, root)
+        fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise SystemExit(f"Missing or non-regular input: {relative}")
+            return handle.read()
 
 
 def git_text(*args: str) -> str:
@@ -127,27 +225,29 @@ def main() -> None:
     # Write beside the destination and rename only after every input succeeds, so a
     # failed export does not leave a directory the next run refuses to replace.
     destination.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
-    try:
-        payload = staging / "payload"
+    with ExitStack() as stack:
+        parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, parent)
+        root = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, root)
+        name = f".{destination.name}.{secrets.token_hex(4)}"
+        staging = Staging(stack.enter_context(ExitStack()), parent, name)
+        cleanup = stack.enter_context(ExitStack())
+        cleanup.callback(staging.cleanup)
         manifest_lines = []
         for source, archived in rows:
             path = ROOT / source
             regular_file(path)
-            target = payload / archived
-            target.parent.mkdir(parents=True, exist_ok=True)
-            data = path.read_bytes()
+            data = read_input(path, root)
             if stat.S_ISLNK(path.lstat().st_mode):
                 raise SystemExit(f"Symlink refused: {source}")
-            target.write_bytes(data)
-            target.chmod(0o644)
-            digest = sha256(target)
-            manifest_lines.append(f"{digest}  {target.stat().st_size}  {archived}")
+            staging.write(Path("payload") / archived, data, 0o644)
+            digest = hashlib.sha256(data).hexdigest()
+            manifest_lines.append(f"{digest}  {len(data)}  {archived}")
         manifest_lines.sort()
-        manifest = staging / "manifest.sha256"
-        manifest.write_text("\n".join(manifest_lines) + "\n")
-        provenance = staging / "PROVENANCE.txt"
-        provenance.write_text(
+        staging.write("manifest.sha256", ("\n".join(manifest_lines) + "\n").encode())
+        staging.write(
+            "PROVENANCE.txt",
             "\n".join(
                 [
                     "AGIW build-input bundle",
@@ -169,26 +269,30 @@ def main() -> None:
                     "The Windows review is not a pass. The Mac checks had no passing flags.",
                     "",
                 ]
-            )
+            ).encode(),
         )
         if dirty:
-            (staging / "GIT-STATUS.txt").write_text(status + "\n")
-        archive = staging / "agiw-build-inputs.tar"
-        with tarfile.open(archive, "w") as tar:
-            tar.add(provenance, arcname="PROVENANCE.txt")
-            tar.add(manifest, arcname="manifest.sha256")
-            tar.add(payload, arcname="payload")
-        digest = sha256(archive)
+            staging.write("GIT-STATUS.txt", (status + "\n").encode())
+        archive = Path("agiw-build-inputs.tar")
+        with staging.create(archive) as handle:
+            with tarfile.open(fileobj=handle, mode="w") as tar:
+                for item in ("PROVENANCE.txt", "manifest.sha256", "payload"):
+                    staging.add(tar, Path(item))
+            handle.seek(0)
+            checksum = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                checksum.update(chunk)
         if destination.exists():
             raise SystemExit(f"Refusing to replace {destination}")
-        staging.rename(destination)
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
+        if not os.path.samestat(os.fstat(parent), destination.parent.stat()):
+            raise SystemExit("Destination parent changed")
+        staging.verify()
+        publish(parent, name, destination)
+        cleanup.pop_all()
     print(f"files {len(manifest_lines)}")
     print(f"dirty {dirty}")
     print(f"head {head}")
-    print(f"sha256 {digest}  {destination / archive.name}")
+    print(f"sha256 {checksum.hexdigest()}  {destination / archive.name}")
 
 
 if __name__ == "__main__":

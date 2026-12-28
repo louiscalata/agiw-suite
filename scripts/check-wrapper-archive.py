@@ -54,10 +54,14 @@ def names_of(archive: Path) -> tuple[set[str], list[str]]:
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
         found = set()
         unsafe = []
+        remaining = 1 << 20  # Bound expanded diagnostics from shared PAX paths.
         for member in tar.getmembers():
             relative = relative_member(member.name)
             if relative is None:
                 if member.name:
+                    remaining -= len("unsafe member name ") + len(member.name)
+                    if remaining < 0:
+                        raise tarfile.ReadError("too many unsafe member names")
                     unsafe.append(member.name)
                 continue
             found.add(relative)

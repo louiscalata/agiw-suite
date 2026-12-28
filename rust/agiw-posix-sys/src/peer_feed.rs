@@ -67,8 +67,14 @@ pub fn hostname() -> io::Result<OsString> {
 
 // peer_feed.py: def _open_dirs(root, parts, create_last=False)
 pub fn mkdir_at(directory: &File, name: &OsStr) -> io::Result<()> {
+    mkdir_at_mode(directory, name, 0o700)
+}
+
+pub fn mkdir_at_mode(directory: &File, name: &OsStr, mode: u16) -> io::Result<()> {
     let name = component(name)?;
-    status(unsafe { mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) })
+    #[cfg(target_os = "linux")]
+    let mode = u32::from(mode);
+    status(unsafe { mkdirat(directory.as_raw_fd(), name.as_ptr(), mode) })
 }
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
@@ -87,25 +93,27 @@ pub(super) fn opened_file(mut open: impl FnMut() -> i32) -> io::Result<File> {
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
 pub fn create_at(directory: &File, name: &OsStr) -> io::Result<File> {
+    create_at_mode(directory, name, 0o600)
+}
+
+pub fn create_at_mode(directory: &File, name: &OsStr, mode: i32) -> io::Result<File> {
     #[cfg(target_os = "macos")]
     const O_CREAT_EXCL: i32 = 0x0200 | 0x0800;
     #[cfg(target_os = "linux")]
     const O_CREAT_EXCL: i32 = 0o100 | 0o200;
     let flags = 1 | O_CREAT_EXCL | super::O_CLOEXEC | super::O_NOFOLLOW;
-    open_at(directory, name, flags)
+    open_at(directory, name, flags, mode)
 }
 
 // peer_feed.py: def _open_dirs(root, parts, create_last=False)
 pub fn blocking_read_at(directory: &File, name: &OsStr) -> io::Result<File> {
-    open_at(directory, name, super::O_CLOEXEC | super::O_NOFOLLOW)
+    open_at(directory, name, super::O_CLOEXEC | super::O_NOFOLLOW, 0)
 }
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
-fn open_at(directory: &File, name: &OsStr, flags: i32) -> io::Result<File> {
+fn open_at(directory: &File, name: &OsStr, flags: i32, mode: i32) -> io::Result<File> {
     let name = component(name)?;
-    opened_file(|| unsafe {
-        super::ffi::openat(directory.as_raw_fd(), name.as_ptr(), flags, 0o600_i32)
-    })
+    opened_file(|| unsafe { super::ffi::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) })
 }
 
 // peer_feed.py: def write_presence(doc, share_root, require_mount=None)
