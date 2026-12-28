@@ -93,18 +93,41 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
     let Array(raw) = field(doc, "models") else {
         return Ok((Array(Vec::new()), false));
     };
-    let mut seen = HashSet::new();
-    let mut models = Vec::new();
+    let mut ids = PublicIds::default();
+    let mut rows = Vec::new();
     for model in raw.iter().take(MAX_MODELS) {
-        let Some(id) = model_id(model).filter(|id| !id.strip().is_empty()) else {
-            continue;
-        };
-        let id = json::text::take(id, 256);
-        if !seen.insert(id.clone()) {
-            continue;
+        if model_id(model).is_some() {
+            if let Some(id) = ids.project(field(model, "id")) {
+                rows.push((id, model));
+            }
         }
+    }
+    let lanes = !ids.collision
+        && field(doc, "modelsComplete") != &Bool(false)
+        && field(doc, "loadedListComplete") != &Bool(false);
+    let mut seen = HashMap::new();
+    let mut valid = Vec::new();
+    for (id, model) in rows {
+        let lane = if lanes {
+            text(field(model, "lane"), 64).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let (index, previous) = seen
+            .entry((id.clone(), lane))
+            .or_insert((valid.len(), model));
+        if *index == valid.len() {
+            valid.push(Some((id, model)));
+        } else if field(previous, "loadedState") != field(model, "loadedState")
+            || text(field(previous, "activity"), 64) != text(field(model, "activity"), 64)
+        {
+            valid[*index] = None;
+        }
+    }
+    let mut models = Vec::new();
+    for (id, model) in valid.into_iter().flatten() {
         let mut row = Value::object(vec![
-            ("id", Value::String(id)),
+            ("id", Value::string(id)),
             ("loadedState", field(model, "loadedState").clone()),
         ]);
         for key in ["activity", "lane", "servedModel"] {
@@ -126,6 +149,7 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
     let complete = doc
         .get("modelsComplete")
         .map_or(platform_key(doc) == "platform", |v| v == &Bool(true))
+        && !ids.collision
         && models.len() == raw.len()
         && (platform_key(doc) != "platform"
             || field(doc, "modelsTotal") == &Value::integer(models.len() as i128));

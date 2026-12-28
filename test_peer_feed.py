@@ -796,9 +796,7 @@ class Share(unittest.TestCase):
         )
         self.put("agiw-peers/winpc01.json", doc)
         feed = peer_feed.from_share(time.time(), self.root, self.base)
-        self.assertEqual(
-            [(m["id"], m["loadedState"]) for m in feed["models"]], [("first", "loaded"), ("second", "inactive")]
-        )
+        self.assertEqual(feed["models"], [{"id": "second", "loadedState": "inactive"}])
         self.assertIs(feed["modelsComplete"], False)
 
     def test_schema_version_is_a_strict_integer(self):
@@ -877,6 +875,26 @@ class Share(unittest.TestCase):
 
 
 class Feed(unittest.TestCase):
+    def test_conflicting_public_names(self):
+        other = {"id": "other", "loadedState": "loaded"}
+        for key, a, b in (("loadedState", "loaded", "inactive"), ("activity", "idle", "generating")):
+            rows = [{"id": "foo", "loadedState": "loaded", key: value} for value in (a, b)]
+            for pair in (rows, rows[::-1]):
+                doc = presence(models=[*pair, other], modelsTotal=3)
+                summary = peer_feed._summary(doc, "lan", time.time())
+                self.assertFalse(summary["modelsComplete"])
+                self.assertEqual(summary["models"], [other])
+
+    def test_same_source_on_distinct_lanes_is_complete(self):
+        rows = [
+            {"id": "foo", "loadedState": "loaded", "lane": "fast"},
+            {"id": "foo", "loadedState": "inactive", "lane": "deep"},
+        ]
+        doc = presence(models=rows, modelsTotal=2, loadedListComplete=True)
+        summary = peer_feed._summary(peer_link.project_status(doc), "lan", time.time())
+        self.assertTrue(summary["modelsComplete"])
+        self.assertEqual(summary["models"], rows)
+
     def test_omitted_inventory_without_models_complete_is_unknown(self):
         now = time.time()
         for total in (1, 0, None):

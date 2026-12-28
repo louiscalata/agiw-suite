@@ -686,3 +686,17 @@ fn malformed_projection_rows() {
         projection_keeps(v).map(|()| Null)
     });
 }
+
+#[test]
+fn colliding_public_names() {
+    let snap = json::loads_with_message(
+        r#"{"sampledAt":1700000000,"activityKnown":true,
+        "sources":[{"id":"lmstudio-api","state":"live","route":"direct"}],
+        "models":[{"id":"/a/foo.gguf","host":"mac","loaded":true,"state":"idle"},
+                  {"id":"/b/foo.gguf","host":"mac","loaded":false}]}"#,
+    )
+    .unwrap();
+    let doc = mac_presence(&snap, "example", None, None).unwrap();
+    assert_eq!(doc.get("loadedListComplete"), Some(&Bool(false)));
+    assert_eq!(doc.get("modelsComplete"), Some(&Bool(false)));
+}

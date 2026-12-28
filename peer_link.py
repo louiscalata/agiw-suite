@@ -1426,6 +1426,20 @@ def public_id(value: Any) -> str | None:
     return name[:120] if name and name not in (".", "..") else None
 
 
+class PublicIds:
+    """Track distinct sources that share a public name, including after truncation."""
+
+    def __init__(self):
+        self.sources = {}
+        self.collision = False
+
+    def project(self, source):
+        name = public_id(source)
+        if name is not None and self.sources.setdefault(name, source) != source:
+            self.collision = True
+        return name
+
+
 def _project_models(doc: dict, out: dict) -> None:
     # The publisher's uncapped model count, so a reader can tell a whole list from a capped one.
     if type(doc.get("modelsTotal")) is int and 0 <= doc["modelsTotal"] <= 1 << 16:
@@ -1433,14 +1447,16 @@ def _project_models(doc: dict, out: dict) -> None:
     for key in ("modelsComplete", "loadedListComplete"):
         if type(doc.get(key)) is bool:
             out[key] = doc[key] and len(doc["models"]) <= MAX_MODELS
+    ids = PublicIds()
     for model in doc["models"][:MAX_MODELS]:
-        name = public_id(model["id"])
-        if name is None:
+        name = ids.project(model["id"])
+        if name is None or ids.collision:
             # Presence readers infer completeness from the total when the flag is absent.
             if "modelsComplete" in doc or doc.get("kind") == "agiw-peer":
                 out["modelsComplete"] = False
             if "loadedListComplete" in doc:
                 out["loadedListComplete"] = False
+        if name is None:
             continue
         row = {"id": name, "loadedState": model["loadedState"]}
         for key in ("host", "activity", "lane", "servedModel"):

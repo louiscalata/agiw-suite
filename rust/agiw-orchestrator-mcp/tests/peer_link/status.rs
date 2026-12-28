@@ -630,12 +630,13 @@ fn published_model_names() {
             panic!()
         };
         assert_eq!(rows.len(), names.len());
+        let complete = rows.len() == 2 && (first == second || names[0] != names[1]);
         for (row, name) in rows.iter().zip(names) {
             assert_eq!(row.get("id"), Some(&Value::string(name)));
         }
         assert_eq!(out.get("modelsTotal"), Some(&Value::integer(2)));
         for key in ["modelsComplete", "loadedListComplete"] {
-            assert_eq!(out.get(key), Some(&Bool(rows.len() == 2)));
+            assert_eq!(out.get(key), Some(&Bool(complete)));
         }
         cases.add("project_status", vec![doc], result);
     }

@@ -122,22 +122,29 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
     if not isinstance(doc, dict) or type(doc.get("schemaVersion")) is not int or doc["schemaVersion"] != 1:
         raise ValueError("status document invalid")
     raw_models = doc.get("models")
-    valid_models, seen = [], set()
+    ids = peer_link.PublicIds()
+    rows = []
     for model in (raw_models if isinstance(raw_models, list) else [])[: peer_link.MAX_MODELS]:
-        if (
-            not isinstance(model, dict)
-            or not isinstance(model.get("id"), str)
-            or not model["id"].strip()
-            or model.get("loadedState") not in LOADED_STATES
+        if isinstance(model, dict) and model.get("loadedState") in LOADED_STATES:
+            name = ids.project(model.get("id"))
+            if name is not None:
+                rows.append(dict(model, id=name))
+    # Distinct lanes can report the same model. Ambiguous rows cannot establish a state.
+    lanes = not ids.collision and doc.get("modelsComplete") is not False and doc.get("loadedListComplete") is not False
+    seen = {}
+    for model in rows:
+        lane = _text(model.get("lane"), 64) if lanes else None
+        key = (model["id"], lane or None)
+        previous = seen.setdefault(key, model)
+        if previous and (
+            previous["loadedState"] != model["loadedState"]
+            or _text(previous.get("activity"), 64) != _text(model.get("activity"), 64)
         ):
-            continue
-        model_id = model["id"][:256]
-        if model_id in seen:
-            continue
-        seen.add(model_id)
-        valid_models.append(model)
+            seen[key] = None
+    valid_models = [row for row in seen.values() if row is not None]
     complete = (
         doc.get("modelsComplete", doc.get("kind") == "agiw-peer") is True
+        and not ids.collision
         and isinstance(raw_models, list)
         and len(raw_models) <= peer_link.MAX_MODELS
         and len(valid_models) == len(raw_models)
@@ -1075,9 +1082,10 @@ def mac_presence(
         key = row.get("modelKey")
         groups.setdefault(key if isinstance(key, str) and key else row["id"], []).append(row)
     models = []
+    ids = peer_link.PublicIds()
     for key, group in groups.items():
         row = next((item for item in group if item.get("id") == key or item.get("source") == "lmstudio-api"), group[0])
-        model_id = (public_id(key) if all(item.get("source") == "lms-ps" for item in group) else None) or public_id(
+        model_id = (ids.project(key) if all(item.get("source") == "lms-ps" for item in group) else None) or ids.project(
             row["id"]
         )
         loaded = [item for item in group if item.get("loaded") is True]
@@ -1148,6 +1156,7 @@ def mac_presence(
     )
     loaded_complete = (
         len(models) == len(groups)
+        and not ids.collision
         and all(type(row.get("loaded")) is bool and row.get("inventoryComplete") is not False for row in mac_rows)
         and (states.get("lms-ps") == "live" or inventory_complete)
         and sum(model["loadedState"] == "loaded" for model in models) <= peer_link.MAX_MODELS
@@ -1172,6 +1181,7 @@ def mac_presence(
         "health": "ok" if known else "degraded",
         "models": models,
         **({"modelsTotal": models_total} if inventory_complete else {}),
+        **({"modelsComplete": False} if ids.collision else {}),
         "loadedListComplete": loaded_complete,
         "gpus": _mac_gpus(snapshot.get("macGpu")),
         "memory": {
