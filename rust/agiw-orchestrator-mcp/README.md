@@ -376,7 +376,7 @@ A **worker** is a program that runs a job on a machine. A **route** selects wher
 <details>
 <summary>Test modules declared in the source files</summary>
 
-The `tests` modules check examples. The `verification` modules use Kani, a tool that checks all inputs within a stated bound. With Kani installed, run the `#[cfg(kani)]` harnesses separately with `cargo kani --lib` from `rust/agiw-orchestrator-mcp`. The first three rows link to test helpers stored under `tests/`.
+The `tests` modules check examples. The `verification` modules are optional Kani harnesses. CI does not run Kani, and this repository does not pin a Kani action. With Kani installed, those `#[cfg(kani)]` harnesses can be run separately with `cargo kani --lib` from `rust/agiw-orchestrator-mcp`. The first three rows link to test helpers stored under `tests/`.
 
 | Module | What it does | Python source |
 | --- | --- | --- |
@@ -385,16 +385,16 @@ The `tests` modules check examples. The `verification` modules use Kani, a tool 
 | [`mem_guard_main::checkout`](tests/checkout/mod.rs) | Finds the same checkout for memory guard tests. | Rust test helper |
 | [`checkout::tests`](src/checkout.rs) | Checks that the nearest AGIW checkout wins and a missing checkout panics. | [`bundle_nisi.py`](../../bundle_nisi.py) |
 | [`civil_time::tests`](src/civil_time.rs) | Checks known dates and transitions between days. | `Lib/datetime.py` |
-| [`civil_time::verification`](src/civil_time.rs) | Checks that converted dates stay in range. | `Lib/datetime.py` |
+| [`civil_time::verification`](src/civil_time.rs) | Optional Kani harness for converted date range; not run in CI. | `Lib/datetime.py` |
 | [`eci_fast_check::runner::tests`](src/eci_fast_check/runner.rs) | Checks what happens when saving progress fails. | [`eci_fast_check.py`](../../eci_fast_check.py), [`test_eci_fast_check_run_check_golden.py`](../../test_eci_fast_check_run_check_golden.py) |
 | [`free_pool_lane::tests`](src/free_pool_lane.rs) | Checks script replies, exit codes and the child process environment. | [`agiw/free_pool_lane.py`](../../agiw/free_pool_lane.py) |
 | [`http::tests`](src/http.rs) | Checks request handling, time limits and local addresses. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py), `Lib/http/server.py` |
-| [`http::verification`](src/http.rs) | Checks that the comparison function agrees with equality. | `Modules/_operator.c` |
+| [`http::verification`](src/http.rs) | Optional Kani harness for digest comparison; not run in CI. | `Modules/_operator.c` |
 | [`http_client::tests`](src/http_client.rs) | Checks response bodies and header values. | `Lib/http/client.py` |
 | [`ip_address::tests`](src/ip_address.rs) | Checks which addresses Python accepts. | `Lib/ipaddress.py` |
 | [`jev_connection::tests`](src/jev_connection.rs) | Checks time limits and simultaneous connection requests. | [`jev_connection.py`](../../jev_connection.py) |
 | [`json::tests`](src/json.rs) | Checks parsing, number formatting and repeated field names. | `Lib/json/decoder.py`, `Lib/json/encoder.py` |
-| [`json::verification`](src/json.rs) | Checks that two bytes of ASCII text cannot make the parser panic. | `Lib/json/__init__.py` |
+| [`json::verification`](src/json.rs) | Optional Kani harness for two ASCII bytes; not run in CI. | `Lib/json/__init__.py` |
 | [`json_bytes::tests`](src/json_bytes.rs) | Checks the supported text encodings and escaped characters. | `Lib/json/__init__.py` |
 | [`json_rpc::tests`](src/json_rpc.rs) | Checks request errors and session setup. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |
 | [`local_callers::tests`](src/local_callers.rs) | Checks program lookup and process output. | [`local_callers.py`](../../local_callers.py), [`telemetry.py`](../../telemetry.py) |
@@ -404,7 +404,7 @@ The `tests` modules check examples. The `verification` modules use Kani, a tool 
 | [`process::tests`](src/process.rs) | Checks output capture, time limits and failures to start. | `Lib/subprocess.py` |
 | [`py_int::tests`](src/py_int.rs) | Checks integer addition and division. | `Objects/longobject.c` |
 | [`python_str::tests`](src/python_str.rs) | Checks line breaks, numeric text and character types. | `Objects/unicodeobject.c` |
-| [`python_str::verification`](src/python_str.rs) | Checks that decimal digit values stay below ten. | `Objects/unicodectype.c` |
+| [`python_str::verification`](src/python_str.rs) | Optional Kani harness for decimal digit values; not run in CI. | `Objects/unicodectype.c` |
 | [`secret_scan::tests`](src/secret_scan.rs) | Checks rejection of secrets and raw log lines. | [`agiw/free_pool_lane.py`](../../agiw/free_pool_lane.py) |
 | [`sha256::tests`](src/sha256.rs) | Checks fingerprints against published examples. | `Modules/sha2module.c` |
 | [`stdio::tests`](src/stdio.rs) | Checks that requests get replies and notifications get none. | [`agiw/orchestrator_mcp.py`](../../agiw/orchestrator_mcp.py) |

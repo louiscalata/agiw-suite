@@ -5,8 +5,8 @@ mod interpreter {
 use std::path::Path;
 use std::process::Command;
 
-// Background jobs can inherit SIG_IGN or a blocked SIGINT. Reset both before
-// exec so Python installs its normal handler and the target keeps the same PID.
+// Background jobs can inherit SIG_IGN or a blocked SIGINT or SIGTERM. Reset
+// both before exec so the target keeps the same PID and can observe the signal.
 // Wrap only the argv, then configure the environment, cwd and stdio as usual.
 pub fn command(target: Command) -> Command {
     let program = Path::new(target.get_program());
@@ -20,7 +20,8 @@ pub fn command(target: Command) -> Command {
             r#"
 import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
-signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})
 os.execv(sys.argv[1], sys.argv[1:])
 "#,
         ])

@@ -83,12 +83,11 @@ export function fleetMachineCoverage(fact, lanes = []) {
   const observed = children.some(lane => lane.state !== 'unknown' || numeric(lane.ageSeconds));
   // Every lane lands in exactly one of these; "pending" takes the rest, including reported and state-less lanes.
   const pending = counts.lanes - counts.answering - counts.unavailable - counts.stale - answeredUnknown;
-  // Name the counts the headline does not lead with. One leftover pending lane is implied by "X of N".
+  // Name every lane count the headline does not lead with, including one leftover pending lane.
   const withRest = (lead, shown) => {
     const rest = [['unavailable', counts.unavailable, 'endpoint unavailable'], ['stale', counts.stale, 'evidence stale'],
       ['answered', answeredUnknown, 'answered · identity unknown'], ['pending', pending, 'pending']]
       .filter(([key, count]) => key !== shown && count);
-    if (rest.length === 1 && rest[0][0] === 'pending' && pending === 1) return lead;
     return [lead, ...rest.map(([, count, label]) => `${plural(count, 'lane')} ${label}`)].join(' · ');
   };
   let text = 'UNKNOWN', state = 'unknown', glyph = '?', tone = 'muted';
@@ -113,9 +112,13 @@ export function fleetMachineCoverage(fact, lanes = []) {
   } else if (fact?.state === 'stale') {
     text = 'peer report stale'; state = 'stale'; glyph = '~';
   }
+  const unobserved = counts.unknown - answeredUnknown;
+  const reported = children.filter(lane => lane.state === 'reported').length;
+  const unnamed = pending - unobserved - reported;
   const details = ['Host health not measured.'];
   for (const [count, label] of [[counts.unavailable, 'endpoint unavailable'], [counts.stale, 'stale'],
-    [answeredUnknown, 'answered, identity unknown'], [counts.unknown - answeredUnknown, 'unobserved']])
+    [answeredUnknown, 'answered, identity unknown'], [unobserved, 'unobserved'],
+    [reported, 'reported'], [unnamed, 'pending']])
     if (count) details.push(`${plural(count, 'lane')} ${label}.`);
   return {text, word: text, state, glyph, tone, detail: details.join(' '), counts};
 }

@@ -2,6 +2,7 @@ mod fixture_dir;
 mod fuzz_support;
 mod oracle_batch;
 mod outside_checkout;
+mod program_file;
 mod python_version;
 
 use agiw_orchestrator_mcp::json;

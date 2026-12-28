@@ -451,7 +451,7 @@ class SnapshotStore:
         source_status = {s['id']: s.get('state') if s.get('modelsComplete', True) is True else 'incomplete'
                          for s in data.get('sources', [])}
         for row in rows:
-            if not row_is_live(row, host_liveness(data.get('machines', []))):
+            if not row_is_live(row, liveness):
                 row.update(loaded=None, state='unknown', queued=None)
                 if isinstance(row.get('metadata'), dict):
                     for key in ('loadedInstances', 'loadedInstanceCount'):

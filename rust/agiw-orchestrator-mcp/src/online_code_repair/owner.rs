@@ -68,7 +68,8 @@ pub fn share_config(username: &str, raw_hosts: &str) -> Option<ShareConfig> {
         return None;
     }
     for host in hosts.iter().take(2) {
-        if !Ipv4Addr::from(crate::ip_address::ipv4_from_string(host)?).is_private() {
+        let address = Ipv4Addr::from(crate::ip_address::ipv4_from_string(host)?);
+        if !(address.is_private() || address.is_link_local()) {
             return None;
         }
     }

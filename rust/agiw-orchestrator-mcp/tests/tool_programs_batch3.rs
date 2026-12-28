@@ -164,8 +164,11 @@ fn run(
 ) -> (i32, Vec<u8>, Vec<u8>) {
     let stdout = dir.join("stdout");
     let stderr = dir.join("stderr");
-    let interrupt_adapter = matches!(action, Action::Interrupt | Action::Request(_));
-    if interrupt_adapter {
+    let reset_signals = matches!(
+        action,
+        Action::Interrupt | Action::Request(_) | Action::Tunnel(_)
+    );
+    if reset_signals {
         cmd = sigint::command(cmd);
     }
     let mut child = ChildGuard(
@@ -225,7 +228,7 @@ fn run(
             kill(pid, SIGINT).unwrap();
         }
     }
-    let exit_deadline = if interrupt_adapter {
+    let exit_deadline = if reset_signals {
         Instant::now() + timeout
     } else {
         deadline

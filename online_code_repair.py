@@ -116,7 +116,9 @@ SHARE_MOUNT = "/Volumes/SharedChami"
 # be supplied by the app owner before Fix Route can inspect or change the mount.
 SHARE_USER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 SHARE_NAME_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z")
-SHARE_LAN_RANGES = tuple(ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+SHARE_LAN_RANGES = tuple(
+    ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
+)
 SHARE_MOUNT_ROW_RE = re.compile(r"^//[^\n]+ on /Volumes/SharedChami \(smbfs[,)]", re.M | re.I)
 
 
@@ -137,8 +139,8 @@ def _share_config_from_env() -> ShareConfig | None:
     if not 1 <= len(hosts) <= 3 or any(not host for host in hosts) or len(set(hosts)) != len(hosts):
         return None
     # The first two hosts are used for a bounded TCP reachability check. They
-    # must be private LAN IPv4 addresses so DNS cannot extend the recovery
-    # budget or redirect an explicit remount to a public SMB endpoint.
+    # must be private LAN or IPv4 link-local addresses so DNS cannot extend the
+    # recovery budget or redirect an explicit remount to a public SMB endpoint.
     for host in hosts[:2]:
         try:
             address = ipaddress.IPv4Address(host)
