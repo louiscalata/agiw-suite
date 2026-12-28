@@ -2,7 +2,7 @@ use super::OwnerNames;
 use crate::json::float_repr;
 use crate::python_str::fsdecode;
 use std::ffi::OsStr;
-use std::fs::{self, File, Metadata};
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -124,7 +124,7 @@ fn pad(file: &mut File, boundary: u64) -> io::Result<()> {
 // tarfile.py: def gettarinfo(self, name=None, arcname=None, fileobj=None)
 fn add(
     file: &mut File,
-    path: &Path,
+    input: File,
     name: &str,
     meta: &Metadata,
     names: &OwnerNames,
@@ -146,7 +146,6 @@ fn add(
     };
     header.write_pax(file, time)?;
     if !directory {
-        let input = File::open(path).map_err(|e| super::path_error(e, path))?;
         let copied = io::copy(&mut input.take(size), file)?;
         if copied != size {
             return Err(io::Error::other("unexpected end of data"));
@@ -157,23 +156,22 @@ fn add(
 }
 
 // export-build-inputs.py: def main()
-pub(super) fn write(destination: &Path, archive: &Path, names: &OwnerNames) -> io::Result<()> {
-    let mut file = File::create(archive).map_err(|e| super::path_error(e, archive))?;
-    let mut pending = vec![
-        destination.join("payload"),
-        destination.join("manifest.sha256"),
-        destination.join("PROVENANCE.txt"),
-    ];
-    while let Some(path) = pending.pop() {
-        let meta = path
-            .symlink_metadata()
-            .map_err(|e| super::path_error(e, &path))?;
-        let mut name = path
-            .strip_prefix(destination)
-            .ok()
-            .and_then(Path::to_str)
-            .ok_or(io::ErrorKind::InvalidData)?
-            .to_owned();
+pub(super) fn write(
+    staging: &mut super::Staging,
+    archive: &Path,
+    names: &OwnerNames,
+) -> io::Result<()> {
+    let mut file = staging.create(archive)?;
+    let headers = [Path::new("PROVENANCE.txt"), Path::new("manifest.sha256")];
+    let payload = staging
+        .entries
+        .keys()
+        .map(|p| p.as_path())
+        .filter(|p| p.starts_with("payload"));
+    for path in headers.into_iter().chain(payload) {
+        let input = staging.open(path)?;
+        let meta = input.metadata()?;
+        let mut name = path.to_str().ok_or(io::ErrorKind::InvalidData)?.to_owned();
         if meta.is_dir() {
             name.push('/');
         } else if !meta.is_file() {
@@ -181,15 +179,7 @@ pub(super) fn write(destination: &Path, archive: &Path, names: &OwnerNames) -> i
                 "Missing or non-regular input: {name}"
             )));
         }
-        add(&mut file, &path, &name, &meta, names)?;
-        if meta.is_dir() {
-            let mut children = fs::read_dir(&path)
-                .map_err(|e| super::path_error(e, &path))?
-                .map(|entry| entry.map(|e| e.path()))
-                .collect::<io::Result<Vec<_>>>()?;
-            children.sort();
-            pending.extend(children.into_iter().rev());
-        }
+        add(&mut file, input, &name, &meta, names)?;
     }
     file.write_all(&[0; 1024])?;
     pad(&mut file, 10240)?;

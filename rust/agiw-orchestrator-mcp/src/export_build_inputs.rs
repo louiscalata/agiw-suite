@@ -4,13 +4,13 @@ mod tar;
 use crate::mem_guard_common::{filename, os_error};
 use crate::python_str::{strip, universal_newlines, utf8_decode};
 use crate::{posix_path, sha256 as hash, urandom};
-use agiw_posix_sys::{at, openat_read, peer_feed, tempfile};
-use std::collections::HashSet;
-use std::ffi::OsString;
+use agiw_posix_sys::{at, openat_read, peer_feed};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 const DEFAULT_DESTINATION: &str = "/opt/cursor/artifacts/build-inputs";
@@ -56,38 +56,116 @@ pub(crate) fn file_error(
 }
 
 // export-build-inputs.py: def main()
-fn same_entry(path: &Path, opened: &fs::Metadata) -> io::Result<bool> {
-    match path.symlink_metadata() {
-        Ok(meta) => Ok(meta.dev() == opened.dev() && meta.ino() == opened.ino()),
+fn same_entry(parent: &fs::File, name: &OsStr, id: (u64, u64)) -> io::Result<bool> {
+    match peer_feed::stat_at(parent, name) {
+        Ok(meta) => Ok((meta.dev, meta.ino) == id),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(path_error(e, path)),
+        Err(e) => Err(e),
     }
 }
 
-// shutil.py: def _rmtree_safe_fd(stack, onexc)
-fn clear_staging(directory: &fs::File) -> io::Result<()> {
-    for (name, is_dir) in tempfile::scandir(directory)? {
-        if is_dir {
-            let child = openat_read(directory, &name, true)?;
-            clear_staging(&child)?;
-            at::rmdir_at(directory, &name)?;
-        } else {
-            at::unlink_at(directory, &name)?;
+fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+struct Staging {
+    dirs: HashMap<PathBuf, fs::File>,
+    entries: BTreeMap<PathBuf, (u64, u64)>,
+}
+
+impl Staging {
+    fn new(directory: fs::File) -> Self {
+        Self {
+            dirs: HashMap::from([(PathBuf::new(), directory)]),
+            entries: BTreeMap::new(),
         }
     }
-    Ok(())
-}
 
-// export-build-inputs.py: def main()
-fn write_file(path: &Path, data: impl AsRef<[u8]>, mode: Option<u32>) -> io::Result<()> {
-    let mut file = fs::File::create(path).map_err(|e| path_error(e, path))?;
-    file.write_all(data.as_ref())
-        .map_err(|e| file_error(e, None, None))?;
-    if let Some(mode) = mode {
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(|e| path_error(e, path))?;
+    fn parent(&self, path: &Path) -> io::Result<&fs::File> {
+        path.parent()
+            .and_then(|p| self.dirs.get(p))
+            .ok_or(io::ErrorKind::InvalidInput.into())
     }
-    peer_feed::finish_write(file).map_err(|e| file_error(e, None, None))
+
+    fn mkdirs(&mut self, path: &Path) -> io::Result<()> {
+        let mut current = PathBuf::new();
+        for component in path.components() {
+            let Component::Normal(name) = component else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            current.push(name);
+            if !self.dirs.contains_key(&current) {
+                let parent = self.parent(&current)?;
+                peer_feed::mkdir_at_mode(parent, name, 0o777)?;
+                let dir = openat_read(parent, name, true)?;
+                self.entries.insert(current.clone(), identity(&dir)?);
+                self.dirs.insert(current.clone(), dir);
+            }
+        }
+        Ok(())
+    }
+
+    fn create(&mut self, path: &Path) -> io::Result<fs::File> {
+        let file = peer_feed::create_at_mode(
+            self.parent(path)?,
+            path.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            0o666,
+        )?;
+        self.entries.insert(path.to_owned(), identity(&file)?);
+        Ok(file)
+    }
+
+    fn open(&self, path: &Path) -> io::Result<fs::File> {
+        let file = openat_read(
+            self.parent(path)?,
+            path.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            self.dirs.contains_key(path),
+        )?;
+        if self.entries.get(path) != Some(&identity(&file)?) {
+            return Err(io::Error::other("Staged file changed"));
+        }
+        Ok(file)
+    }
+
+    fn write_file(
+        &mut self,
+        path: &Path,
+        data: impl AsRef<[u8]>,
+        mode: Option<u32>,
+    ) -> io::Result<()> {
+        let mut file = self.create(path)?;
+        file.write_all(data.as_ref())
+            .map_err(|e| file_error(e, None, None))?;
+        if let Some(mode) = mode {
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        peer_feed::finish_write(file).map_err(|e| file_error(e, None, None))
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        for (path, &id) in &self.entries {
+            if !same_entry(self.parent(path)?, path.file_name().unwrap(), id)? {
+                return Err(io::Error::other("Staging directory changed"));
+            }
+        }
+        Ok(())
+    }
+
+    fn cleanup(&self) -> io::Result<()> {
+        for (path, &id) in self.entries.iter().rev() {
+            let parent = self.parent(path)?;
+            let name = path.file_name().unwrap();
+            if same_entry(parent, name, id)? {
+                if self.dirs.contains_key(path) {
+                    let _ = at::rmdir_at(parent, name);
+                } else {
+                    at::unlink_at(parent, name)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // export-build-inputs.py: def bash_resources(path)
@@ -282,16 +360,16 @@ fn rows(root: &Path) -> io::Result<Vec<(String, String)>> {
 // export-build-inputs.py: def main()
 fn copy_input(
     root: &Path,
-    payload: &Path,
+    staging: &mut Staging,
     source: &str,
     archived: &str,
     read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
 ) -> io::Result<String> {
     let path = root.join(posix_path::pure(source));
     regular_file(root, &path)?;
-    let target = payload.join(posix_path::pure(archived));
+    let target = Path::new("payload").join(posix_path::pure(archived));
     let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(parent).map_err(|e| path_error(e, parent))?;
+    staging.mkdirs(parent)?;
     let data = read(&path).map_err(|e| path_error(e, &path))?;
     if path
         .symlink_metadata()
@@ -300,12 +378,29 @@ fn copy_input(
     {
         return Err(io::Error::other(format!("Symlink refused: {source}")));
     }
-    write_file(&target, data, Some(0o644))?;
-    let digest = sha256(&target).map_err(|e| path_error(e, &target))?;
+    staging.write_file(&target, &data, Some(0o644))?;
     Ok(format!(
-        "{digest}  {}  {archived}",
-        target.metadata().map_err(|e| path_error(e, &target))?.len()
+        "{}  {}  {archived}",
+        hash::hexdigest(&data),
+        data.len()
     ))
+}
+
+fn read_input(root: &fs::File, relative: &Path) -> io::Result<Vec<u8>> {
+    let mut file = root.try_clone()?;
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        file = openat_read(&file, name, parts.peek().is_some())?;
+    }
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 // export-build-inputs.py: def main()
@@ -329,11 +424,14 @@ fn require_absent(destination: &Path) -> io::Result<()> {
 }
 
 // export-build-inputs.py: def main()
-pub(crate) fn publish_bundle(staging: &Path, destination: &Path) -> io::Result<()> {
-    // Publish beside the actual staging directory, even if a parent symlink moves.
-    let target =
-        staging.with_file_name(destination.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    at::rename_no_replace(staging, &target).map_err(|mut e| {
+pub(crate) fn publish_bundle(
+    parent: &fs::File,
+    staging: &OsStr,
+    destination: &Path,
+) -> io::Result<()> {
+    let target = destination;
+    let name = destination.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    at::rename_no_replace_at(parent, staging, name).map_err(|mut e| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             // Path.exists() misses a dangling symlink. Directory rename would
             // return ENOTDIR; never retry with a replacing rename to discover it.
@@ -343,7 +441,7 @@ pub(crate) fn publish_bundle(staging: &Path, destination: &Path) -> io::Result<(
             const ENOTDIR: i32 = 20;
             e = io::Error::from_raw_os_error(ENOTDIR);
         }
-        let name = destination.with_file_name(staging.file_name().unwrap_or_default());
+        let name = destination.with_file_name(staging);
         let display = posix_path::absolute_path(&name).unwrap_or(name);
         file_error(e, Some(&display), Some(destination))
     })
@@ -396,49 +494,59 @@ impl Exporter {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent).map_err(|e| path_error(e, parent))?;
-        // Resolve symlinks before mkdtemp's lexical abspath can collapse "..".
-        let resolved = parent.canonicalize().map_err(|e| path_error(e, parent))?;
+        let parent_fd = fs::File::options()
+            .read(true)
+            .custom_flags(agiw_posix_sys::O_DIRECTORY)
+            .open(parent)
+            .map_err(|e| path_error(e, parent))?;
         let prefix = format!(
             ".{}.",
             destination
                 .file_name()
-                .unwrap_or_default()
+                .ok_or(io::ErrorKind::InvalidInput)?
                 .to_string_lossy()
         );
-        let staging = urandom::mkdtemp_in(&prefix, &resolved)
-            .map_err(|(error, path)| path_error(error, path.as_deref().unwrap_or(parent)))?;
-        let directory = fs::File::options()
-            .read(true)
-            .custom_flags(agiw_posix_sys::O_DIRECTORY | agiw_posix_sys::O_NOFOLLOW)
-            .open(&staging)
-            .map_err(|e| path_error(e, &staging))?;
-        let opened = directory.metadata().map_err(|e| path_error(e, &staging))?;
+        let (path, ()) = urandom::temporary(parent, &prefix, 20, |p| {
+            peer_feed::mkdir_at(&parent_fd, p.file_name().unwrap())
+        })
+        .map_err(|error| match error {
+            urandom::TempError::Entropy(e) => file_error(e, None, None),
+            urandom::TempError::Create(path, e) => path_error(e, &path),
+            urandom::TempError::Exhausted => {
+                io::Error::other("No usable temporary directory name found")
+            }
+        })?;
+        let name = path.file_name().unwrap();
+        let directory = openat_read(&parent_fd, name, true).map_err(|e| path_error(e, &path))?;
+        let opened = identity(&directory)?;
+        let mut staging = Staging::new(directory);
         let verify = || {
-            if same_entry(&staging, &opened)? {
+            if same_entry(&parent_fd, name, opened)? {
                 Ok(())
             } else {
                 Err(io::Error::other("Staging directory changed"))
             }
         };
-        let publish = || -> io::Result<String> {
-            let digest = self.write_bundle(root, &staging, &rows, &head, &status, |path| {
+        let result = (|| -> io::Result<String> {
+            let digest = self.write_bundle(root, &mut staging, &rows, &head, &status, |path| {
                 let bytes = read(path)?;
                 verify()?;
                 Ok(bytes)
             })?;
-            if parent.canonicalize().map_err(|e| path_error(e, parent))? != resolved {
+            let current = parent.metadata().map_err(|e| path_error(e, parent))?;
+            if (current.dev(), current.ino()) != identity(&parent_fd)? {
                 return Err(io::Error::other("Destination parent changed"));
             }
             require_absent(destination)?;
+            staging.verify()?;
             verify()?;
-            publish_bundle(&staging, destination)?;
+            publish_bundle(&parent_fd, name, destination)?;
             Ok(digest)
-        };
-        let result = publish();
-        if result.is_err() && same_entry(&staging, &opened)? {
-            clear_staging(&directory).map_err(|e| path_error(e, &staging))?;
-            if same_entry(&staging, &opened)? {
-                fs::remove_dir(&staging).map_err(|e| path_error(e, &staging))?;
+        })();
+        if result.is_err() && same_entry(&parent_fd, name, opened)? {
+            staging.cleanup()?;
+            if same_entry(&parent_fd, name, opened)? {
+                let _ = at::rmdir_at(&parent_fd, name);
             }
         }
         let digest = result?;
@@ -455,23 +563,18 @@ impl Exporter {
     fn write_bundle(
         &self,
         root: &Path,
-        staging: &Path,
+        staging: &mut Staging,
         rows: &[(String, String)],
         head: &str,
         status: &str,
         read: impl Fn(&Path) -> io::Result<Vec<u8>>,
     ) -> io::Result<String> {
-        let payload = staging.join("payload");
         let mut lines = Vec::new();
         for (source, archived) in rows {
-            lines.push(copy_input(root, &payload, source, archived, &read)?);
+            lines.push(copy_input(root, staging, source, archived, &read)?);
         }
         lines.sort();
-        write_file(
-            &staging.join("manifest.sha256"),
-            lines.join("\n") + "\n",
-            None,
-        )?;
+        staging.write_file(Path::new("manifest.sha256"), lines.join("\n") + "\n", None)?;
         let revision = if head.is_empty() {
             "not a git checkout"
         } else {
@@ -479,23 +582,31 @@ impl Exporter {
         };
         let dirty = !status.is_empty();
         let state = if dirty { "yes" } else { "no" };
-        write_file(
-            &staging.join("PROVENANCE.txt"),
+        staging.write_file(
+            Path::new("PROVENANCE.txt"),
             format!("AGIW build-input bundle\nhead: {revision}\ndirty: {state}\n{NOTES}"),
             None,
         )?;
         if dirty {
-            write_file(&staging.join("GIT-STATUS.txt"), format!("{status}\n"), None)?;
+            staging.write_file(Path::new("GIT-STATUS.txt"), format!("{status}\n"), None)?;
         }
-        let archive = staging.join("agiw-build-inputs.tar");
-        tar::write(staging, &archive, &self.names).map_err(|e| file_error(e, None, None))?;
-        sha256(&archive).map_err(|e| path_error(e, &archive))
+        let archive = Path::new("agiw-build-inputs.tar");
+        tar::write(staging, archive, &self.names).map_err(|e| file_error(e, None, None))?;
+        hash::hexdigest_reader(staging.open(archive)?)
     }
 
     // export-build-inputs.py: def main()
     pub fn main(&self, argv: &[String], root: &Path) -> (u8, String, String) {
         let name = posix_path::pure(argv.first().map_or(DEFAULT_DESTINATION, String::as_str));
-        match self.export(root, Path::new(&name), |path| fs::read(path)) {
+        let directory = fs::File::open(root);
+        match self.export(root, Path::new(&name), |path| {
+            let directory = directory.as_ref().map_err(|e| io::Error::from(e.kind()))?;
+            read_input(
+                directory,
+                path.strip_prefix(root)
+                    .map_err(|_| io::ErrorKind::InvalidInput)?,
+            )
+        }) {
             Ok(out) => (0, out, String::new()),
             Err(error) => (1, String::new(), format!("{error}\n")),
         }

@@ -4,7 +4,7 @@ use crate::json::{text::utf8_with_message, PyStr};
 use crate::python_casefold::casefold;
 use crate::python_str::{fs_text, fsdecode, repr, splitlines, universal_newlines, utf8_decode};
 use crate::{posix_path, sha256, urandom};
-use agiw_posix_sys::peer_feed;
+use agiw_posix_sys::{at, openat_read, peer_feed};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -14,66 +14,66 @@ use std::path::Path;
 
 pub const SUM_NAME: &str = "SHA256SUMS.txt";
 
-// make_sha256sums.py: def _same_sum_file(folder, path)
-fn same_sum_file(folder: &Path, name: &OsStr) -> io::Result<bool> {
-    if name == SUM_NAME {
-        return Ok(true);
-    }
-    let Some(text) = name.to_str() else {
-        return Ok(false);
-    };
-    if casefold(text) != casefold(SUM_NAME) {
-        return Ok(false);
-    }
-    // On a case-sensitive volume even hard links can be distinct entries.
-    let mut canonical = false;
-    let mut variant = false;
-    for entry in fs::read_dir(folder).map_err(|e| file_error(e, Some(folder), None))? {
-        let listed = entry?.file_name();
-        canonical |= listed == SUM_NAME;
-        variant |= listed == name;
-        if canonical && variant {
-            return Ok(false);
-        }
-    }
-    // Do not follow a dangling link when comparing the two spellings.
-    let stat = |name: &OsStr| match folder.join(name).symlink_metadata() {
-        Ok(meta) => Ok(Some((meta.dev(), meta.ino()))),
+fn entry(directory: &fs::File, name: &OsStr) -> io::Result<Option<peer_feed::EntryInfo>> {
+    match peer_feed::stat_at(directory, name) {
+        Ok(info) => Ok(Some(info)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(file_error(e, Some(&folder.join(name)), None)),
-    };
-    let Some(identity) = stat(name)? else {
-        return Ok(false);
-    };
-    Ok(stat(OsStr::new(SUM_NAME))? == Some(identity))
+        Err(e) => Err(e),
+    }
 }
 
-// make_sha256sums.py: def _files(folder)
-fn files(folder: &Path) -> io::Result<Vec<OsString>> {
+fn files(directory: &fs::File, writing: bool) -> io::Result<Vec<OsString>> {
     let mut found = Vec::new();
-    for entry in fs::read_dir(folder).map_err(|e| file_error(e, Some(folder), None))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let path = entry.path();
-        if same_sum_file(folder, &name)? || path.is_symlink() || !path.is_file() {
+    let listed = at::entries(directory, usize::MAX)?;
+    let target = entry(directory, OsStr::new(SUM_NAME))?;
+    let canonical = listed.iter().any(|n| n == SUM_NAME);
+    for name in listed {
+        if name == SUM_NAME {
             continue;
         }
-        found.push(name);
+        let Some(info) = entry(directory, &name)? else {
+            continue;
+        };
+        if !canonical
+            && name
+                .to_str()
+                .is_some_and(|s| casefold(s) == casefold(SUM_NAME))
+            && target
+                .as_ref()
+                .is_some_and(|t| (t.dev, t.ino) == (info.dev, info.ino))
+        {
+            if writing {
+                return Err(io::Error::other(format!(
+                    "refusing to replace {}: matches {SUM_NAME} on this volume",
+                    name.to_string_lossy()
+                )));
+            }
+            continue;
+        }
+        if info.regular {
+            found.push(name);
+        }
     }
     found.sort_by_cached_key(|name| fsdecode(name));
     Ok(found)
 }
 
-// make_sha256sums.py: def _line(path)
-fn line(folder: &Path, name: &OsStr) -> io::Result<PyStr> {
+fn digest(directory: &fs::File, name: &OsStr) -> io::Result<String> {
+    let file = openat_read(directory, name, false)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    sha256::hexdigest_reader(file)
+}
+
+fn line(directory: &fs::File, name: &OsStr) -> io::Result<PyStr> {
     let text = name.to_string_lossy();
     if splitlines(&text) != [text.as_ref()] {
         return Err(io::Error::other(
             "refusing to write checksums for a file name containing a line break",
         ));
     }
-    let path = folder.join(name);
-    let digest = sha256::hexdigest(&fs::read(&path).map_err(|e| file_error(e, Some(&path), None))?);
+    let digest = digest(directory, name)?;
     Ok(PyStr::from(digest) + "  " + &fsdecode(name) + "\n")
 }
 
@@ -87,23 +87,14 @@ pub(crate) fn write_sums_with(
     folder: &Path,
     write: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    for entry in fs::read_dir(folder).map_err(|e| file_error(e, Some(folder), None))? {
-        let name = entry?.file_name();
-        if name != SUM_NAME && same_sum_file(folder, &name)? {
-            return Err(io::Error::other(format!(
-                "refusing to replace {}: matches {SUM_NAME} on this volume",
-                name.to_string_lossy()
-            )));
-        }
-    }
-    let mut body = PyStr::new();
-    for name in files(folder)? {
-        body.append(&line(folder, &name)?);
-    }
-    // Only the diagnostic uses tempfile's lexical abspath. All operations use
-    // the open folder, including when its spelling contains a symlink and "..".
-    let directory = posix_path::absolute_path(folder).map_err(|(_, msg)| io::Error::other(msg))?;
     let parent = fs::File::open(folder).map_err(|e| file_error(e, Some(folder), None))?;
+    let target_name = OsStr::new(SUM_NAME);
+    let previous = entry(&parent, target_name)?;
+    let mut body = PyStr::new();
+    for name in files(&parent, true)? {
+        body.append(&line(&parent, &name)?);
+    }
+    let directory = posix_path::absolute_path(folder).map_err(|(_, msg)| io::Error::other(msg))?;
     let (mut temporary, mut pin) =
         urandom::temporary(&directory, &format!(".{SUM_NAME}."), 20, |base| {
             let mut name = base
@@ -150,11 +141,33 @@ pub(crate) fn write_sums_with(
         let writer = std::mem::replace(&mut pin, reader);
         peer_feed::finish_write(writer).map_err(|e| file_error(e, None, None))?;
         let target = crate::bundle_nisi::pure_path(&folder.join(SUM_NAME));
+        let current = folder.metadata()?;
+        let original = parent.metadata()?;
+        if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
+            return Err(io::Error::other("Checksum directory changed"));
+        }
+        let refuse = || io::Error::other(format!("refusing to replace {SUM_NAME}"));
+        if let Some(old) = &previous {
+            let current = entry(&parent, target_name)?.ok_or_else(refuse)?;
+            if current.symlink || (old.dev, old.ino) != (current.dev, current.ino) {
+                return Err(refuse());
+            }
+        }
         if !owns_entry()? {
             return Err(io::Error::other("Temporary checksum file changed"));
         }
-        peer_feed::rename_at(&parent, name, OsStr::new(SUM_NAME))
-            .map_err(|e| file_error(e, Some(&temporary), Some(&target)))
+        if previous.is_none() {
+            at::rename_no_replace_at(&parent, name, target_name).map_err(|e| {
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    refuse()
+                } else {
+                    file_error(e, Some(&temporary), Some(&target))
+                }
+            })
+        } else {
+            peer_feed::rename_at(&parent, name, target_name)
+                .map_err(|e| file_error(e, Some(&temporary), Some(&target)))
+        }
     };
     let result = publish();
     if result.is_err() && owns_entry()? {
@@ -170,11 +183,16 @@ pub(crate) fn write_sums_with(
 
 // make_sha256sums.py: def check_sums(folder)
 pub fn check_sums(folder: &Path) -> io::Result<Vec<String>> {
-    let target = folder.join(SUM_NAME);
-    if !target.is_file() {
+    let directory = fs::File::open(folder)?;
+    if !entry(&directory, OsStr::new(SUM_NAME))?.is_some_and(|info| info.regular) {
         return Ok(vec![format!("{SUM_NAME} is missing")]);
     }
-    let decoded = utf8_decode(&fs::read(target)?)
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(
+        &mut openat_read(&directory, OsStr::new(SUM_NAME), false)?,
+        &mut data,
+    )?;
+    let decoded = utf8_decode(&data)
         .map_err(|error| io::Error::other(format!("UnicodeDecodeError: {error}")))?;
     let text = universal_newlines(&decoded);
     if !text.is_empty() && !text.ends_with('\n') {
@@ -206,7 +224,7 @@ pub fn check_sums(folder: &Path) -> io::Result<Vec<String>> {
             listed.push((name, digest));
         }
     }
-    for name in files(folder)? {
+    for name in files(&directory, false)? {
         if !name.to_str().is_some_and(|s| seen.contains(s)) {
             problems.push(format!(
                 "missing from {SUM_NAME}: {}",
@@ -214,11 +232,12 @@ pub fn check_sums(folder: &Path) -> io::Result<Vec<String>> {
             ));
         }
     }
-    for (name, digest) in listed {
-        let path = folder.join(name);
-        if !path.is_file() || path.is_symlink() {
+    for (name, expected) in listed {
+        if name.contains('\0')
+            || !entry(&directory, OsStr::new(name))?.is_some_and(|info| info.regular)
+        {
             problems.push(format!("missing file: {name}"));
-        } else if sha256::hexdigest(&fs::read(path)?) != digest {
+        } else if digest(&directory, OsStr::new(name))? != expected {
             problems.push(format!("checksum mismatch: {name}"));
         }
     }

@@ -33,6 +33,15 @@ def archive_with(paths, texts=None):
 
 
 class WrapperArchiveTests(unittest.TestCase):
+    def test_repeated_unsafe_global_path_is_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shared.tgz"
+            with tarfile.open(path, "w:gz", pax_headers={"path": "../" + "x" * 65536}) as tar:
+                for _ in range(32):
+                    tar.addfile(tarfile.TarInfo("note"))
+            with self.assertRaisesRegex(tarfile.ReadError, "unsafe member names"):
+                check(path)
+
     def test_the_apply_note_hashes_the_adapter(self):
         patch = ROOT / "wrapper-patch"
         digest = hashlib.sha256((patch / "web-edition" / "jaryo-adapt.mjs").read_bytes()).hexdigest()

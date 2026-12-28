@@ -37,7 +37,7 @@ extern "C" {
     fn renameat(from: i32, old: *const c_char, to: i32, new: *const c_char) -> i32;
     #[cfg(target_os = "macos")]
     // scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
-    fn renamex_np(old: *const c_char, new: *const c_char, flags: u32) -> i32;
+    fn renameatx_np(from: i32, old: *const c_char, to: i32, new: *const c_char, flags: u32) -> i32;
     #[cfg(target_os = "linux")]
     // scripts/vendor-sync.py: def rename_no_replace(source: pathlib.Path, target: pathlib.Path)
     fn renameat2(from: i32, old: *const c_char, to: i32, new: *const c_char, flags: u32) -> i32;
@@ -103,23 +103,28 @@ pub fn rename_no_replace(source: &Path, target: &Path) -> io::Result<()> {
         CString::new(source.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let new =
         CString::new(target.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    #[cfg(target_os = "macos")]
+    const AT_FDCWD: i32 = -2;
+    #[cfg(target_os = "linux")]
+    const AT_FDCWD: i32 = -100;
+    rename_exclusive(AT_FDCWD, &old, &new)
+}
+
+pub fn rename_no_replace_at(directory: &File, old: &OsStr, new: &OsStr) -> io::Result<()> {
+    rename_exclusive(directory.as_raw_fd(), &component(old)?, &component(new)?)
+}
+
+fn rename_exclusive(fd: i32, old: &CStr, new: &CStr) -> io::Result<()> {
     status(unsafe {
         #[cfg(target_os = "macos")]
         {
             const RENAME_EXCL: u32 = 4;
-            renamex_np(old.as_ptr(), new.as_ptr(), RENAME_EXCL)
+            renameatx_np(fd, old.as_ptr(), fd, new.as_ptr(), RENAME_EXCL)
         }
         #[cfg(target_os = "linux")]
         {
-            const AT_FDCWD: i32 = -100;
             const RENAME_NOREPLACE: u32 = 1;
-            renameat2(
-                AT_FDCWD,
-                old.as_ptr(),
-                AT_FDCWD,
-                new.as_ptr(),
-                RENAME_NOREPLACE,
-            )
+            renameat2(fd, old.as_ptr(), fd, new.as_ptr(), RENAME_NOREPLACE)
         }
     })
 }

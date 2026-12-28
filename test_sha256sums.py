@@ -17,6 +17,75 @@ SCRIPT = ROOT / "scripts" / "make_sha256sums.py"
 
 
 class Sha256SumsTest(unittest.TestCase):
+    def test_late_manifest_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            target = folder / make_sha256sums.SUM_NAME
+            (folder / "file").write_bytes(b"data")
+            original = hashlib.sha256
+
+            def late_manifest(*args):
+                target.write_bytes(b"keep")
+                return original(*args)
+
+            with patch.object(hashlib, "sha256", late_manifest):
+                with self.assertRaisesRegex(SystemExit, "refusing to replace"):
+                    make_sha256sums.write_sums(folder)
+            self.assertEqual(target.read_bytes(), b"keep")
+            self.assertEqual(sorted(os.listdir(folder)), [target.name, "file"])
+
+    def test_directory_swap_during_hash_does_not_redirect_publication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "release"
+            moved = root / "moved"
+            other = root / "other"
+            folder.mkdir()
+            other.mkdir()
+            (folder / "file").write_bytes(b"data")
+            original = hashlib.sha256
+
+            def swap(*args):
+                folder.rename(moved)
+                folder.symlink_to(other)
+                return original(*args)
+
+            with patch.object(hashlib, "sha256", swap):
+                with self.assertRaisesRegex(SystemExit, "Checksum directory changed"):
+                    make_sha256sums.write_sums(folder)
+            self.assertEqual(os.listdir(other), [])
+            self.assertEqual(os.listdir(moved), ["file"])
+
+    def test_replaced_temporary_file_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            sentinel = folder / "sentinel"
+            sentinel.write_bytes(b"keep")
+            sentinel.chmod(0o600)
+            chmod, fchmod = os.chmod, os.fchmod
+
+            def swap(file, mode, **kwargs):
+                staged = next(folder.glob(".SHA256SUMS.txt.*.tmp"))
+                staged.unlink()
+                staged.symlink_to(sentinel)
+                return (fchmod if isinstance(file, int) else chmod)(file, mode, **kwargs)
+
+            with patch.object(os, "chmod", swap), patch.object(os, "fchmod", swap):
+                with self.assertRaisesRegex(SystemExit, "Temporary checksum file changed"):
+                    make_sha256sums.write_sums(folder)
+            self.assertEqual(sentinel.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(next(folder.glob(".SHA256SUMS.txt.*.tmp")).readlink(), sentinel)
+            self.assertFalse((folder / make_sha256sums.SUM_NAME).exists())
+
+    def test_canonical_link_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            target = folder / make_sha256sums.SUM_NAME
+            target.symlink_to("absent")
+            with self.assertRaisesRegex(SystemExit, "refusing to replace"):
+                make_sha256sums.write_sums(folder)
+            self.assertTrue(target.is_symlink())
+
     def test_write_and_check_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)

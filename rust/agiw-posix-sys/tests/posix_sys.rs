@@ -375,3 +375,32 @@ fn observing_exit_keeps_pid_until_wait() {
         );
     }
 }
+
+#[test]
+fn exclusive_rename_stays_in_the_open_directory() {
+    use agiw_posix_sys::at::rename_no_replace_at;
+    use std::fs;
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir().join(format!("agiw-publish-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let parent = base.join("parent");
+    let moved = base.join("moved");
+    fs::create_dir(&parent).unwrap();
+    let directory = fs::File::open(&parent).unwrap();
+    fs::write(parent.join("stage"), b"original").unwrap();
+    fs::rename(&parent, &moved).unwrap();
+    fs::create_dir(&parent).unwrap();
+    fs::write(parent.join("stage"), b"other").unwrap();
+    fs::write(moved.join("target"), b"keep").unwrap();
+    let publish = || rename_no_replace_at(&directory, "stage".as_ref(), "target".as_ref());
+    assert_eq!(
+        publish().unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(moved.join("target")).unwrap(), b"keep");
+    fs::remove_file(moved.join("target")).unwrap();
+    publish().unwrap();
+    assert_eq!(fs::read(moved.join("target")).unwrap(), b"original");
+    assert_eq!(fs::read(parent.join("stage")).unwrap(), b"other");
+    fs::remove_dir_all(base).unwrap();
+}
