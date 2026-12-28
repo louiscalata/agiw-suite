@@ -162,7 +162,7 @@ fn run(reference: bool, mode: &str, args: &[&str], seed: u64) -> Outcome {
             mode,
         )
     } else {
-        fs::copy(BINARY, &exe).unwrap();
+        program_file::copy_program(BINARY, &exe).unwrap();
         let code = execute(&home, &mut Command::new(&exe), args, mode);
         fs::remove_file(exe).unwrap();
         code
