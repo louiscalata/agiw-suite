@@ -158,6 +158,7 @@ const inRange = (value, low, high) => number(value) && value >= low && value <= 
 const ageText = seconds => `${Math.round(seconds)} s ago`;
 const MEMORY_LEVELS = new Set(['ok', 'watch', 'tight', 'critical']);
 const PRESSURE = /^[a-z]{1,16}$/;
+const PRESSURE_CODES = {1: 'normal', 2: 'warning', 4: 'critical'};
 const GPU_NAME = /^[\x20-\x7e]{1,64}$/;
 const reasonText = value => typeof value === 'string' && /^[\x20-\x7e]{1,160}$/.test(value) ? value : null;
 /** Age of a reading from an epoch time, or a reason it cannot be read. */
@@ -177,7 +178,8 @@ function memoryGroup(snapshot, fresh, now) {
   if (!MEMORY_LEVELS.has(block.level)) return fail(reasonText(list0(block.reasons)) || 'memory level unknown');
   const clock = readingAge(block.sampledAt, now, 10);
   if (clock.why) return fail(clock.why);
-  const available = percent(block.availablePercent), pressure = typeof block.pressure === 'string' && PRESSURE.test(block.pressure) ? block.pressure : null;
+  const available = percent(block.availablePercent), pressure = typeof block.pressure === 'string' && PRESSURE.test(block.pressure) ? block.pressure
+    : Object.hasOwn(PRESSURE_CODES, block.pressure) ? PRESSURE_CODES[block.pressure] : null;
   const ram = bytes(block.ramBytes);
   const reading = [available !== null ? `${available}% available` : null, pressure ? `pressure ${pressure}` : null].filter(Boolean).join(' · ');
   return {title: 'This Mac · memory', rows: [['Memory', reading || notMeasured('availability not reported')],
@@ -264,7 +266,7 @@ export function machineCapacity(snapshot, {fresh = false, now = Date.now() / 100
   const groups = [];
   if (snapshot.host === 'windows') groups.push(...pcLocalGroups(snapshot, live, now, sampledAt));
   else if (snapshot.host === 'mac') {
-    groups.push(memoryGroup(snapshot, live, now), macGpuGroup(snapshot, live, now, sampledAt));
+    groups.push(memoryGroup(snapshot, live, now), macGpuGroup(snapshot, live, now, snapshot.sampledAt));
     if (snapshot.windowsWorker !== undefined) groups.push(...pcHeartbeatGroups(snapshot, live && number(snapshot.sampledAt), now, snapshot.sampledAt));
   }
   return [...groups, fleet];

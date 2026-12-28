@@ -44,6 +44,24 @@ test('memory, the Mac GPU and each PC GPU are separate readings with their sourc
   assert.equal(rows(groups[3])['Dedicated memory'], '0.5 of 8.0 GB');
 });
 
+test('a partial overlay does not age the Mac GPU reading twice', () => {
+  for (const delay of [0, 0.8]) {
+    const snapshot = macSnapshot({fullSampledAt: now, sampledAt: now + delay,
+      macGpu: {...macSnapshot().macGpu, ageSeconds: delay}});
+    assert.equal(rows(group(machineCapacity(snapshot, {fresh: true, now: now + 1}), 'This Mac · GPU')).Age, '1 s ago');
+  }
+});
+
+test('numeric macOS pressure codes decode when availability is not reported', () => {
+  const memory = rows(group(machineCapacity(macSnapshot({memory: {level: 'critical', reasons: ['macOS memory pressure: critical'],
+    pressure: 4, availablePercent: null, ramBytes: 16 * GiB, sampledAt: now - 1}}), {fresh: true, now}), 'This Mac · memory'));
+  assert.equal(memory.Memory, 'pressure critical');
+  assert.equal(rows(group(machineCapacity(macSnapshot({memory: {...macSnapshot().memory, pressure: 1}}), {fresh: true, now}), 'This Mac · memory')).Memory,
+    '62% available · pressure normal');
+  assert.equal(rows(group(machineCapacity(macSnapshot({memory: {...macSnapshot().memory, pressure: 2}}), {fresh: true, now}), 'This Mac · memory')).Memory,
+    '62% available · pressure warning');
+});
+
 test('a partial overlay has already aged the worker heartbeat', () => {
   const snapshot = macSnapshot({fullSampledAt: now, sampledAt: now + 0.8,
     windowsWorker: {...macSnapshot().windowsWorker, ageSeconds: 59.8}});

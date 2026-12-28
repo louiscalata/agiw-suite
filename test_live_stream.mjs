@@ -71,6 +71,20 @@ for (const kind of ['snapshot', 'inference']) {
   });
 }
 
+test('a backward clock correction accepts a current snapshot after a future baseline', async () => {
+  let time = 3600;
+  const store = createMonitorStore({now: () => time, EventSource: undefined,
+    fetch: async () => ({ok: true, json: async () => snap(time)}),
+    setTimeout: () => 1, clearTimeout() {}});
+  await store.refresh();
+  assert.equal(store.getState().snapshot.sampledAt, 3600);
+  time = 100;
+  await store.refresh();
+  assert.equal(store.getState().snapshot.sampledAt, 100);
+  assert.equal(store.getState().snapshotStatus.fresh, true);
+  store.destroy();
+});
+
 test('a future first stream sample preserves polling until a current sample recovers', async () => {
   const h = harness(); h.store.start({snapshot: true});
   h.sources[0].emit('snapshot', snap(3700));

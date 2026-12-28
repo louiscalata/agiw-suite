@@ -37,6 +37,11 @@ export function localModelCounts(snapshot) {
   const current = row => row.ageSeconds === undefined || (finite(row.ageSeconds) && row.ageSeconds >= 0 && row.ageSeconds <= 3);
   if (Array.isArray(snapshot.sources) && snapshot.sources.some(source => ['lmstudio-api', 'lms-ps'].includes(source?.id)
       && (source.modelsComplete === false || (source.state === 'live' && !current(source))))) return null;
+  // Installed models come from the catalog. A live resident list alone cannot prove the count.
+  if (Array.isArray(snapshot.sources) && (snapshot.host == null || snapshot.host === 'mac')) {
+    const catalog = snapshot.sources.find(source => source?.id === 'lmstudio-api');
+    if (!catalog || catalog.state !== 'live' || catalog.modelsComplete === false || !current(catalog)) return null;
+  }
   const facts = snapshot.fleetState?.facts;
   const fact = Array.isArray(facts) && facts.find(item => item?.scope === 'machine' && item.evidence?.trust === 'local');
   if (fact && (fact.state !== 'reported' || fact.completeness !== 'complete')) return null;
@@ -116,7 +121,9 @@ export function createMonitorStore(options = {}) {
       return 'clock_skew';
     }
     // A late/older response cannot roll back the accepted evidence clock.
-    if (channel.data && at !== null && before !== null && at < before) return 'older';
+    // A previous stamp beyond the future-clock tolerance is not a usable baseline.
+    if (channel.data && at !== null && before !== null && at < before
+        && !(before > time + FUTURE_CLOCK_TOLERANCE_SECONDS)) return 'older';
     channel.collector = diagnostics(data);
     channel.data = data;
     channel.receivedAt = time;
