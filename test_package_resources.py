@@ -95,9 +95,12 @@ class PackageResourceTests(unittest.TestCase):
             self.assertEqual(pilot_data(missing), missing)
 
     def test_installed_fleet_without_preview_pilot(self):
-        section = (REPO / "pyproject.toml").read_text().split("[tool.setuptools.package-data]", 1)[1]
+        setup, section = (REPO / "pyproject.toml").read_text().split("[tool.setuptools.package-data]", 1)
+        modules = ast.literal_eval(re.search(r"^py-modules\s*=\s*(\[[^]]*\])", setup, re.MULTILINE).group(1))
         names = ast.literal_eval(re.search(r"agiw\s*=\s*(\[[^]]*\])", section).group(1))
         with tempfile.TemporaryDirectory() as directory:
+            for module in modules:
+                shutil.copy(REPO / f"{module}.py", directory)
             package = Path(directory) / "agiw"
             package.mkdir()
             for source in (REPO / "agiw").glob("*.py"):
