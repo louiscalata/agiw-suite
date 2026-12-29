@@ -86,13 +86,33 @@ export function assertInstallDest(source, dest) {
   return target;
 }
 
-function pathExists(file) {
-  try { lstatSync(file); return true; }
+function installEntry(file, stat = lstatSync) {
+  try { return stat(file); }
   catch (error) {
-    if (error.code === 'ENOENT') return false;
-    // A parent that is a file is not a free destination.
+    if (error.code === 'ENOENT') return null;
     if (error.code === 'ENOTDIR') throw new Error(`Refusing to install: a parent of ${file} is a file`);
     throw error;
+  }
+}
+
+function checkInstallParents(target, source) {
+  // Windows can report a missing child when its parent is a file.
+  const checked = new Set();
+  function check(dir, file) {
+    if (checked.has(dir)) return;
+    if (dir !== target) check(dirname(dir), file);
+    const entry = installEntry(dir);
+    if (dir === target && entry?.isSymbolicLink() && installEntry(dir, statSync)?.isDirectory()) {
+      assertInstallDest(realpathSync(source), realpathSync(dir));
+    } else if (entry && !entry.isDirectory()) {
+      if (entry.isFile()) throw new Error(`Refusing to install: a parent of ${file} is a file`);
+      throw new Error(`Refusing to install: ${dir} is not a real directory`);
+    }
+    checked.add(dir);
+  }
+  for (const rel of KIT_FILES) {
+    const file = join(target, rel);
+    check(dirname(file), file);
   }
 }
 
@@ -108,9 +128,10 @@ function isKitCopy(target) {
 
 export function installKit(dest, source = here) {
   const target = assertInstallDest(source, dest);
+  checkInstallParents(target, source);
   // Recognise a kit copy by contract.mjs content, not by the file name.
   if (!isKitCopy(target)) {
-    const collisions = KIT_FILES.filter((rel) => pathExists(join(target, rel)));
+    const collisions = KIT_FILES.filter((rel) => installEntry(join(target, rel)));
     if (collisions.length) {
       throw new Error(`Refusing to overwrite existing files: ${collisions.join(', ')}`);
     }
