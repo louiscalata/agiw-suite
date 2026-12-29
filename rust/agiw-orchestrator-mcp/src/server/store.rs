@@ -88,7 +88,6 @@ fn expire_model(row: &mut Value) {
     row.set("loadedInstanceIds", Null);
 }
 
-// server.py: def _read_locked(self)
 fn withdraw_route(data: &mut Value) -> Outcome<()> {
     for component in rows_mut(data, "components") {
         record(component)?;
@@ -112,6 +111,7 @@ fn withdraw_route(data: &mut Value) -> Outcome<()> {
     Ok(())
 }
 
+// server.py: def _read_locked(self)
 pub(crate) fn expire_models(data: &mut Value, now: f64, elapsed: f64) -> Outcome<()> {
     let full = data.get("fullSampledAt").or_else(|| data.get("sampledAt"));
     let expired = elapsed > FULL_SAMPLE_MAX_AGE
