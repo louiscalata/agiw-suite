@@ -508,6 +508,30 @@ fn reports_and_expiry_match_python() {
     let good = parse(
         r#"{"ageSeconds":1,"health":"ok","handsOff":false,"modelsComplete":true,"models":[{"loadedState":"loaded","activity":"generating"},{"loadedState":"inactive"}],"promptTokensPerSecond":0,"generationTokensPerSecond":1.5}"#,
     );
+    let timed = parse(
+        r#"{"ageSeconds":10,"health":"ok","modelsComplete":true,"models":[{"loadedState":"loaded","activity":"idle","slotObservedUnix":1},{"loadedState":"loaded","activity":"busy","slotObservedUnix":0}]}"#,
+    );
+    for at in [15., 15.001] {
+        summary(
+            &mut cases,
+            [
+                host.clone(),
+                Value::string("windows"),
+                timed.clone(),
+                Float(at),
+                trust.clone(),
+                Null,
+                Null,
+            ],
+        );
+        expire(
+            &mut cases,
+            parse(
+                r#"[{"state":"up","platform":"windows","ageSeconds":10,"slotObservedUnix":0,"busyCount":1}]"#,
+            ),
+            Float(at),
+        );
+    }
     for name in ["mac", "macos", "windows", "linux", "unknown"] {
         for level in state::TRUST_LEVELS {
             for age in [

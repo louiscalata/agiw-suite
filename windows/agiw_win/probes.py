@@ -166,6 +166,7 @@ from .probes_status import STATUS_FILE_NAME as STATUS_FILE_NAME
 from .probes_status import STATUS_LOADED_STATES as STATUS_LOADED_STATES
 from .probes_status import STATUS_MAX_BYTES as STATUS_MAX_BYTES
 from .probes_status import _pc_status_components as _pc_status_components
+from .probes_status import _slot_time as _slot_time
 from .probes_status import _snapshot_invalid_lanes as _snapshot_invalid_lanes
 from .probes_status import _snapshot_lane_evidence as _snapshot_lane_evidence
 from .probes_status import _snapshot_machine_evidence as _snapshot_machine_evidence

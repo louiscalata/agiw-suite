@@ -430,7 +430,7 @@ class Collector:
         return {
             **lane,
             "ageSeconds": display_age,
-            "_slot_observed_at": at if lane["status"] in ("idle", "busy") else None,
+            "slotObservedUnix": at if lane["status"] in ("idle", "busy") else None,
             "liveTokensPerSecond": lane.get("liveTokensPerSecond") if age <= 5.0 else None,
         }
 
@@ -649,7 +649,7 @@ class Collector:
         lanes = [self._lane(spec, sampled) for spec in specs]
         observation_times = []
         for lane in lanes:
-            at = lane.pop("_slot_observed_at", None)
+            at = lane.get("slotObservedUnix")
             if at is not None:
                 observation_times.append(at)
             lane["process"] = servers.get(lane["id"])

@@ -162,11 +162,16 @@ def _llama(lane_id, base, now, model):
         except (OSError, ValueError):
             raw_metrics, metrics_code = None, 0
         busy = total = None
-        if code == 200 and isinstance(slots, list):
+        if code == 200 and isinstance(slots, list) and slots:
             if all(isinstance(row, dict) and type(row.get("is_processing")) is bool for row in slots):
                 total = len(slots)
                 busy = sum(1 for row in slots if row.get("is_processing") is True)
-        elif code == 200 and isinstance(slots, dict):
+        elif (
+            code == 200
+            and isinstance(slots, dict)
+            and slots.get("complete") is not False
+            and slots.get("truncated") is not True
+        ):
             busy, total = _number(slots.get("busy")), _number(slots.get("total"))
         metrics["slots_busy"], metrics["slots_total"] = busy, total
         if isinstance(raw_metrics, str):
@@ -228,7 +233,16 @@ def _ollama(base, now):
         models = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(models, list):
             return _lane("mini-ollama", now, reason="loaded models unavailable")
-        names = [row.get("name") for row in models if isinstance(row, dict) and isinstance(row.get("name"), str)]
+        names = []
+        for row in models:
+            if isinstance(row, dict):
+                for key in ("name", "model"):
+                    name = row.get(key)
+                    if isinstance(name, str) and name.strip():
+                        names.append(name)
+                        break
+        if models and not names:
+            return _lane("mini-ollama", now, reason="loaded models unavailable")
         return _lane(
             "mini-ollama",
             now,

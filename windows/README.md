@@ -105,6 +105,11 @@ Publishing writes a temporary file through checked directory handles and renames
 interrupted publish keeps the previous file. The dashboard's **Share publish** source shows the last success and
 any failure.
 
+Status, presence and peer-link files carry the original slot observation time in the optional model
+field `slotObservedUnix` (Unix seconds). The local activity window is 5 seconds. Peer readers allow
+one additional 10-second publication interval before withdrawing activity and busy counts.
+See the [peer contract](../docs/cli.md) for the inventory and compatibility rules.
+
 `peerLinkReader` is a separate observer option, also off by default. When enabled, it reads the pairing
 service's existing local `%LOCALAPPDATA%\AGIW\peer-link\peers.json` and adds `pairedPeers` plus a `peer-link`
 source to the snapshot. Reports expire after 30 s; model evidence also needs a fresh nested report. It reads

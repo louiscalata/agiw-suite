@@ -120,6 +120,11 @@ class ActivityExpiry(unittest.TestCase):
                 }
                 poller.return_value.read.return_value = (1000.0, original)
                 self.assertEqual(collector._lane(safety.FAST, 1005.0)["status"], state)
+                poller.return_value.read.return_value = (1000.003, original)
+                snapshot = {"sampledAt": 1005, "lanes": [collector._lane(safety.FAST, 1005.0)]}
+                for doc in (probes.pc_status(snapshot), probes.peer_presence(snapshot, "pc")):
+                    self.assertEqual(doc["models"][0]["slotObservedUnix"], 1000.003)
+                poller.return_value.read.return_value = (1000.0, original)
                 for age in (5.004, 8, 10, 11):
                     lane = collector._lane(safety.FAST, 1000 + age)
                     self.assertEqual(lane["status"], "slots_unknown")

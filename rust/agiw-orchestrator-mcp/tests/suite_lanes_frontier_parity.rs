@@ -646,6 +646,14 @@ fn codex_discovery_and_activity() {
             .unwrap();
     assert_eq!(lane.get("state"), Some(&s("unknown")));
     check_frontier_files(&mut oracle, "old start, damaged tail");
+    for event in [
+        r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+        r#"{"type":"session_meta","timestamp":"bad"}"#,
+    ] {
+        let undated = json::loads_with_message(event).unwrap();
+        ledger(&session, &[rows[0].clone(), undated], b"", 0);
+        check_frontier_files(&mut oracle, event);
+    }
     for delay in [0, 86_401] {
         ledger(&session, &[], b"{}\n", delay);
         check_frontier_files(&mut oracle, &format!("undated record, delay {delay}"));
@@ -809,6 +817,14 @@ fn incomplete_counts_preserve_rate_limits() {
         ("rate_limits", rate),
     ]);
     check_shared_tail(&mut oracle, &[row], &cut_prefix(), 0);
+    for key in ["status", "status_code"] {
+        let row = Value::object(vec![
+            ("at", Float(NOW)),
+            (key, num(429)),
+            ("retry_after_s", num(60)),
+        ]);
+        check_shared_tail(&mut oracle, &[row], b"", 0);
+    }
 }
 
 #[test]

@@ -161,6 +161,7 @@ class MacPresenceShape(unittest.TestCase):
                         "port": 1235,
                         "expectedModel": "openai/gpt-oss-20b",
                         "servedModel": "gpt-oss-20b",
+                        "slotObservedUnix": now,
                         "slotsBusy": 0,
                         "slotsTotal": 2,
                     }
@@ -193,7 +194,8 @@ class MacPresenceShape(unittest.TestCase):
         self.assertIn("components", mac)
         # The PC also names each model's lane (lane, servedModel, liveTokensPerSecond); the Mac has no lanes.
         self.assertLessEqual(
-            set(pc["models"][0]) - {"lane", "servedModel", "liveTokensPerSecond"}, set(mac["models"][0])
+            set(pc["models"][0]) - {"lane", "servedModel", "liveTokensPerSecond", "slotObservedUnix"},
+            set(mac["models"][0]),
         )
         self.assertEqual(set(mac["gpus"][0]), set(pc["gpus"][0]))
         self.assertEqual((set(mac["memory"]), set(mac["dashboard"])), (set(pc["memory"]), set(pc["dashboard"])))

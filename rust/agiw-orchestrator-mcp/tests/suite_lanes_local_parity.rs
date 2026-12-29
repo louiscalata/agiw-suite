@@ -593,6 +593,17 @@ fn observations() {
                 rng.choice(&[
                     missing.clone(),
                     response(slots.clone()),
+                    response(Array(vec![])),
+                    response(Value::object(vec![
+                        ("complete", Bool(false)),
+                        ("busy", num(0)),
+                        ("total", num(2)),
+                    ])),
+                    response(Value::object(vec![
+                        ("truncated", Bool(true)),
+                        ("busy", num(0)),
+                        ("total", num(2)),
+                    ])),
                     response(Value::object(vec![
                         ("busy", number.clone()),
                         ("total", num(3)),
@@ -614,6 +625,12 @@ fn observations() {
                         Null,
                         Array(vec![]),
                         Array(vec![Value::object(vec![("name", text.clone())]), Null]),
+                        Array(vec![Value::object(vec![
+                            ("name", s(" ")),
+                            ("model", s("m")),
+                        ])]),
+                        Array(vec![Value::object(vec![("model", s("m"))])]),
+                        Array(vec![Null]),
                     ])
                     .clone(),
                 )])),

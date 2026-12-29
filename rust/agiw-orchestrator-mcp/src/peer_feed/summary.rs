@@ -89,7 +89,7 @@ pub fn validate_status(doc: &Value, host: &str, now: f64) -> FeedResult<()> {
 }
 
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
-fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
+fn summarize_models(doc: &Value, now: f64) -> FeedResult<(Value, bool)> {
     let Array(raw) = field(doc, "models") else {
         return Ok((Array(Vec::new()), false));
     };
@@ -137,6 +137,14 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
         }
         if let Some(served) = served_model(field(model, "servedModel")) {
             row.set("servedModel", Value::string(json::text::take(&served, 64)));
+        }
+        if !crate::machine_state::slot_current(model, now) {
+            row.set("activity", Value::string("unknown"));
+            models.push(row);
+            continue;
+        }
+        if let Some(at) = model.get("slotObservedUnix") {
+            row.set("slotObservedUnix", at.clone());
         }
         for key in ["slotsBusy", "slotsTotal"] {
             let value = field(model, key);
@@ -200,7 +208,7 @@ pub fn summary(doc: &Value, via: &str, now: f64, platform: &str) -> FeedResult<V
             "PC observation is dated in the future (clock mismatch)",
         ));
     }
-    let (models, complete) = summarize_models(doc)?;
+    let (models, complete) = summarize_models(doc, now)?;
     let gpus = summarize_gpus(doc)?;
     let memory = field(doc, "memory");
     let mut projected = Object(Vec::new());

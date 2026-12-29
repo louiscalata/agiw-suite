@@ -285,6 +285,16 @@ fn project_models(doc: &Value, out: &mut Value, published: bool) -> Result<(), E
             &["slotsBusy", "slotsTotal", "liveTokensPerSecond"],
             0.0,
         );
+        if let Some(at) = model.get("slotObservedUnix") {
+            row.set(
+                "slotObservedUnix",
+                if machine_state::finite_number(at) {
+                    at.clone()
+                } else {
+                    Value::Null
+                },
+            );
+        }
         rows.push(row);
     }
     out.set("models", Value::Array(rows));
@@ -603,9 +613,8 @@ pub(super) fn lmstudio_status_with(
             if !clean_id(item) {
                 continue;
             }
-            let status = field(item, "status");
             (
-                if matches!(status, Value::Object(_)) {
+                if let Some(status) = item.get("status") {
                     field(status, "value")
                 } else {
                     &Value::string("loaded")
@@ -616,8 +625,12 @@ pub(super) fn lmstudio_status_with(
         let state = match value {
             Value::String(s) if s == "loaded" => "loaded",
             Value::String(s) if s == inactive => "inactive",
-            Value::Object(_) => return Err(Error::new("TYPEERROR", "unhashable type: 'dict'")),
-            Value::Array(_) => return Err(Error::new("TYPEERROR", "unhashable type: 'list'")),
+            Value::Object(_) if lm => {
+                return Err(Error::new("TYPEERROR", "unhashable type: 'dict'"))
+            }
+            Value::Array(_) if lm => {
+                return Err(Error::new("TYPEERROR", "unhashable type: 'list'"))
+            }
             _ => "unknown",
         };
         models.push(Value::object(vec![

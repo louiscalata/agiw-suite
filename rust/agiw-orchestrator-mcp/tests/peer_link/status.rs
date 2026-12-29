@@ -271,6 +271,14 @@ fn projection_and_validation() {
     );
     let projected = project_status(&boundary);
     cases.add("project_status", vec![boundary], projected);
+    for at in [Float(0.), Null, Bool(true), Value::string("bad")] {
+        let mut timed = base.clone();
+        let mut model = parse(r#"{"id":"m","loadedState":"loaded","activity":"idle"}"#);
+        model.set("slotObservedUnix", at);
+        timed.set("models", Array(vec![model]));
+        let projected = project_status(&timed);
+        cases.add("project_status", vec![timed], projected);
+    }
     let mut capped = base;
     capped.set(
         "models",
@@ -489,7 +497,7 @@ fn injected_inventory() {
     cases.inventory(Some(&long), None, 100.);
     cases.inventory(None, Some(&long), 100.);
     let first = r#"{"data":[{"id":"m","state":"not-loaded"},{"id":"skip","type":"embedding"},{"id":"v","state":"loaded","type":"vlm"}]}"#;
-    let second = r#"{"data":[{},{"id":"a","status":{"value":"unloaded"}},{"id":"b"},{"id":"c","status":{}}]}"#;
+    let second = r#"{"data":[{},{"id":"a","status":{"value":"unloaded"}},{"id":"b"},{"id":"c","status":{}},{"id":"d","status":null},{"id":"e","status":"loaded"},{"id":"f","status":{"value":[]}}]}"#;
     let large = " ".repeat(MAX_STATUS_BYTES + 1);
     for (primary, next) in [
         (Some(first), None),

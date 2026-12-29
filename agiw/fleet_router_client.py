@@ -117,6 +117,29 @@ def job_timeout(name, value=None):
     return value
 
 
+def _post_timeout(name, row, body):
+    wait = row.get("job_timeout_s")
+    if wait is not None and "lane_model_timeout_s" not in row:
+        return wait
+    if wait is None:
+        wait = job_timeout(name)
+        lane_timeout = pilot.lane_defaults(name).get("model_timeout_s")
+    else:
+        lane_timeout = row["lane_model_timeout_s"]
+    if not isinstance(body, dict):
+        return wait
+    timeout = body.get("model_timeout_s")
+    if timeout is None:
+        timeout = lane_timeout
+        if timeout is None and body.get("program") == worker_module.fleet_repo_patch.PROGRAM:
+            payload = body.get("payload")
+            timeout = payload.get("timeout_seconds", 600) if isinstance(payload, dict) else 600
+    try:
+        return max(wait, pilot.model_timeout_s(name, timeout) + 60)
+    except pilot.Refused:
+        return wait  # Leave invalid jobs to worker validation.
+
+
 def _response_format(name, value):
     try:
         return pilot.response_format(name, value)
@@ -191,6 +214,8 @@ def load_workers(path):
             "response_format": _response_format(name, row.get("response_format")),
             "request_mode": _request_mode(name, row.get("request_mode")),
         }
+        if row.get("job_timeout_s") is None:
+            workers[name]["lane_model_timeout_s"] = pilot.lane_defaults(name).get("model_timeout_s")
     return workers, config
 
 
@@ -211,7 +236,7 @@ class FleetRouterClient:
         if data is not None:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(row["url"] + path, data=data, headers=headers, method=method)
-        timeout = row.get("job_timeout_s", JOB_TIMEOUT) if method == "POST" else TIMEOUT
+        timeout = _post_timeout(name, row, body) if method == "POST" else TIMEOUT
         with ExitStack() as cleanup:
             if method == "GET":
                 req.cleanup = cleanup

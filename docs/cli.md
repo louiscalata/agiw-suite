@@ -174,6 +174,12 @@ when present. A list alone establishes no count. The LM Studio provider does not
 evidence, so its counts stay null; the Windows observer's presence sets it when every lane is listed with a
 known residency. A complete empty list gives zero. The CLI reads no token rates, so both rate fields stay null.
 
+Windows status and presence models may include `slotObservedUnix`, the slot observation time in Unix
+seconds. The peer link preserves this value. Slot activity, counts and live rates expire after 15 seconds
+(5 seconds of sender freshness plus one 10-second publication interval). A machine's `busyCount` uses
+the oldest loaded slot observation. An invalid or expired timestamp makes activity unknown while
+residency keeps its own 30-second window. Older senders that omit the field retain report-based expiry.
+
 `linkState` describes the local control exchange, separately from machine health:
 
 | Value | Meaning | `status --json` | Human output |

@@ -773,15 +773,19 @@ pub fn codex_from_files(
                 .unwrap_or(&Null)
                 .clone();
             }
+            let event = py_unicode(payload.get("type")).to_lowercase();
+            let task_start = kind == "event_msg" && event == "task_started";
             let Some(t) = timestamp else {
+                if kind == "session_meta" || task_start {
+                    counts_complete = false;
+                }
                 continue;
             };
             times.push(t);
             if kind == "session_meta" {
                 session_start.get_or_insert(t);
             }
-            let event = py_unicode(payload.get("type")).to_lowercase();
-            if kind == "event_msg" && event == "task_started" && t >= cutoff {
+            if task_start && t >= cutoff {
                 task_starts += 1;
             }
             let mut rl = obj
@@ -899,10 +903,14 @@ fn calls_24h(path: &Path, rows: &[Value], now: i64, require_status: bool) -> Val
     }
 }
 
+fn rate_limited(row: &Value) -> bool {
+    is_429(first(row, &["status", "http_status", "status_code"]))
+        || get(row, "outcome") == &s("429")
+}
+
 // suite_lanes_frontier.py: def _rate_fields(row, now)
 pub fn rate_fields(row: &Value, _now: i64) -> Result<(bool, Option<i64>, Option<i64>), Failure> {
-    let limited = is_429(first(row, &["status", "http_status", "status_code"]))
-        || get(row, "outcome") == &s("429");
+    let limited = rate_limited(row);
     let delay = row
         .get("retry_after_s")
         .filter(|v| v.truthy())
@@ -948,11 +956,7 @@ pub fn shared_ledger_state(rows: &[Value], now: i64) -> Result<Option<LedgerStat
     let Some(&(_, mut latest)) = ordered.last() else {
         return Ok(None);
     };
-    if let Some(&(at, row)) = ordered
-        .iter()
-        .rev()
-        .find(|(_, row)| get(row, "outcome") == &s("429") || is_429(get(row, "http_status")))
-    {
+    if let Some(&(at, row)) = ordered.iter().rev().find(|(_, row)| rate_limited(row)) {
         let (_, retry, reset) = rate_fields(row, now)?;
         let success = ordered.iter().rev().find(|(time, record)| {
             get(record, "outcome") == &s("ok") && *time >= reset.unwrap_or(at)

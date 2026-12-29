@@ -270,6 +270,17 @@ def _pc_status_components(raw_components):
     return components
 
 
+def _slot_time(lane, sampled):
+    if lane.get("status") not in ("idle", "busy"):
+        return {}
+    if "slotObservedUnix" in lane:
+        return {"slotObservedUnix": _number(lane["slotObservedUnix"], low=0)}
+    age = _number(lane.get("ageSeconds"), low=0)
+    if age is not None and _number(sampled, low=age) is not None:
+        return {"slotObservedUnix": sampled - age}
+    return {}
+
+
 def pc_status(snapshot: dict[str, Any]) -> dict[str, Any]:
     """llm-lab/status/windows-status.json for the Mac's status reader (schema 1, host windows), built from one
     snapshot. ``id`` is the inventory name the reader expects; the lane alias and served name ride along as
@@ -294,6 +305,7 @@ def pc_status(snapshot: dict[str, Any]) -> dict[str, Any]:
             "slotsBusy": lane.get("slotsBusy"),
             "slotsTotal": lane.get("slotsTotal"),
             "liveTokensPerSecond": lane.get("liveTokensPerSecond"),
+            **_slot_time(lane, snapshot.get("sampledAt")),
         }
         for lane in lanes
         if lane.get("status") != "undeclared"

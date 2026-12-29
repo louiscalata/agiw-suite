@@ -30,6 +30,8 @@ def cli(argv):
 
 # agiw/fleet_router_client.py: def load_workers(path)
 def compare(case):
+    if "timeout_row" in case:
+        return router._post_timeout("dual-gpu-pc", case["timeout_row"], case["job"])
     if "errno" in case:
         import os
         from unittest.mock import patch
