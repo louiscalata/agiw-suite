@@ -204,6 +204,29 @@ test('install refuses destinations below a link to the source before writing', a
   }
 });
 
+test('install distinguishes a case alias of the source from a separate directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-case-'));
+  try {
+    const source = fakeKit(root);
+    const other = join(root, 'Kit');
+    if (existsSync(other)) {
+      for (const [from, to] of [[source, other], [other, source]]) {
+        for (const rel of ['', 'nested', 'demo/one/two']) {
+          assert.throws(() => installKit(join(to, rel), from), /Refusing to install into the kit source/);
+        }
+      }
+      assert.equal(existsSync(join(source, 'nested')), false);
+      assert.equal(existsSync(join(source, 'demo/one')), false);
+    } else {
+      fs.mkdirSync(other);
+      assert.equal(installKit(other, source), other);
+      assert.equal(readFileSync(join(other, 'README.md'), 'utf8'), 'README.md');
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('install keeps new, nested and linked destinations outside the source usable', async () => {
   const root = await mkdtemp(join(tmpdir(), 'jaryo-outside-'));
   try {
@@ -211,7 +234,7 @@ test('install keeps new, nested and linked destinations outside the source usabl
     const folder = join(root, 'kit-other');
     fs.mkdirSync(folder);
     symlinkSync(folder, join(root, 'link'), 'junction');
-    for (const rel of ['fresh', 'several/missing/levels', 'link/child', 'link', 'fresh']) {
+    for (const rel of ['fresh', 'kit2', 'several/missing/levels', 'link/child', 'link', 'fresh']) {
       const dest = join(root, rel);
       assert.equal(installKit(dest, source), dest);
       assert.equal(readFileSync(join(dest, 'README.md'), 'utf8'), 'README.md');

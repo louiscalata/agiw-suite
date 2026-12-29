@@ -1,9 +1,16 @@
 use super::*;
+use agiw_orchestrator_mcp::eci_fast_check_adapter::{PARSE_VERSION, SCORER_ID};
 
 #[path = "discovery.rs"]
 mod discovery;
 
 const MODEL: &str = "fixture-model";
+
+#[test]
+fn screening_versions() {
+    assert_eq!(SCORER_ID, "fast-check-screening-final-v4");
+    assert_eq!(PARSE_VERSION, "fast-check-parse-v4");
+}
 
 #[derive(Debug)]
 struct GateError {
@@ -79,8 +86,8 @@ impl Replay<'_> {
             count(ctx).min(16384)
         };
         Value::object(vec![
-            ("scorer_id", s("fast-check-screening-final-v3")),
-            ("parse_version", s("fast-check-parse-v3")),
+            ("scorer_id", s(SCORER_ID)),
+            ("parse_version", s(PARSE_VERSION)),
             ("prompt_template_id", s("fast-check-question-choices-v2")),
             ("prompt_template_version", s("fast-check-template-v2")),
             ("prompt_template", template),

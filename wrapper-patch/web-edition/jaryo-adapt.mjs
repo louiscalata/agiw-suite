@@ -419,7 +419,10 @@ export function adaptEdition(rules, upstream) {
       edit: { 'import:./fleet-state.mjs': [["from './fleet-state.mjs'", "from '/fleet-state.mjs'"]] },
     };
   }
-  if (!rules.js['fleet-state.mjs']) rules.js['fleet-state.mjs'] = { stripComments: true };
+  if (!rules.js['fleet-state.mjs']) rules.js['fleet-state.mjs'] = { stripComments: true, replace: {} };
+  ensureReplace(rules.js['fleet-state.mjs'], maps.get('fleet-state.mjs'), 'function:localBusyCount',
+    '871a27bc03072df0191336dbaf9363118777dc8f916b0bc507defa2f34fe43db',
+    'export function localBusyCount(snapshot, machine) { return machine?.busyCount; }');
   const layout = rules.js['map-layout.mjs'];
   const layoutMap = maps.get('map-layout.mjs');
   for (const key of [

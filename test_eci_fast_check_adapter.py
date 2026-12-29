@@ -277,6 +277,26 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(first["plan"], second["plan"])
             self.assertEqual(first["benchmarks"][0]["observations"], second["benchmarks"][0]["observations"])
 
+    def test_previous_scoring_rules_cannot_resume_or_supply_a_baseline(self):
+        with tempfile.TemporaryDirectory() as directory, Stub() as stub:
+            sample = self.sample(directory)
+            output = Path(directory) / "out"
+            with patch.multiple(
+                adapter, SCORER_ID="fast-check-screening-final-v3", PARSE_VERSION="fast-check-parse-v3"
+            ):
+                old = self.run_fixture(stub, [sample], output)
+            checkpoint = output / "checkpoint.jsonl"
+            original = checkpoint.read_bytes()
+            posts = len(stub.posts)
+            with self.assertRaisesRegex(fast.ValidationError, "checkpoint.*settings mismatch"):
+                self.run_fixture(stub, [sample], output)
+            self.assertEqual(len(stub.posts), posts)
+            self.assertEqual(checkpoint.read_bytes(), original)
+            self.assertEqual(fast.load(output / "result.json"), old)
+            current = self.run_fixture(stub, [sample], Path(directory) / "current")
+            with self.assertRaisesRegex(fast.ValidationError, "baseline.*settings mismatch"):
+                fast.pair_verdict(current, old)
+
     def test_interrupted_resume_reuses_fsynced_prefix(self):
         with self.tempdir() as directory, Stub() as stub:
             sample = self.sample(directory)
