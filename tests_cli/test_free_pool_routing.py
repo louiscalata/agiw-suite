@@ -1,3 +1,4 @@
+import ctypes
 import http.client
 import io
 import json
@@ -12,7 +13,7 @@ from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib import error as urlerror
 
 from agiw import free_pool_call as fpc
@@ -250,6 +251,57 @@ class GuardTests(RoutingBase):
             self.assertTrue(Path(lock.path).exists())
             self.assertGreater(os.path.getmtime(lock.path), time.time() - 5)
 
+    def test_windows_plan_lock_stamps_only_the_held_handle(self):
+        lock = fpc._Lock(self.root)
+        handle = 2**33 + 7
+        crt = Mock()
+        crt.get_osfhandle.return_value = handle
+        kernel = Mock()
+        with (
+            patch.object(os, "name", "nt"),
+            patch.object(os, "supports_fd", os.supports_fd - {os.utime}),
+            patch.object(os, "utime", side_effect=TypeError("utime requires a path")),
+            patch.dict("sys.modules", msvcrt=crt),
+            patch.object(ctypes, "windll", create=True, kernel32=kernel),
+        ):
+            with lock:
+                fd = lock.fd
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertEqual(crt.get_osfhandle.call_count, 2)
+        self.assertEqual(kernel.SetFileTime.call_count, 2)
+        stamps = []
+        for call in kernel.SetFileTime.call_args_list:
+            target, _, _, modified = call.args
+            self.assertEqual(target.value, handle)
+            stamps.append(ctypes.cast(modified, ctypes.POINTER(ctypes.c_uint64)).contents.value)
+        self.assertAlmostEqual((stamps[0] - stamps[1]) / 10_000_000, time.time(), delta=5)
+        self.assertEqual(stamps[1], 116444736000000000)
+
+    def test_plan_lock_closes_on_interrupted_entry(self):
+        lock = fpc._Lock(self.root, wait_s=0)
+        with patch.object(fpc, "_lock_matches_path", side_effect=KeyboardInterrupt) as check:
+            with self.assertRaises(KeyboardInterrupt), lock:
+                self.fail("lock acquired")
+        with self.assertRaises(OSError):
+            os.fstat(check.call_args.args[0])
+        self.assertIsNone(lock.fd)
+        with fpc._Lock(self.root, wait_s=0):
+            pass
+
+    def test_lock_stamp_failure_closes_and_refuses_before_post(self):
+        for failure in ([OSError()], [None, OSError()]):
+            with (
+                self.subTest(stage="entry" if len(failure) == 1 else "exit"),
+                patch.object(fpc, "_stamp_lock", side_effect=failure) as stamp,
+                patch.object(fpc, "post") as post,
+            ):
+                code, out = self.run_cli(*self.real("--kind", "docs_text"))
+                self.assertEqual((code, out["refused"]), (fpc.EXIT_USAGE, "INPUT_UNAVAILABLE"))
+                post.assert_not_called()
+                with self.assertRaises(OSError):
+                    os.fstat(stamp.call_args.args[0])
+
     def test_replaced_plan_lock_does_not_admit_two_holders(self):
         holder = fpc._Lock(self.root, wait_s=1)
         holder.__enter__()
@@ -262,7 +314,16 @@ class GuardTests(RoutingBase):
                 pass
             Path(holder.path).touch()
 
-        replace()
+        try:
+            replace()
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32:
+                raise
+            # Windows denies removal while the lock is open.
+            with self.assertRaises(fpc.Refused) as caught, fpc._Lock(self.root, wait_s=0):
+                self.fail("two holders")
+            self.assertEqual(caught.exception.code, "LEDGER_LOCK_BUSY")
+            return
         opened, resume = threading.Event(), threading.Event()
         held, waiter_b = [], fpc._Lock(self.root, wait_s=5)
         waiter_c = fpc._Lock(self.root, wait_s=1)
@@ -929,10 +990,28 @@ class GateTests(RoutingBase):
         with patch.dict(os.environ, {"CODEX_API_FREE_POOL_ENV": str(env_path)}, clear=True):
             self.assertEqual(fpc.load_api_key({}), "from-file-value")
 
+    def test_windows_key_loader_discards_descriptor_and_uses_private_fallback(self):
+        with (
+            patch.dict(os.environ, {"OPENAI_FREE_POOL_KEY_FD": "77"}, clear=True),
+            patch.object(os, "name", "nt"),
+            patch.object(os, "read") as read,
+            patch.object(os, "close") as close,
+            patch.object(fpc, "_read_env_file", return_value=FAKE_KEY) as fallback,
+        ):
+            self.assertEqual(fpc.load_api_key({"key_env_file": "fixture"}), FAKE_KEY)
+            self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
+        fallback.assert_called_once_with("fixture")
+        read.assert_not_called()
+        close.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "Windows does not inherit free-pool pipe descriptors")
     def test_key_loader_reads_inherited_descriptor_once_then_falls_back(self):
-        env_path = self.root / "fp.env"
-        env_path.write_text('OPENAI_FREE_POOL_API_KEY="from-file-value"\n', encoding="utf-8")
-        os.chmod(env_path, 0o600)
+        env_path = self.root / "fixture"
+        fallback = patch.object(
+            fpc, "_read_private_key_file", return_value='OPENAI_FREE_POOL_API_KEY="from-file-value"'
+        )
+        fallback.start()
+        self.addCleanup(fallback.stop)
         read_fd, write_fd = os.pipe()
         try:
             os.write(write_fd, FAKE_KEY.encode("utf-8"))

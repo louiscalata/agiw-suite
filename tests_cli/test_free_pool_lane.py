@@ -334,8 +334,8 @@ class FreePoolLaneTests(unittest.TestCase):
         record = json.loads(Path(script + ".calls.json").read_text(encoding="utf-8"))
         self.assertFalse(record["free_pool_key_in_env"])
         self.assertFalse(record["paid_key_in_env"])
-        self.assertTrue(record["key_fd_present"])
-        self.assertTrue(record["key_fd_matches"])
+        self.assertEqual(record["key_fd_present"], pool.os.name != "nt")
+        self.assertEqual(record["key_fd_matches"], pool.os.name != "nt")
         self.assertFalse(record["key_written_to_disk"])
         self.assertNotIn(FAKE_KEY, json.dumps(record["argv"]))
         self.assertNotIn(FAKE_KEY, json.dumps(receipt))
@@ -350,6 +350,15 @@ class FreePoolLaneTests(unittest.TestCase):
 
 
 class ChildEnvTests(unittest.TestCase):
+    def test_windows_parent_does_not_forward_a_key_or_descriptor(self):
+        host = {"OPENAI_FREE_POOL_API_KEY": FAKE_KEY, "OPENAI_FREE_POOL_KEY_FD": "77"}
+        with patch.object(pool.os, "name", "nt"), patch.object(pool.os, "pipe") as pipe:
+            fd = pool._prepare_key_fd(host)
+            env = pool._child_env_with_key_fd(pool._child_env(environ=host), fd)
+        pipe.assert_not_called()
+        self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", env)
+        self.assertNotIn("OPENAI_FREE_POOL_API_KEY", env)
+
     def test_paid_key_is_never_forwarded(self):
         host = {"PATH": "/bin", "HOME": "/home/fixture", "OPENAI_API_KEY": "paid-fixture"}
         self.assertNotIn("OPENAI_API_KEY", pool._child_env(environ=host))

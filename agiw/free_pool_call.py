@@ -517,6 +517,22 @@ def _lock_matches_path(fd, path):
     return (held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
 
 
+def _stamp_lock(fd, *, released):
+    if os.name != "nt":
+        os.utime(fd, (0, 0) if released else None)
+        return
+
+    import ctypes
+    import msvcrt
+
+    # FILETIME counts 100 ns intervals since 1601. Stay on the locked handle.
+    ticks = 116444736000000000 + (0 if released else time.time_ns() // 100)
+    stamp = ctypes.c_uint64(ticks)
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+    if not ctypes.windll.kernel32.SetFileTime(handle, None, None, ctypes.byref(stamp)):
+        raise ctypes.WinError()
+
+
 class _Lock:
     """Cross-process lock around plan + reservation. The OS releases it if the holder exits."""
 
@@ -528,28 +544,24 @@ class _Lock:
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         deadline = time.monotonic() + self.wait_s
-        self.fd = None
         while True:
-            if self.fd is None:
-                self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
-                _lock_nonblocking(self.fd)
-            except OSError:
-                if time.monotonic() >= deadline:
-                    os.close(self.fd)
-                    self.fd = None
-                    raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
-                time.sleep(0.1)
-                continue
-            if _lock_matches_path(self.fd, self.path):
-                os.utime(self.fd, None)
-                return self
-            try:
-                _unlock_fd(self.fd)
-            except OSError:
-                pass
-            os.close(self.fd)
-            self.fd = None
+                while True:
+                    try:
+                        _lock_nonblocking(fd)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
+                        time.sleep(0.1)
+                if _lock_matches_path(fd, self.path):
+                    _stamp_lock(fd, released=False)
+                    self.fd = fd
+                    return self
+            finally:
+                if self.fd != fd:
+                    os.close(fd)
             if time.monotonic() >= deadline:
                 raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
 
@@ -558,10 +570,7 @@ class _Lock:
             return
         fd, self.fd = self.fd, None
         try:
-            try:
-                os.utime(fd, (0, 0))
-            except OSError:
-                pass
+            _stamp_lock(fd, released=True)
             _unlock_fd(fd)
         finally:
             os.close(fd)
