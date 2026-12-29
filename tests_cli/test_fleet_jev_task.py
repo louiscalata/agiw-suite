@@ -283,6 +283,16 @@ class AnalyzerTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    def test_failed_analyzer_stops_background_writer(self):
+        script = self.root / "analyzer"
+        script.write_text('#!/bin/sh\n(sleep .3; touch "$0.done") >/dev/null 2>&1 &\nexit 7\n')
+        script.chmod(0o700)
+        pre, _ = jev.make_analyzers(str(script), timeout=3)
+        self.assertEqual(pre("x")["errorCode"], "JEV_INVALID_OUTPUT")
+        time.sleep(0.6)
+        self.assertFalse(script.with_suffix(".done").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
     def test_timeout_stops_background_analyzer(self):
         script = self.root / "analyzer"
         script.write_text(

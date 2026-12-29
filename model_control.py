@@ -11,7 +11,6 @@ import math
 import os
 import re
 import selectors
-import signal
 import stat
 import subprocess
 import threading
@@ -286,6 +285,7 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
         operation.register(process)
     output = bytearray()
     selector = None
+    exit_code = None
     deadline = time.monotonic() + timeout
     try:
         selector = selectors.DefaultSelector()
@@ -318,7 +318,9 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
             if remaining <= 0:
                 raise ControlError(504, f"LM Studio {action} timed out after {int(timeout)} seconds.")
             try:
-                exit_code = process.wait(timeout=min(0.1, remaining))
+                exit_code = bounded_child.wait_for_exit(process, min(0.1, remaining))
+                if exit_code == 0:
+                    process.wait(timeout=0)
                 break
             except subprocess.TimeoutExpired:
                 continue
@@ -336,8 +338,7 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
             # the leader: its PGID may now belong to an unrelated process.
             if process.returncode is None:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    if operation is not None:
+                    if bounded_child.kill_group(process, exited=exit_code is not None) and operation is not None:
                         operation.group_signal_sent = True
                 except ProcessLookupError:
                     pass

@@ -472,6 +472,27 @@ fn sibling_invalid_utf8() {
 }
 
 #[test]
+fn failed_analyzer_stops_background_writer() {
+    let tmp = l18::Temp(urandom::mkdtemp("analyzer-exit-").unwrap());
+    let result = process::run_surrogateescape(
+        &[
+            "/bin/sh".into(),
+            "-c".into(),
+            "(/bin/sleep .3; /usr/bin/touch done) >/dev/null 2>&1 & exit 7".into(),
+        ],
+        Some(&tmp.0),
+        &[],
+        Duration::from_secs(3),
+    );
+    assert!(matches!(
+        result,
+        SurrogateOutcome::Exited { code: Some(7), .. }
+    ));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!tmp.0.join("done").exists());
+}
+
+#[test]
 // fleet_jev_task.py: def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None)
 fn analyzer_bytes() {
     use agiw_orchestrator_mcp::python_str::fsdecode;

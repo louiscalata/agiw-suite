@@ -93,7 +93,10 @@ def _report(document):
         if isinstance(model, dict):
             name = ids.project(model.get("id"), published=True)
             if name is not None:
-                models.append(dict(model, id=name))
+                row = dict(model, id=name)
+                if "servedModel" in row:
+                    row["servedModel"] = pl.served_model(row["servedModel"])
+                models.append(row)
     complete = (
         document.get("loadedListComplete") is True
         and isinstance(raw, list)

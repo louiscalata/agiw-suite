@@ -14,7 +14,6 @@ import re
 import selectors
 import shlex
 import shutil
-import signal
 import socket
 import stat
 import subprocess
@@ -253,6 +252,21 @@ def _router_namespace_initialized() -> bool:
         return False
 
 
+def _read_windows_pipe(fd: int, size: int, remaining: float) -> bytes | None:
+    # Windows selectors only accept sockets.
+    import _winapi
+    import msvcrt
+
+    try:
+        available, _ = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(fd), 0)
+        if available:
+            return os.read(fd, min(available, size))
+    except BrokenPipeError:
+        return b""
+    time.sleep(min(remaining, 0.001))
+    return None
+
+
 def _bounded_command(
     arguments: list[str],
     *,
@@ -281,18 +295,24 @@ def _bounded_command(
     completed = False
     try:
         assert process.stdout is not None
-        selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
+        if os.name != "nt":
+            selector = selectors.DefaultSelector()
+            selector.register(process.stdout, selectors.EVENT_READ)
         while True:
             if cancel is not None and cancel.is_set():
                 raise TimeoutError("process metadata cancelled")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("process metadata timed out")
-            events = selector.select(min(remaining, 0.05))
-            if not events:
+            size = min(4096, limit + 1 - len(output))
+            if selector is None:
+                part = _read_windows_pipe(process.stdout.fileno(), size, remaining)
+                if part is None:
+                    continue
+            elif selector.select(min(remaining, 0.05)):
+                part = os.read(process.stdout.fileno(), size)
+            else:
                 continue
-            part = os.read(process.stdout.fileno(), min(4096, limit + 1 - len(output)))
             if not part:
                 break
             output.extend(part)
@@ -305,13 +325,14 @@ def _bounded_command(
             if remaining <= 0:
                 raise TimeoutError("process metadata timed out")
             try:
-                exit_code = process.wait(timeout=min(0.05, remaining))
+                exit_code = bounded_child.wait_for_exit(process, min(0.05, remaining))
                 break
             except subprocess.TimeoutExpired:
                 continue
         if exit_code not in ok_codes:
             raise OSError("process metadata unavailable")
         result = output.decode("utf-8")
+        process.wait(timeout=0)
         completed = True
         return result
     finally:
@@ -329,7 +350,7 @@ def _bounded_command(
 def _stop_session(process: subprocess.Popen) -> None:
     # A dispatcher can leave a nested reader holding the pipe.
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        bounded_child.kill_group(process)
     except (ProcessLookupError, PermissionError):
         pass
     try:

@@ -172,14 +172,18 @@ fn remaining(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
 
+fn stop_analyzer(child: &Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        if group > 1 {
+            drop(agiw_posix_sys::kill(-group, agiw_posix_sys::SIGKILL));
+        }
+    }
+}
+
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs) TimeoutExpired branch
 fn expire<T: Default>(child: &mut Child, mode: Mode, interrupted: bool) -> Output<T> {
     if matches!(mode, Mode::Analyzer) {
-        if let Ok(group) = i32::try_from(child.id()) {
-            if group > 1 {
-                drop(agiw_posix_sys::kill(-group, agiw_posix_sys::SIGKILL));
-            }
-        }
+        stop_analyzer(child);
     }
     if let Err(error) = child.kill() {
         return Output::NotStarted(error.kind());
@@ -367,7 +371,7 @@ fn capture_child<T: Default>(
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
     let child = &mut *guard;
-    let analyzer =
+    let mut analyzer =
         matches!(mode, Mode::Analyzer).then(|| agiw_posix_sys::AnalyzerGroup::track(child));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Output::NotStarted(ErrorKind::BrokenPipe);
@@ -413,12 +417,23 @@ fn capture_child<T: Default>(
         }
     }
     loop {
-        let status = match child.try_wait() {
+        let poll = if analyzer.is_some() {
+            agiw_posix_sys::peek_exit_code(child).and_then(|code| {
+                let Some(code) = code else { return Ok(None) };
+                if code != 0 {
+                    stop_analyzer(child);
+                }
+                drop(analyzer.take());
+                child.try_wait()
+            })
+        } else {
+            child.try_wait()
+        };
+        let status = match poll {
             Ok(status) => status,
             Err(error) => return Output::NotStarted(error.kind()),
         };
         if let Some(status) = status {
-            drop(analyzer);
             let (Some(stdout), Some(stderr)) = (decode(&bytes), decode(&errors)) else {
                 return Output::Undecodable;
             };

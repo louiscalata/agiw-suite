@@ -82,6 +82,16 @@ pub fn report(document: &Value) -> (Value, Value) {
             if let Some(name) = ids.read(field(model, "id")) {
                 let mut row = model.clone();
                 row.set("id", Value::string(name));
+                let served = field(model, "servedModel");
+                if served
+                    .as_pystr()
+                    .is_some_and(crate::peer_feed::has_path_separator)
+                {
+                    row.set(
+                        "servedModel",
+                        crate::peer_feed::served_model(served).map_or(Value::Null, Value::string),
+                    );
+                }
                 models.push(row);
             }
         }

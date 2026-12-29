@@ -25,7 +25,7 @@ from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 import telemetry
 import telemetry_records
-run_command = retain_session_leader(telemetry._bounded_command)
+run_command = telemetry._bounded_command
 
 def fixture_command(arguments, **kwargs):
     if arguments[:1] == ["/bin/ps"]:
@@ -482,10 +482,7 @@ impl Oracle {
         let mut pipe = oracle_io::Oracle::new(
             Command::new(oracle_io::python())
                 .args(["-I", "-B", "-c"])
-                .arg(format!(
-                    "{}{ORACLE}",
-                    include_str!("unreaped_session.pyfragment")
-                ))
+                .arg(ORACLE)
                 .arg(root)
                 .env("HOME", home.path())
                 .env("TMPDIR", home.path()),

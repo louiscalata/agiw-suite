@@ -41,9 +41,7 @@ import json
 import math
 import os
 import re
-import select
 import selectors
-import signal
 import socket
 import stat
 import subprocess
@@ -417,38 +415,11 @@ class _Cancelled(Exception):
     """The monitor is closing; no more owner actions may begin."""
 
 
-def _wait_for_exit(child: subprocess.Popen, timeout: float) -> None:
-    """Keep the leader unreaped until the last group signal."""
-    if hasattr(os, "waitid"):
-        deadline = time.monotonic() + timeout
-        while True:
-            info = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            if info and info.si_pid:
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(remaining, 0.002))
-    else:
-        # Python 3.9 on macOS has kqueue but no waitid.
-        queue = select.kqueue()
-        try:
-            event = select.kevent(
-                child.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT
-            )
-            events = queue.control([event], 1, timeout)
-            if events and events[0].fflags & select.KQ_NOTE_EXIT:
-                return
-        finally:
-            queue.close()
-    raise subprocess.TimeoutExpired(child.args, timeout)
-
-
 def _kill_private_group(child: subprocess.Popen) -> bool:
     if child.returncode is not None:
         return True
     try:
-        os.killpg(child.pid, signal.SIGKILL)
+        bounded_child.kill_group(child)
         return True
     except ProcessLookupError:
         if child.poll() is not None:
@@ -676,7 +647,7 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, timeout)
-        _wait_for_exit(child, remaining)
+        bounded_child.wait_for_exit(child, remaining)
         _raise_if_cancelled(owner)
     finally:
         # A reader may outlive a successful launcher.
@@ -1151,7 +1122,7 @@ def _start_local_api() -> bool:
             owner.register(child)
             exited = False
             try:
-                _wait_for_exit(child, 20)
+                bounded_child.wait_for_exit(child, 20)
                 exited = True
             finally:
                 group_stopped = owner.unregister(child, stop_group=not exited)

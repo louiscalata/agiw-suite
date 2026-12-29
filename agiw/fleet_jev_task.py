@@ -17,12 +17,17 @@ import atexit
 import json
 import os
 import re
+import selectors
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
+
+import bounded_child
 
 DISABLED = ("", "off", "0", "false")
 DEFAULT_TIMEOUT = 30.0
@@ -161,30 +166,66 @@ def _cleanup(workdir):
         shutil.rmtree(workdir, onerror=retry)
 
 
+def _read_analyzer(proc, timeout):
+    # Drain both pipes without communicate() reaping the group leader.
+    deadline = time.monotonic() + timeout
+    streams = (proc.stdout, proc.stderr)
+    buffers = [bytearray(), bytearray()]
+    with selectors.DefaultSelector() as selector:
+        for stream, data in zip(streams, buffers):
+            selector.register(stream, selectors.EVENT_READ, data)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            for key, _ in selector.select(remaining):
+                chunk = os.read(key.fd, 65536)
+                if chunk:
+                    key.data.extend(chunk)
+                else:
+                    selector.unregister(key.fileobj)
+    code = bounded_child.wait_for_exit(proc, deadline - time.monotonic())
+    if proc.text_mode:
+        buffers = [
+            data.decode(proc.encoding, proc.errors).replace("\r\n", "\n").replace("\r", "\n") for data in buffers
+        ]
+    else:
+        buffers = list(map(bytes, buffers))
+    return code, *buffers
+
+
 def _run_analyzer(argv, *, timeout, **kwargs):
     if os.name != "posix":
         return subprocess.run(argv, timeout=timeout, capture_output=True, check=False, **kwargs)
     with subprocess.Popen(
         argv, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
     ) as proc:
+        active = True
+        lock = threading.Lock()
 
-        def stop(sig=signal.SIGINT):
-            if proc.returncode is None:
-                try:
-                    os.killpg(proc.pid, sig)
-                except ProcessLookupError:
-                    pass
+        def stop():
+            with lock:
+                if active and proc.returncode is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGINT)
+                    except ProcessLookupError:
+                        pass
 
         # The worker can exit on Ctrl-C while a daemon thread is waiting.
+        code = None
         atexit.register(stop)
         try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except BaseException:
-            stop(signal.SIGKILL)
-            raise
+            code, stdout, stderr = _read_analyzer(proc, timeout)
         finally:
+            with lock:
+                active = False
             atexit.unregister(stop)
-        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+            if code != 0:
+                try:
+                    bounded_child.kill_group(proc, exited=code is not None)
+                except ProcessLookupError:
+                    pass
+        return subprocess.CompletedProcess(argv, code, stdout, stderr)
 
 
 def _invoke(bin_path, phase, text, timeout, job_id, pre_id=None):

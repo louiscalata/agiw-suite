@@ -14,10 +14,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Null};
 
-const ORACLE: &str = concat!(
-    include_str!("unreaped_session.pyfragment"),
-    include_str!("nisi_v02.pyfragment")
-);
+const ORACLE: &str = include_str!("nisi_v02.pyfragment");
 const NOW: f64 = 1_790_337_600.0;
 const MODES: &[&str] = &[
     "ok",
@@ -364,9 +361,9 @@ if os.fork():
         time.sleep(.005)
     if mode == "overflow":
         os.write(1, b"xx")
-    os._exit(1)
+    os._exit(0 if mode == "success" else 1)
 assert os.getpgrp() == leader
-if mode == "exit":
+if mode in ("success", "exit"):
     os.close(1)
 lock = open("lock", "w")
 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -426,8 +423,6 @@ fn descendant_alive(home: &Path) -> bool {
 #[test]
 // nisi_v02.py: def _bounded_process(argv, home, timeout, output_limit)
 fn status_group_cleanup_matches_python() {
-    // Use the real Popen.wait here. The batch oracle retains the leader with
-    // WNOWAIT, which leaves Popen.returncode unset even after a completed exit.
     let oracle = r#"
 import json, sys
 from pathlib import Path
@@ -443,6 +438,7 @@ except nisi_v02._InvalidEvidence as exc:
 print(json.dumps([argv, result]))
 "#;
     for (mode, observation) in [
+        ("success", Array(vec![num(0), Array(vec![])])),
         ("exit", Array(vec![num(1), Array(vec![])])),
         ("overflow", s("PROBE_OUTPUT_LIMIT")),
         ("timeout", s("PROBE_TIMEOUT")),
@@ -477,7 +473,11 @@ print(json.dumps([argv, result]))
             "Python observation: {mode}"
         );
         assert_eq!(&actual, expected, "{mode}");
-        assert_eq!(expected_alive, mode == "exit", "Python descendant: {mode}");
+        assert_eq!(
+            expected_alive,
+            mode == "success",
+            "Python descendant: {mode}"
+        );
         assert_eq!(alive, expected_alive, "Rust descendant: {mode}");
     }
 }
