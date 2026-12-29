@@ -495,6 +495,28 @@ class NisiV02ProjectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "NODE_UNAVAILABLE"):
                     nisi_v02._node_binary(None)
 
+    def test_node_trust_reads_dot_dot_after_a_link_as_the_system_does(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            shared = root / "shared"
+            private_mkdir(shared / "sub")
+            for folder in (root, shared):
+                (folder / "node").write_bytes(b"node")
+                (folder / "node").chmod(0o755)
+            (root / "link").symlink_to(shared / "sub")
+            real_lstat = Path.lstat
+
+            def lstat(self):
+                info = real_lstat(self)
+                if Path(self) == shared:
+                    values = list(info)
+                    values[0] = info.st_mode | 0o002
+                    return os.stat_result(values)
+                return info
+
+            with mock.patch.object(Path, "lstat", lstat):
+                self.assertIsNone(nisi_v02._trusted_node(root / "link" / ".." / "node", follow=False))
+
     def test_node_trust_checks_intermediate_links_and_parent_directories(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
