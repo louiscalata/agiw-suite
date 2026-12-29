@@ -44,6 +44,20 @@ fn omitted_models_keep_status_without_counts() {
     assert_eq!(feed.get("modelsComplete"), Some(&Bool(false)));
 }
 
+#[test]
+fn an_incomplete_loaded_list_is_not_a_complete_inventory() {
+    let doc = json::loads_with_message(
+        r#"{
+        "schemaVersion":1,"kind":"agiw-peer","host":"pc","platform":"windows",
+        "health":"ok","observedAt":"2023-11-14T22:13:20Z","loadedListComplete":false,
+        "modelsTotal":1,"models":[{"id":"m","loadedState":"loaded"}]
+    }"#,
+    )
+    .unwrap();
+    let feed = agiw_orchestrator_mcp::peer_feed::summary(&doc, "lan", NOW, "windows").unwrap();
+    assert_eq!(feed.get("modelsComplete"), Some(&Bool(false)));
+}
+
 // agiw/contract.py: def _report(document)
 fn document(i: usize, rng: &mut XorShift64Star) -> Value {
     let producers = [

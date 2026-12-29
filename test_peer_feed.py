@@ -937,6 +937,11 @@ class Share(unittest.TestCase):
 
 
 class Feed(unittest.TestCase):
+    def test_an_incomplete_loaded_list_is_not_a_complete_inventory(self):
+        row = {"id": "m", "loadedState": "loaded", "activity": "idle", "lane": "fast"}
+        doc = presence(models=[row], modelsTotal=1, loadedListComplete=False)
+        self.assertFalse(peer_feed._summary(doc, "share", time.time())["modelsComplete"])
+
     def test_served_model_follows_lane_and_is_cleaned_before_clipping(self):
         for served, expected in (("org/model", "org/model"), ("", ""), ("/" + "a" * 80 + "/foo.gguf", "foo")):
             with self.subTest(served=served):

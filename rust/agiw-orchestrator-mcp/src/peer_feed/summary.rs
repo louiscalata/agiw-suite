@@ -160,6 +160,9 @@ fn summarize_models(doc: &Value, now: f64) -> FeedResult<(Value, bool)> {
     let complete = doc
         .get("modelsComplete")
         .map_or(platform_key(doc) == "platform", |v| v == &Bool(true))
+        && doc
+            .get("loadedListComplete")
+            .is_none_or(|v| v == &Bool(true))
         && !ids.collision
         && models.len() == raw.len()
         && (platform_key(doc) != "platform"
