@@ -41,6 +41,7 @@ import json
 import math
 import os
 import re
+import select
 import selectors
 import signal
 import socket
@@ -416,28 +417,51 @@ class _Cancelled(Exception):
     """The monitor is closing; no more owner actions may begin."""
 
 
+def _wait_for_exit(child: subprocess.Popen, timeout: float) -> None:
+    """Keep the leader unreaped until the last group signal."""
+    if hasattr(os, "waitid"):
+        deadline = time.monotonic() + timeout
+        while True:
+            info = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if info and info.si_pid:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 0.002))
+    else:
+        # Python 3.9 on macOS has kqueue but no waitid.
+        queue = select.kqueue()
+        try:
+            event = select.kevent(
+                child.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT
+            )
+            events = queue.control([event], 1, timeout)
+            if events and events[0].fflags & select.KQ_NOTE_EXIT:
+                return
+        finally:
+            queue.close()
+    raise subprocess.TimeoutExpired(child.args, timeout)
+
+
 def _kill_private_group(child: subprocess.Popen) -> bool:
-    # Every tracked command creates a new session, with its PID as the group ID.
+    if child.returncode is not None:
+        return True
     try:
         os.killpg(child.pid, signal.SIGKILL)
         return True
     except ProcessLookupError:
         if child.poll() is not None:
             return True
-    except PermissionError:
-        # macOS returns EPERM for a group whose only member is the already
-        # killed, unreaped leader. Reap it (bounded), then recheck the group.
-        try:
-            child.wait(timeout=0.2)
-        except subprocess.TimeoutExpired:
-            pass
-        if child.poll() is not None:
+    except PermissionError as err:
+        # macOS reports EPERM for a lone zombie. Probe only for existence after reap.
+        if err.errno == errno.EPERM:
             try:
-                os.killpg(child.pid, signal.SIGKILL)
-                return True
+                child.wait(timeout=0.2)
+                os.kill(-child.pid, 0)
             except ProcessLookupError:
                 return True
-            except OSError:
+            except (subprocess.TimeoutExpired, OSError):
                 pass
     except OSError:
         pass
@@ -457,21 +481,29 @@ class _OwnerChildren:
         self.cancelled = threading.Event()
         self._lock = threading.Lock()
         self._children: dict[int, subprocess.Popen] = {}
+        self._stopped: dict[int, bool] = {}
         self.signal_failed = False
+
+    def _stop(self, child: subprocess.Popen) -> None:
+        if child.pid not in self._stopped:
+            self._stopped[child.pid] = _kill_private_group(child)
+            if not self._stopped[child.pid]:
+                self.signal_failed = True
 
     def register(self, child: subprocess.Popen) -> None:
         with self._lock:
             self._children[child.pid] = child
             # Cancellation can win between Popen returning and registration.
             # In that case the new child must be killed before its caller runs.
-            if self.cancelled.is_set() and not _kill_private_group(child):
-                self.signal_failed = True
+            if self.cancelled.is_set():
+                self._stop(child)
 
-    def unregister(self, child: subprocess.Popen, *, cleanup_ok: bool = True) -> None:
+    def unregister(self, child: subprocess.Popen, *, stop_group: bool = False) -> bool:
         with self._lock:
-            if not cleanup_ok:
-                self.signal_failed = True
             self._children.pop(child.pid, None)
+            if stop_group:
+                self._stop(child)
+            return self._stopped.pop(child.pid, True)
 
     def cancel(self) -> bool:
         self.cancelled.set()
@@ -479,8 +511,7 @@ class _OwnerChildren:
             # Keep registration/unregistration ordered with each signal so a
             # completed child cannot leave the registry before killpg runs.
             for child in self._children.values():
-                if not _kill_private_group(child):
-                    self.signal_failed = True
+                self._stop(child)
             return not self.signal_failed
 
 
@@ -628,7 +659,7 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
                             written += os.write(child.stdin.fileno(), data[written : written + 8192])
                         except BrokenPipeError:
                             input_closed = True
-                        if input_closed or written == len(data) or child.poll() is not None:
+                        if input_closed or written == len(data):
                             selector.unregister(child.stdin)
                             child.stdin.close()
                     else:
@@ -645,16 +676,12 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, timeout)
-        result = CommandResult(child.wait(timeout=remaining), b"".join(chunks))
+        _wait_for_exit(child, remaining)
         _raise_if_cancelled(owner)
-        return result
     finally:
-        # Owner commands can finish after an inner SMB timeout while their
-        # reader remains blocked. The launcher has a private process group, so
-        # clean that group even when its direct child has already exited.
-        group_stopped = False
+        # A reader may outlive a successful launcher.
         try:
-            group_stopped = _kill_private_group(child)
+            group_stopped = owner.unregister(child, stop_group=True) if owner else _kill_private_group(child)
             if child.stdin is not None and not child.stdin.closed:
                 child.stdin.close()
             try:
@@ -664,11 +691,12 @@ def _run_bounded(command: list[str], data: bytes | None, timeout: float) -> Comm
             if child.stdout is not None:
                 child.stdout.close()
         finally:
-            if owner is not None:
-                owner.unregister(child, cleanup_ok=group_stopped)
             bounded_child.finish(child)
         if not group_stopped:
             raise OSError("launcher process group could not be confirmed terminated")
+    if child.returncode is None:
+        raise subprocess.TimeoutExpired(command, timeout)
+    return CommandResult(child.returncode, b"".join(chunks))
 
 
 def _pipe_json(result: CommandResult, limit: int = 65536) -> dict:
@@ -1118,15 +1146,21 @@ def _start_local_api() -> bool:
         close_fds=True,
         start_new_session=True,
     )
-    group_stopped = True
     try:
         if owner is not None:
             owner.register(child)
-        result = child.wait(timeout=20) == 0
+            exited = False
+            try:
+                _wait_for_exit(child, 20)
+                exited = True
+            finally:
+                group_stopped = owner.unregister(child, stop_group=not exited)
+        result = child.wait(timeout=1 if owner else 20) == 0
         _raise_if_cancelled(owner)
         return result
     except subprocess.TimeoutExpired as err:
-        group_stopped = _kill_private_group(child)
+        if owner is None:
+            group_stopped = _kill_private_group(child)
         try:
             child.wait(timeout=1)
         except subprocess.TimeoutExpired:
@@ -1138,8 +1172,6 @@ def _start_local_api() -> bool:
             ) from err
         raise _Stop("needs-action", "LM Studio server start timed out; inspect the local owner state.") from err
     finally:
-        if owner is not None:
-            owner.unregister(child, cleanup_ok=group_stopped)
         bounded_child.finish(child)
 
 

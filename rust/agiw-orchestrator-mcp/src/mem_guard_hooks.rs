@@ -732,7 +732,7 @@ fn match_simple(
                 if depth >= 3 {
                     return Err(VALUE_ERROR);
                 }
-                return match_pass(pair[1], depth + 1, expand, &mut Vec::new());
+                return match_command(pair[1], depth + 1);
             }
         }
         return Ok(None);
@@ -750,7 +750,7 @@ fn match_simple(
             return Err(VALUE_ERROR);
         }
         if base == "eval" {
-            return match_pass(&nested.join(" "), depth + 1, expand, &mut Vec::new());
+            return match_command(&nested.join(" "), depth + 1);
         }
         return match_simple(nested, depth + 1, expand);
     }

@@ -609,6 +609,8 @@ fn published_model_names() {
             "other",
             vec!["m", "other"],
         ),
+        ("llama", "llama.gguf", vec!["llama", "llama.gguf"]),
+        ("foo%bar", "~foo", vec!["foo%bar", "~foo"]),
         ("org/model:tag", "other", vec!["org/model:tag", "other"]),
         ("qwen/q3", "qwen/q3", vec!["qwen/q3", "qwen/q3"]),
         ("unknown", "unknown", vec!["unknown", "unknown"]),

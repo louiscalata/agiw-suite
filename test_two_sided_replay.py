@@ -18,6 +18,7 @@ class TwoSidedReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             baseline = Path(directory)
             for name in (
+                "bounded_child.py",
                 "machine_state.py",
                 "nisi_v02.py",
                 "telemetry.py",
@@ -27,6 +28,8 @@ class TwoSidedReplayTests(unittest.TestCase):
                 "telemetry_windows_evidence.py",
             ):
                 shutil.copyfile(source_root / name, baseline / name)
+            with (baseline / "telemetry.py").open("a", encoding="utf-8") as stream:
+                stream.write("\nassert Path(bounded_child.__file__).parent == Path(__file__).parent\n")
             with (baseline / "telemetry_records.py").open("a", encoding="utf-8") as stream:
                 stream.write("\n\ndef _finite(value):\n    return False\n")
 

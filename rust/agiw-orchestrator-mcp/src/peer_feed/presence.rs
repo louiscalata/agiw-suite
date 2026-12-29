@@ -130,7 +130,14 @@ pub(crate) struct PublicIds {
 
 impl PublicIds {
     pub(crate) fn project(&mut self, source: &Value) -> Option<String> {
-        let name = public_id(source)?;
+        self.record(source, public_id(source)?)
+    }
+
+    pub(crate) fn read(&mut self, source: &Value) -> Option<String> {
+        self.record(source, published_id(source)?)
+    }
+
+    fn record(&mut self, source: &Value, name: String) -> Option<String> {
         let raw = string(source)?;
         self.collision |= self
             .sources
@@ -139,6 +146,29 @@ impl PublicIds {
             != raw;
         Some(name)
     }
+}
+
+pub(crate) fn published_id(value: &Value) -> Option<String> {
+    if strip(string(value)?).is_empty() {
+        return None;
+    }
+    served_model(value)
+}
+
+pub(crate) fn served_model(value: &Value) -> Option<String> {
+    let raw = string(value)?;
+    if !text_isprintable(raw) {
+        return None;
+    }
+    if raw.contains(['/', '\\'])
+        || raw
+            .as_bytes()
+            .windows(3)
+            .any(|w| w.eq_ignore_ascii_case(b"%2f") || w.eq_ignore_ascii_case(b"%5c"))
+    {
+        return public_id(value);
+    }
+    Some(json::text::take(raw, 120))
 }
 
 // peer_feed.py: def public_id(value)
@@ -783,7 +813,7 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
             ("", "observedAt") | ("model ", "loadedState") => {
                 !matches!(value, Float(n) if n.is_nan())
             }
-            ("model ", "id") => public_id(value).as_deref() == value.as_str(),
+            ("model ", "id") => published_id(value).as_deref() == value.as_str(),
             ("model ", "slotsBusy" | "slotsTotal") => {
                 finite_number(value)
                     && crate::mem_guard_common::number(Some(value)).is_some_and(|n| n >= 0.0)

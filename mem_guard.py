@@ -2079,7 +2079,7 @@ def _match_simple(tokens: list[str], depth: int, expand: Optional[_Split]) -> Op
             if arg.startswith("-") and not arg.startswith("--") and "c" in arg:
                 if depth >= 3:
                     raise ValueError("hook command exceeds shell depth limit")
-                return _match_pass(args[index + 1], depth + 1, expand)
+                return _match_command(args[index + 1], depth + 1)
         return None
     # eval re-reads its joined operands as shell text; xargs runs its operands as a command.
     # Both nest like `sh -c` and share its depth limit.
@@ -2093,7 +2093,7 @@ def _match_simple(tokens: list[str], depth: int, expand: Optional[_Split]) -> Op
         if depth >= 3:
             raise ValueError("hook command exceeds shell depth limit")
         if base == "eval":
-            return _match_pass(" ".join(nested), depth + 1, expand)
+            return _match_command(" ".join(nested), depth + 1)
         return _match_simple(nested, depth + 1, expand)
     if base in ("docker", "docker-compose"):
         return _docker_match(base, args)

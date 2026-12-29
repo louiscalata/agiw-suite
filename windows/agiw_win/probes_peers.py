@@ -146,6 +146,8 @@ def peer_link_status_doc(snapshot: dict[str, Any], host: str) -> dict[str, Any]:
 
 def _peer_models(raw_models: Any, legacy: bool = False) -> tuple[list[dict[str, Any]], bool]:
     """Keep a bounded, unique list and distinguish retained rows from a complete inventory."""
+    from peer_link import published_id
+
     if not isinstance(raw_models, list):
         return [], False
     models, seen = [], set()
@@ -159,8 +161,8 @@ def _peer_models(raw_models: Any, legacy: bool = False) -> tuple[list[dict[str, 
             and model.get("host") != "mac"
         ):
             continue
-        model_id = model["id"][:120]
-        if model_id in seen:
+        model_id = published_id(model["id"])
+        if model_id is None or model_id in seen:
             continue
         seen.add(model_id)
         loaded = model.get("loadedState")
@@ -526,7 +528,10 @@ def _peer_link_status(value: Any, host: str, now: float) -> dict[str, Any] | Non
         or len(models) > 32
     ):
         return None
+    from peer_link import PublicIds
+
     rows = []
+    ids = PublicIds()
     for model in models:
         if (
             not isinstance(model, dict)
@@ -537,7 +542,10 @@ def _peer_link_status(value: Any, host: str, now: float) -> dict[str, Any] | Non
             or model.get("host") not in (None, host)
         ):
             return None
-        row = {"id": model["id"][:256], "loadedState": model["loadedState"]}
+        name = ids.project(model["id"], published=True, limit=256)
+        if name is None or ids.collision:
+            return None
+        row = {"id": name, "loadedState": model["loadedState"]}
         if model.get("activity") in ("idle", "busy", "generating", "unknown"):
             row["activity"] = model["activity"]
         rows.append(row)

@@ -126,7 +126,7 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
     rows = []
     for model in (raw_models if isinstance(raw_models, list) else [])[: peer_link.MAX_MODELS]:
         if isinstance(model, dict) and model.get("loadedState") in LOADED_STATES:
-            name = ids.project(model.get("id"))
+            name = ids.project(model.get("id"), published=True)
             if name is not None:
                 rows.append(dict(model, id=name))
     # Distinct lanes can report the same model. Ambiguous rows cannot establish a state.
@@ -162,8 +162,9 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
     for model in doc["models"][: peer_link.MAX_MODELS]:
         row = {"id": str(model["id"])[:256], "loadedState": model["loadedState"]}
         for key in ("activity", "lane", "servedModel"):
-            if _text(model.get(key), 64) is not None:
-                row[key] = _text(model[key], 64)
+            value = peer_link.served_model(model.get(key)) if key == "servedModel" else model.get(key)
+            if _text(value, 64) is not None:
+                row[key] = _text(value, 64)
         for key in ("slotsBusy", "slotsTotal"):
             if _number(model.get(key), 0, 256) is not None and isinstance(model[key], int):
                 row[key] = model[key]
@@ -1083,9 +1084,13 @@ def mac_presence(
         groups.setdefault(key if isinstance(key, str) and key else row["id"], []).append(row)
     models = []
     ids = peer_link.PublicIds()
+
+    def project(source):
+        return ids.record(source, public_id(source))
+
     for key, group in groups.items():
         row = next((item for item in group if item.get("id") == key or item.get("source") == "lmstudio-api"), group[0])
-        model_id = (ids.project(key) if all(item.get("source") == "lms-ps" for item in group) else None) or ids.project(
+        model_id = (project(key) if all(item.get("source") == "lms-ps" for item in group) else None) or project(
             row["id"]
         )
         loaded = [item for item in group if item.get("loaded") is True]

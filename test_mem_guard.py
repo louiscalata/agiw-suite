@@ -1821,11 +1821,19 @@ def hook_payload(tool, **tool_input):
 class HookTests(CliCase):
     def test_printed_command_substitutions(self):
         for command, expected in (
+            ("bash -c '$(echo npm ci)'", ("npm ci", "build")),
+            ('bash -c "$(echo npm ci)"', ("npm ci", "build")),
+            ('eval "$(echo npm ci)"', ("npm ci", "build")),
+            ("bash -c 'eval \"$(echo npm ci)\"'", ("npm ci", "build")),
             ("`echo npm ci`", ("npm ci", "build")),
             ("$(echo 'lms load m')", ("lms load", "model")),
             ("`printf '%s %s' ollama 'run x'`", ("ollama run", "model")),
             (r"true && $(printf 'npm ci\n')", ("npm ci", "build")),
             ("$(echo npm) ci", ("npm ci", "build")),
+            ("echo hello", None),
+            ("echo npm ci", None),
+            ("printf '%s\\n' hello", None),
+            ("bash -c 'echo $(echo npm ci)'", None),
             ('git commit -m "$(echo npm ci)"', None),
             ("echo `echo npm ci`", None),
             ("echo $(printf 'npm ci')", None),

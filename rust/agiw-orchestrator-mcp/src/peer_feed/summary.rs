@@ -97,7 +97,7 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
     let mut rows = Vec::new();
     for model in raw.iter().take(MAX_MODELS) {
         if model_id(model).is_some() {
-            if let Some(id) = ids.project(field(model, "id")) {
+            if let Some(id) = ids.read(field(model, "id")) {
                 rows.push((id, model));
             }
         }
@@ -130,10 +130,13 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
             ("id", Value::string(id)),
             ("loadedState", field(model, "loadedState").clone()),
         ]);
-        for key in ["activity", "lane", "servedModel"] {
+        for key in ["activity", "lane"] {
             if let Some(value) = text(field(model, key), 64) {
                 row.set(key, Value::string(value));
             }
+        }
+        if let Some(served) = served_model(field(model, "servedModel")) {
+            row.set("servedModel", Value::string(json::text::take(&served, 64)));
         }
         for key in ["slotsBusy", "slotsTotal"] {
             let value = field(model, key);

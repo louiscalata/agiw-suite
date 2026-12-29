@@ -40,7 +40,9 @@ def start(*args, **kwargs) -> subprocess.Popen:
                 worker = threading.Thread(target=_reap, name="child-reaper", daemon=True)
                 worker.start()
                 _worker = worker
-        return subprocess.Popen(*args, **kwargs)
+        child = subprocess.Popen(*args, **kwargs)
+        child._agiw_finished = False
+        return child
     except BaseException:
         _slots.release()
         raise
@@ -48,9 +50,12 @@ def start(*args, **kwargs) -> subprocess.Popen:
 
 def finish(child: subprocess.Popen) -> None:
     """Call after the last possible group signal."""
-    if getattr(child, "returncode", None) is not None:
-        _slots.release()
-        return
     with _condition:
+        if child._agiw_finished:
+            return
+        child._agiw_finished = True
+        if getattr(child, "returncode", None) is not None:
+            _slots.release()
+            return
         _pending.append(child)
         _condition.notify()

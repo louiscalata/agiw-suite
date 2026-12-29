@@ -297,6 +297,55 @@ class TelemetryParsingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telemetry._bounded_command(command, merge_stderr=True, limit=4)
 
+    def test_bounded_command_does_not_signal_after_wait(self):
+        for args, error in ((["/usr/bin/false"], OSError), (["/usr/bin/printf", r"\377"], UnicodeDecodeError)):
+            with self.subTest(args=args), mock.patch.object(os, "killpg") as signal_group:
+                with self.assertRaises(error):
+                    telemetry._bounded_command(args)
+                signal_group.assert_not_called()
+
+    def test_bounded_child_finish_once_per_start(self):
+        children = telemetry.bounded_child
+        for running in (False, True):
+            with self.subTest(running=running), children._condition:
+                child = children.start(["/bin/cat"], stdin=subprocess.PIPE)
+                try:
+                    if not running:
+                        child.stdin.close()
+                        child.wait(timeout=2)
+                    children.finish(child)
+                    children.finish(child)
+                    self.assertEqual(children._pending.count(child), int(running))
+                finally:
+                    child.stdin.close()
+                    child.wait(timeout=2)
+
+    def test_exited_leader_pins_group_while_descendant_holds_stdout(self):
+        import online_code_repair
+
+        script = (
+            "import os, sys, time\n"
+            "if os.fork(): os._exit(0)\n"
+            "with open(sys.argv[1], 'w') as marker:\n"
+            "    for _ in range(150):\n"
+            "        marker.write('x'); marker.flush(); time.sleep(.02)\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("metadata", "launcher"):
+                marker = Path(directory) / name
+                command = [sys.executable, "-B", "-c", script, str(marker)]
+                with self.subTest(name=name):
+                    if name == "metadata":
+                        with self.assertRaises(TimeoutError):
+                            telemetry._bounded_command(command, timeout=0.5)
+                    else:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            online_code_repair._run_bounded(command, None, 0.5)
+                    size = marker.stat().st_size
+                    self.assertGreater(size, 0)
+                    time.sleep(0.15)
+                    self.assertEqual(marker.stat().st_size, size)
+
     def test_bounded_command_timeout_stops_nested_reader(self):
         # A timed-out dispatcher must not leave its SMB I/O child alive.
         with tempfile.TemporaryDirectory() as temp:
@@ -458,7 +507,9 @@ class TelemetryParsingTests(unittest.TestCase):
                     self.assertIsNone(mode["active"])
                     self.assertFalse(mode["runCountsComplete"])
                     self.assertEqual(mode["runCounts"]["unresolved"], 0)
-                    self.assertEqual(telemetry._pipeline(now, router)[0]["status"], "unknown")
+                    pipeline = telemetry._pipeline(now, router)[0]
+                    self.assertEqual((pipeline["status"], pipeline["runId"]), ("unknown", "bound-route"))
+                    self.assertEqual(pipeline["pipelines"][0]["status"], "unverified")
                 (root / "active").mkdir(mode=0o700)
                 (root / "locks").mkdir(mode=0o700)
                 lock = root / "locks/bound-route.lock"

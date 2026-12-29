@@ -219,7 +219,7 @@ pub(crate) fn slice_error(value: &Value, end: usize) -> Error {
 }
 
 // peer_link.py: def _project_models(doc, out)
-fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
+fn project_models(doc: &Value, out: &mut Value, published: bool) -> Result<(), Error> {
     let models: &[Value] = match required(doc, "models")? {
         Value::Array(items) => items,
         Value::String(s) if s.is_empty() => &[],
@@ -252,7 +252,12 @@ fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
     let mut rows = Vec::new();
     let mut ids = crate::peer_feed::PublicIds::default();
     for model in models.iter().take(MAX_MODELS) {
-        let id = ids.project(required(model, "id")?);
+        let source = required(model, "id")?;
+        let id = if published {
+            ids.read(source)
+        } else {
+            ids.project(source)
+        };
         if id.is_none() || ids.collision {
             if doc.contains_key("modelsComplete") || text(doc, "kind") == Some("agiw-peer") {
                 out.set("modelsComplete", Value::Bool(false));
@@ -266,10 +271,13 @@ fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
             ("id", Value::string(id)),
             ("loadedState", required(model, "loadedState")?.clone()),
         ]);
-        for key in ["host", "activity", "lane", "servedModel"] {
+        for key in ["host", "activity", "lane"] {
             if let Some(v) = string(model, key, 64) {
                 row.set(key, v)
             }
+        }
+        if let Some(served) = crate::peer_feed::served_model(field(model, "servedModel")) {
+            row.set("servedModel", Value::string(json::text::take(&served, 64)));
         }
         numeric(
             model,
@@ -407,7 +415,7 @@ pub fn project_status(doc: &Value) -> Result<Value, Error> {
     if let Some(flag) = hands_off_flag(field(doc, "handsOff")) {
         out.set("handsOff", Value::Bool(flag))
     }
-    project_models(doc, &mut out)?;
+    project_models(doc, &mut out, true)?;
     project_gpus(doc, &mut out);
     project_memory(doc, &mut out);
     if let Some(v) = string(doc, "version", 32) {
@@ -636,5 +644,7 @@ pub(super) fn lmstudio_status_with(
         doc.set("modelsTotal", Value::integer(total as i128));
         doc.set("loadedListComplete", Value::Bool(complete));
     }
-    Ok(doc)
+    let mut published = doc.clone();
+    project_models(&doc, &mut published, false)?;
+    Ok(published)
 }

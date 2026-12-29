@@ -8,14 +8,14 @@ export const PINS = {
   'app.js': {
     'function:renderList': 'b912f611e8c39de8c5db3807d80a4b4b34c9fb3198347faf1ae81520d3a38f2a',
     'function:renderInspector': '50c564dee8ecdcd342b1e6daedcfca72e3ec98454f34a33ebb76239100059fee',
-    'function:inspectorBody': '9c6c0f316becb53eea2d800c41d122b11c33464b5c176db74961277172ea91ce',
+    'function:inspectorBody': '063eadd12d961d84e4cae5a67ef1021da8f1c472c0a29f39c26af26d075ccbf3',
     'function:renderVitals': '0044304d29b5ea42f7e5f0b3dea21caa1516c2859e8050e6dc7aaab5dcfeaee8',
     'const:INSPECTOR_EYEBROW': 'e0d88566ac70bd0420289911192fb369018c65fe16262a65f8ba45b6c0a614fc',
     'function:openStream': '836c16aa24e4cf795303a2adf303534eacc8e4dcbdcb13f6829132d7f265d893',
     'function:vitalsInput': '0736c28d18d9b73ab5df3f309823798dde4692089f1543fc9d2c09ccded0bde7',
   },
   'map-layout.mjs': {
-    'function:vitalsView': '13c85414ef029644b765f4b29e22597c737e497901ae401608a1a980aa6972e3',
+    'function:vitalsView': '73788b19ed87177b2be8ad042a6df061b8153a5f74a6df47111ce4f7b98d09ec',
   },
 };
 

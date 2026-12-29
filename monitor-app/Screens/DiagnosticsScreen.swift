@@ -474,7 +474,7 @@ struct DiagnosticsScreen: View {
     private func unavailableWord(_ status: String?) -> String {
         switch status?.lowercased() {
         case "stale", "expired": return "Stale"
-        case nil, "", "unknown", "not_measured", "not-measured": return "Unknown"
+        case nil, "", "unknown", "unverified", "not_measured", "not-measured": return "Unknown"
         default: return "Unavailable"
         }
     }

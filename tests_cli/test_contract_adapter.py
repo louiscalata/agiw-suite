@@ -77,6 +77,16 @@ def snapshot(peers=(), self_status=None, platform="mac", **fields):
 
 
 class ContractAdapter(unittest.TestCase):
+    def test_published_names_are_not_projected_twice(self):
+        for name in ("llama.gguf", "foo%bar", "~foo"):
+            with self.subTest(name=name):
+                models = [{"id": value, "loadedState": "loaded"} for value in ("llama", name)]
+                doc = document(models=models, loadedListComplete=True, modelsTotal=2)
+                output = self.adapt(snapshot([peer(doc)]), full=True)
+                self.assertTrue(contract._report(doc)[0]["modelsComplete"])
+                self.assertEqual(output["documents"][NODE]["models"], models)
+                self.assertEqual(self.row(snapshot([peer(doc)]))["loadedCount"], 2)
+
     def test_colliding_public_names(self):
         for second, complete in (("/b/foo.gguf", False), ("/a/foo.gguf", True), ("org/model", True)):
             models = [
@@ -85,6 +95,7 @@ class ContractAdapter(unittest.TestCase):
             ]
             doc = document(models=models, loadedListComplete=True, modelsTotal=2)
             for status in (doc, pl.project_status(doc)):
+                self.assertEqual(contract._report(status)[0]["models"][0]["id"], "foo")
                 row = self.row(snapshot([peer(status)]))
                 self.assertIs(row["modelsComplete"], complete)
                 self.assertEqual(row["loadedCount"], 2 if complete else None)

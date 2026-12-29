@@ -774,6 +774,26 @@ class Share(unittest.TestCase):
     def put(self, name, doc):
         (self.root / name).write_text(json.dumps(doc))
 
+    def test_published_lane_names_survive_share_and_relay(self):
+        now = int(time.time())
+        for names in (("llama", "/models/llama.gguf"), ("foo%bar",), ("~foo",), ("same", "same")):
+            lanes = [
+                {"id": lane, "status": "idle", "phase": "idle", "expectedModel": name}
+                for lane, name in zip(("fast", "deep"), names)
+            ]
+            doc = pc_probes().peer_presence(
+                {"lanes": lanes, "sampledAt": now, "observedAt": peer_link._iso(now)}, "winpc01"
+            )
+            self.put("agiw-peers/winpc01.json", doc)
+            expected = [(row["id"], row["lane"]) for row in doc["models"]]
+            for feed in (
+                peer_feed.from_share(now, self.root, self.base),
+                peer_feed._summary(peer_link.project_status(doc), "lan", now),
+            ):
+                with self.subTest(names=names, via=feed["via"]):
+                    self.assertTrue(feed["modelsComplete"])
+                    self.assertEqual([(row["id"], row["lane"]) for row in feed["models"]], expected)
+
     def test_fresh_presence_is_live_and_only_known_fields_pass(self):
         self.put("agiw-peers/winpc01.json", presence())
         feed = peer_feed.from_share(time.time(), self.root, self.base)
@@ -875,6 +895,29 @@ class Share(unittest.TestCase):
 
 
 class Feed(unittest.TestCase):
+    def test_served_model_follows_lane_and_is_cleaned_before_clipping(self):
+        for served, expected in (("org/model", "org/model"), ("", ""), ("/" + "a" * 80 + "/foo.gguf", "foo")):
+            with self.subTest(served=served):
+                row = {"id": "m", "loadedState": "loaded", "activity": "busy", "lane": "fast"}
+                doc = presence(models=[dict(row, servedModel=served, slotsBusy=1)])
+                projected = peer_link.project_status(doc)
+                summary = peer_feed._summary(doc, "share", time.time())
+                wanted = dict(row, servedModel=expected, slotsBusy=1)
+                for report in (projected, summary):
+                    self.assertEqual(list(report["models"][0].items()), list(wanted.items()))
+
+    def test_legacy_paths_cannot_expose_folders_or_hide_collisions(self):
+        rows = [
+            {"id": path, "lane": lane, "loadedState": "loaded", "servedModel": path}
+            for path, lane in (("/a/foo.gguf", "fast"), (r"C:\b\foo.gguf", "deep"))
+        ]
+        doc = presence(models=rows, modelsTotal=2, loadedListComplete=True)
+        for status in (doc, peer_link.project_status(doc)):
+            summary = peer_feed._summary(status, "share", time.time())
+            self.assertFalse(summary["modelsComplete"])
+            self.assertEqual([row["id"] for row in summary["models"]], ["foo"])
+            self.assertEqual(summary["models"][0]["servedModel"], "foo")
+
     def test_conflicting_public_names(self):
         other = {"id": "other", "loadedState": "loaded"}
         for key, a, b in (("loadedState", "loaded", "inactive"), ("activity", "idle", "generating")):
@@ -1269,6 +1312,22 @@ class MacPresence(unittest.TestCase):
             [("provider/model", "loaded", "generating"), ("other/model", "inactive", "unknown")],
         )
         self.assertEqual(doc["models"][0]["aliases"], ["other/model"])
+
+    def test_mac_presence_tracks_collisions_from_public_id(self):
+        snap = {
+            "sampledAt": 1000,
+            "activityKnown": True,
+            "sources": [{"id": "lms-ps", "state": "live"}],
+            "models": [
+                {"host": "mac", "source": "lms-ps", "id": "one", "modelKey": "key", "loaded": True},
+                {"host": "mac", "source": "lmstudio-api", "id": "two", "loaded": True},
+            ],
+        }
+        with mock.patch.object(peer_feed, "public_id", side_effect=lambda value: "same" if value else None):
+            doc = peer_feed.mac_presence(snap, "example-mac")
+        self.assertEqual([row["id"] for row in doc["models"]], ["same", "same"])
+        self.assertIs(doc["modelsComplete"], False)
+        self.assertIs(doc["loadedListComplete"], False)
 
     def test_maps_snapshot_rows_and_validates(self):
         snap = {

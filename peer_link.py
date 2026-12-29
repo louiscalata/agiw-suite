@@ -1426,6 +1426,24 @@ def public_id(value: Any) -> str | None:
     return name[:120] if name and name not in (".", "..") else None
 
 
+def _has_path_separator(value: str) -> bool:
+    return "/" in value or "\\" in value or re.search(r"%(?:2[fF]|5[cC])", value) is not None
+
+
+def published_id(value: Any, *, limit: int = 120) -> str | None:
+    """Keep published names intact. Older reports can still contain paths."""
+    if not isinstance(value, str) or not value.isprintable() or not value.strip():
+        return None
+    if _has_path_separator(value):
+        return public_id(value)
+    return value[:limit]
+
+
+def served_model(value: Any) -> Any:
+    # Resolve paths before the field limit can cut off the file name.
+    return public_id(value) if isinstance(value, str) and _has_path_separator(value) else value
+
+
 class PublicIds:
     """Track distinct sources that share a public name, including after truncation."""
 
@@ -1433,14 +1451,17 @@ class PublicIds:
         self.sources = {}
         self.collision = False
 
-    def project(self, source):
-        name = public_id(source)
+    def project(self, source, *, published=False, limit=120):
+        name = published_id(source, limit=limit) if published else public_id(source)
+        return self.record(source, name)
+
+    def record(self, source, name):
         if name is not None and self.sources.setdefault(name, source) != source:
             self.collision = True
         return name
 
 
-def _project_models(doc: dict, out: dict) -> None:
+def _project_models(doc: dict, out: dict, *, published: bool) -> None:
     # The publisher's uncapped model count, so a reader can tell a whole list from a capped one.
     if type(doc.get("modelsTotal")) is int and 0 <= doc["modelsTotal"] <= 1 << 16:
         out["modelsTotal"] = doc["modelsTotal"]
@@ -1449,7 +1470,7 @@ def _project_models(doc: dict, out: dict) -> None:
             out[key] = doc[key] and len(doc["models"]) <= MAX_MODELS
     ids = PublicIds()
     for model in doc["models"][:MAX_MODELS]:
-        name = ids.project(model["id"])
+        name = ids.project(model["id"], published=published)
         if name is None or ids.collision:
             # Presence readers infer completeness from the total when the flag is absent.
             if "modelsComplete" in doc or doc.get("kind") == "agiw-peer":
@@ -1460,8 +1481,9 @@ def _project_models(doc: dict, out: dict) -> None:
             continue
         row = {"id": name, "loadedState": model["loadedState"]}
         for key in ("host", "activity", "lane", "servedModel"):
-            if _scalar(model.get(key), str, 64) is not None:
-                row[key] = _scalar(model[key], str, 64)
+            value = served_model(model.get(key)) if key == "servedModel" else model.get(key)
+            if _scalar(value, str, 64) is not None:
+                row[key] = _scalar(value, str, 64)
         for key in ("slotsBusy", "slotsTotal", "liveTokensPerSecond"):
             if _scalar(model.get(key), float) is not None and model[key] >= 0:
                 row[key] = model[key]
@@ -1533,7 +1555,7 @@ def project_status(doc: dict) -> dict:
     hands_off = hands_off_flag(doc.get("handsOff"))
     if hands_off is not None:
         out["handsOff"] = hands_off
-    _project_models(doc, out)
+    _project_models(doc, out, published=True)
     _project_gpus(doc, out)
     _project_memory(doc, out)
     if _scalar(doc.get("version"), str, 32) is not None:
@@ -1621,7 +1643,9 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
         if omitted or complete:
             doc["modelsTotal"] = len(models) + omitted
             doc["loadedListComplete"] = complete
-        return doc
+        published = {**doc, "models": []}
+        _project_models(doc, published, published=False)
+        return published
 
     return provide
 

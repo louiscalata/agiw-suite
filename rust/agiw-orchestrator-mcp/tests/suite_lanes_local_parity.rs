@@ -734,25 +734,24 @@ fn rejected_inputs() {
             s(""),
         ])
     };
-    for bad in [
-        num(3),
-        Array(vec![]),
-        Null,
-        Bool(false),
-        Float(1.2),
-        Value::Object(vec![]),
+    for urls in [
+        vec![("linux-5080", num(3)), ("mbp-muse", Null)],
+        vec![("linux-5080", Array(vec![]))],
+        vec![("linux-5080", Null)],
+        vec![("linux-5080", Bool(false))],
+        vec![("linux-5080", Float(1.2))],
+        vec![("linux-5080", Value::Object(vec![]))],
+        vec![("mbp-muse", Null), ("mini-ollama", num(3))],
+        vec![("mini-ollama", Bool(false))],
+        vec![("macpro-router", Array(vec![])), ("linux-5080", Null)],
     ] {
-        let config = Value::object(vec![(
-            "local_urls",
-            Value::object(vec![
-                ("linux-5080", bad),
-                ("mbp-muse", s("fixture")),
-                ("mini-ollama", s("fixture")),
-                ("macpro-router", s("fixture")),
-            ]),
-        )]);
-        let error = local::collect_local_lanes_with("now", &config, Arc::new(|_| Ok((Null, 501))))
-            .unwrap_err();
+        let config = Value::object(vec![("local_urls", Value::object(urls))]);
+        let error = local::collect_local_lanes_with(
+            "now",
+            &config,
+            Arc::new(|_| panic!("invalid config must be refused before probing")),
+        )
+        .unwrap_err();
         assert_eq!(
             failed(error),
             oracle.ask(&Array(vec![s("invalid"), config]))
