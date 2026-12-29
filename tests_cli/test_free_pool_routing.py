@@ -444,6 +444,22 @@ class GuardTests(RoutingBase):
         self.assertEqual(self.run_cli(str(self.prompt), "--kind", "docs_text", "--dry-run")[0], 0)
         self.assertEqual(out["usage"], {})
 
+    def test_a_developer_billed_row_without_token_counts_still_counts_as_billed(self):
+        path = self.root / "receipts" / fpc.LEDGER_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = {"utc_day": fpc.utc_day(), "group": "official_10M", "reservation_id": "r", "model": "gpt-5.4-mini"}
+        rows = [
+            dict(row, kind="reservation", est_tokens=100),
+            dict(row, kind="usage", total_tokens=None, payer="developer"),
+        ]
+        path.write_text("".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8")
+        _, billed = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(billed.get("official_10M"), ["gpt-5.4-mini"])
+
+    def test_secrets_in_billing_lists_are_dropped(self):
+        billing = {"payer": "openai", "notes": ["lin_api_example", "kept"]}
+        self.assertEqual(fpc._drop_secret(billing), {"payer": "openai", "notes": [None, "kept"]})
+
     def test_old_null_usage_row_does_not_block_today(self):
         path = self.root / "receipts" / fpc.LEDGER_NAME
         path.parent.mkdir(parents=True, exist_ok=True)

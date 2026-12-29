@@ -414,6 +414,7 @@ fn screen_receipt_text(value: &Json) -> Outcome<()> {
 fn drop_secret(value: Json) -> Json {
     match &value {
         Json::String(text) if contains_secret(text) => Null,
+        Json::Array(list) => Json::Array(list.iter().cloned().map(drop_secret).collect()),
         Json::Object(pairs) => Json::Object(
             pairs
                 .iter()
@@ -943,6 +944,7 @@ fn ledger_key(value: &Json) -> Key<'_> {
 pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json)> {
     let mut finished = HashSet::new();
     let mut reserved_ids = Vec::new();
+    let mut billed_only = Vec::new();
     let mut locations = HashMap::new();
     let mut best: Vec<(&Json, &Json)> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -977,6 +979,9 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
             if field(row, "kind") == "usage" && !row_has_tokens(row) {
                 if !reservation.truthy() || !reserved_ids.iter().any(|id| id == reservation) {
                     return Err(Refused::new("BUDGET_UNAVAILABLE", EXIT_BUDGET));
+                }
+                if field(row, "payer") == "developer" {
+                    billed_only.push(row.clone());
                 }
                 continue;
             }
@@ -1044,6 +1049,22 @@ pub fn usage_today(cfg: &Json, machine: &Json, day: &str) -> Outcome<(Json, Json
                 list.push(Json::string(model_base(&model)));
                 billed.set(pool, Array(list));
             }
+        }
+    }
+    for row in &billed_only {
+        let model = ["resolved", "model", "bucket"]
+            .iter()
+            .map(|k| field(row, k))
+            .find(|t| !t.is_empty())
+            .unwrap_or_default();
+        let group = row
+            .get("group")
+            .filter(|v| v.truthy())
+            .map_or_else(|| classify_group(cfg, &model), |v| pytext(v).clone());
+        for pool in &pools(cfg, normalize_group(cfg, group)) {
+            let mut list = items(get(&billed, pool)).to_vec();
+            list.push(Json::string(model_base(&model)));
+            billed.set(pool, Array(list));
         }
     }
     Ok((totals, billed))
