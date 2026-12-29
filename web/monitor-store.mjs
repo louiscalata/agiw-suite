@@ -1,4 +1,4 @@
-import {fleetState} from './fleet-state.mjs';
+import {fleetState, localBusyCount} from './fleet-state.mjs';
 
 // The only transport owner for snapshot, inference and SSE. Browser receive time
 // diagnoses transport; only producer timestamps can renew an observation.
@@ -26,7 +26,10 @@ const diagnostics = data => (Array.isArray(data?.collectorDiagnostics) ? data.co
 export function projectEvidence(data, now, fresh = true) {
   if (!data) return null;
   const contract = fleetState(data, {now, fresh});
-  return contract ? {...data, fleetState: contract} : {...data};
+  const view = contract ? {...data, fleetState: contract} : {...data};
+  if (Array.isArray(data.machines)) view.machines = data.machines.map(row => row?.trust === 'local' && row.busyCount != null
+    ? {...row, busyCount: localBusyCount(data, row, now)} : row);
+  return view;
 }
 
 // Catalog rows and CLI instances can describe the same installed model.
@@ -59,7 +62,7 @@ export function localModelCounts(snapshot) {
   const count = local ? local.loadedCount : loaded.size;
   if (local && (local.state !== 'up' || !current(local) || local.modelsComplete !== true || !Number.isSafeInteger(count)
       || count < loaded.size || count > installed.size)) return null;
-  return {installed: installed.size, loaded: count, busy: local?.busyCount};
+  return {installed: installed.size, loaded: count, busy: localBusyCount(snapshot, local)};
 }
 
 export function createMonitorStore(options = {}) {

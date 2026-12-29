@@ -100,7 +100,7 @@ function realInstallDest(target) {
   while (dirname(ancestor) !== ancestor && !installEntry(ancestor)) {
     ancestor = dirname(ancestor);
   }
-  return join(realpathSync(ancestor), relative(ancestor, target));
+  return join(realpathSync.native(ancestor), relative(ancestor, target));
 }
 
 function checkInstallParents(target) {
@@ -136,7 +136,7 @@ function isKitCopy(target) {
 export function installKit(dest, source = here) {
   const target = assertInstallDest(source, dest);
   checkInstallParents(target);
-  assertInstallDest(realpathSync(source), realInstallDest(target));
+  assertInstallDest(realpathSync.native(source), realInstallDest(target));
   // Recognise a kit copy by contract.mjs content, not by the file name.
   if (!isKitCopy(target)) {
     const collisions = KIT_FILES.filter((rel) => installEntry(join(target, rel)));

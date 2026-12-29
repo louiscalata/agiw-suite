@@ -5,10 +5,27 @@ const numeric = value => typeof value === 'number' && Number.isFinite(value);
 const stamp = value => typeof value === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) / 1000 : null;
 const list = value => Array.isArray(value) ? value : [];
 
+// A local Windows machine report can outlive its slot observations.
+export function localBusyCount(snapshot, machine, now = Date.now() / 1000) {
+  if (snapshot?.host !== 'windows') return machine?.busyCount;
+  if (snapshot.activityKnown !== true || !numeric(snapshot.sampledAt) || !Array.isArray(snapshot.models)) return null;
+  const elapsed = Math.max(0, now - snapshot.sampledAt);
+  const inventory = snapshot.laneFreshSeconds, activity = snapshot.laneActivityFreshSeconds;
+  const limit = Math.min(numeric(inventory) && inventory > 0 && inventory <= 60 ? inventory : 3,
+    numeric(activity) && activity > 0 ? Math.min(5, activity) : 5);
+  const rows = snapshot.models.filter(row => row?.host === snapshot.host && row.representedByInstances !== true);
+  const loaded = rows.filter(row => row.loaded === true);
+  if (loaded.length !== machine?.loadedCount || rows.some(row => typeof row.loaded !== 'boolean') ||
+      !loaded.every(row => numeric(row.ageSeconds) && row.ageSeconds >= 0 && row.ageSeconds + elapsed <= limit &&
+        ['idle', 'busy', 'generating'].includes(row.state))) return null;
+  return machine.busyCount;
+}
+
 export function fleetState(input, {now = Date.now() / 1000, fresh = true} = {}) {
   const contract = input?.fleetState ?? (input?.schemaVersion === 1 && Array.isArray(input?.facts) ? input : null);
   if (!contract || contract.schemaVersion !== 1) return null;
   const seen = new Set();
+  let busyExpired = false;
   const facts = list(contract.facts).filter(fact => fact && typeof fact.id === 'string' && fact.id &&
     ['machine', 'lane'].includes(fact.scope) && !seen.has(fact.id) && seen.add(fact.id)).map(fact => {
     const at = stamp(fact.observedAt), expiry = stamp(fact.expiresAt);
@@ -19,6 +36,10 @@ export function fleetState(input, {now = Date.now() / 1000, fresh = true} = {}) 
     const stale = !unavailable && (now > expiry || (!fresh && (endpoint || laneReport)));
     const historical = !fresh && !unavailable && !stale && fact.scope === 'machine' && fact.state === 'reported';
     const evidence = fact.evidence && typeof fact.evidence === 'object' ? {...fact.evidence} : {};
+    if (fact.scope === 'machine' && (evidence.trust === 'local' || fact.id === input.host) && evidence.busyCount != null) {
+      evidence.busyCount = localBusyCount(input, evidence, now);
+      if (evidence.busyCount === null) busyExpired = true;
+    }
     if (!fresh || stale || unavailable) delete evidence.endpointAnswered;
     return {...fact, evidence, ageSeconds, ...(historical ? {lastKnown: true} : {}),
       state: stale ? 'stale' : unavailable || !STATES.has(fact.state) ? 'unknown' : fact.state,
@@ -26,6 +47,7 @@ export function fleetState(input, {now = Date.now() / 1000, fresh = true} = {}) 
       reason: stale ? 'stale' : unavailable ? (at !== null && numeric(now) && now < at - 2 ? 'clock_skew' : fact.reason || 'observation_missing') : fact.reason};
   });
   const view = {...contract, facts};
+  if (busyExpired && view.counts) view.counts = {...view.counts, busy: null};
   if (!fresh) {
     delete view.counts;
     delete view.summary;

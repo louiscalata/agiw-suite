@@ -425,12 +425,14 @@ Only the final content is passed to the screening parser; raw replies are not
 retained. The following versioned screening rules apply, with no ECI-score or
 official-harness equivalence claim.
 
-### Screening answers, version 3; explicit templates, version 2
+### Screening answers, version 4 and explicit templates, version 2
 
-`scorer_id=fast-check-screening-final-v3` and
-`parse_version=fast-check-parse-v3` identify these rules. Every returned item
+`scorer_id=fast-check-screening-final-v4` and
+`parse_version=fast-check-parse-v4` identify these rules. Every returned item
 records `parse_rule` (null when unparsed), which survives checkpoint/resume.
-Legacy generic callable records may omit it. A failed parse stays unparsed;
+Use a new output directory for version 4. Earlier checkpoints and baselines
+fail the settings check and remain intact. Legacy generic callable records
+may omit the parse rule. A failed parse stays unparsed;
 it is never rescued by looking at a question's numbers or reference answer.
 
 - GSM8K normalizes **both** reference and reply to an exact finite `Decimal`
@@ -438,7 +440,9 @@ it is never rescued by looking at a question's numbers or reference answer.
   and a terminal period are normalized: `2,125` becomes `2125`, `1,000.50` becomes
   `1000.5`, and `$12` / `12 dollars` become `12`. Signs, fractional digits and
   scientific notation preserve their exact value; there is no tolerance or
-  rounding. No unit conversion is performed. Units use the conservative
+  rounding. When both answers specify units, the units must agree. For
+  example, `5 minutes` is wrong for `5 hours`. No unit conversion is performed.
+  Units use the conservative
   `UNITS` allowlist in the adapter (currencies, time, length, mass, volume,
   and common count nouns); arbitrary prose is refused. Word units and
   multi-letter abbreviations match in any case (`72 Dollars`, `5 usd`, `12 KM`)
