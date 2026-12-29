@@ -595,13 +595,14 @@ class SnapshotStore:
                    or now - full > FULL_SAMPLE_MAX_AGE)
         if expired:
             data['activityKnown'] = False
+        models_expired = expired
         for key in ('models', 'localInstanceObservations'):
             for row in data.get(key) or []:
                 if (expired and row['host'] == 'mac') or not row_is_live(row, data['liveness'], elapsed):
                     withdraw_model(row)
                     data['activityKnown'] = False
-                    expired = expired or key == 'models'
-        if expired:
+                    models_expired = models_expired or key == 'models'
+        if models_expired:
             for component in data.get('components', []):
                 if component.get('id') == 'nisi' and component.get('state') in ('ready', 'partial'):
                     component.update(state='unknown', detail='Current model inventory is incomplete; route readiness unknown',
