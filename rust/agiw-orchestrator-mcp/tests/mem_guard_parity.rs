@@ -1872,6 +1872,22 @@ fn strongest_match_survives_both_parses() {
 }
 
 #[test]
+fn a_quoted_or_escaped_split_flag_does_not_hide_the_command() {
+    for command in [
+        r"env -\S 'npm ci'",
+        r#"env -"S" 'npm ci'"#,
+        "env -'S' 'npm ci'",
+        r"env --split\-string=npm\ ci",
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn split_string_regression() {
     for command in [
         r#"env -S '"npm\_ci"'"#,

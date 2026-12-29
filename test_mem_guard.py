@@ -2569,6 +2569,15 @@ class HookReviewTests(CliCase):
         ):
             self.assertIsNotNone(self.match(command), command)
 
+    def test_a_quoted_or_escaped_split_flag_does_not_hide_the_command(self):
+        for command in (
+            r"env -\S 'npm ci'",
+            """env -"S" 'npm ci'""",
+            """env -'S' 'npm ci'""",
+            r"env --split\-string=npm\ ci",
+        ):
+            self.assertIsNotNone(self.match(command), command)
+
     def test_long_wrapper_options_do_not_hide_the_command(self):
         for command in (
             "sudo --user root docker run alpine",
