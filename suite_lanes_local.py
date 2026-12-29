@@ -79,17 +79,27 @@ def _get(url, timeout=TIMEOUT):
         response = connection.getresponse()
         if response.status == 501:
             return None, 501
-        if response.status < 200 or response.status >= 300:
-            raise OSError("http_error")
-        raw = response.read(1024 * 1024 + 1)
+        raw = response.read(1024 * 1024 + 1) if 200 <= response.status < 300 else None
     except UnicodeEncodeError as exc:
         raise OSError(str(exc)) from exc
     except http.client.HTTPException as exc:
+        if expired.is_set() and (
+            isinstance(exc, http.client.IncompleteRead)
+            or isinstance(exc, http.client.BadStatusLine)
+            and not exc.line.endswith("\n")
+        ):
+            raise TimeoutError("probe_timeout") from exc
         raise OSError("bad_response") from exc
+    except OSError as exc:
+        if expired.is_set():
+            raise TimeoutError("probe_timeout") from exc
+        raise
     finally:
         if timer is not None:
             timer.cancel()
         connection.close()
+    if raw is None:
+        raise OSError("http_error")
     if expired.is_set():
         raise TimeoutError("probe_timeout")
     if len(raw) > 1024 * 1024:

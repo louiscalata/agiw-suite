@@ -216,8 +216,15 @@ class FleetRouterClient:
             if method == "GET":
                 req.cleanup = cleanup
                 req.deadline = monotonic() + timeout
-            response = cleanup.enter_context(self.opener.open(req, timeout=timeout))
-            body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
+            try:
+                response = cleanup.enter_context(self.opener.open(req, timeout=timeout))
+                body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
+            except HTTPError:
+                raise
+            except (OSError, http.client.HTTPException) as error:
+                if method == "GET" and monotonic() >= req.deadline:
+                    raise TimeoutError from error
+                raise
             if method == "GET" and monotonic() >= req.deadline:
                 raise TimeoutError
             try:

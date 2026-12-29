@@ -401,7 +401,7 @@ pub fn get_with_timer<S: Read + Write, Cancel: FnOnce() -> bool>(
         stream,
         failure: None,
     });
-    // Cancel even on a failed request or 501. Python checks expiry only after a bounded read.
+    // Cancel even on a failed request or 501.
     let response = request(&mut reader, port, &path);
     let expired = cancel();
     let Some(body) = response.map_err(|e| read_error(reader.get_mut(), e, expired))? else {
@@ -457,16 +457,23 @@ fn request<S: Read + Write>(
             error
         }
     })?;
-    reader
-        .get_mut()
+    let socket = reader.get_mut();
+    socket
         .stream
         .write_all(request.as_bytes())
-        .map_err(|e| socket_error(&e))?;
+        .inspect_err(|e| socket.failure = Some(socket_error(e)))?;
     for _ in 0..http_client::MAX_INTERIM_RESPONSES {
         let line = response_line(reader)?;
-        let (version, status) = http_client::parse_status(&line).ok_or_else(bad_response)?;
+        let invalid_status = || {
+            if line.ends_with(b"\n") {
+                bad_response()
+            } else {
+                ProbeError::new("incomplete_status")
+            }
+        };
+        let (version, status) = http_client::parse_status(&line).ok_or_else(invalid_status)?;
         if status != 100 && version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
-            return Err(bad_response());
+            return Err(invalid_status());
         }
         let mut headers = Vec::new();
         for index in 0..=http_client::MAX_HEADERS {
@@ -513,6 +520,9 @@ fn socket_error(error: &io::Error) -> ProbeError {
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError, expired: bool) -> ProbeError {
     if let Some(failure) = reader.failure.take() {
+        if expired {
+            return refusal("TIMEOUTERROR", "probe_timeout");
+        }
         return failure;
     }
     if error.code != "PROBEERROR" {
@@ -520,10 +530,12 @@ fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError, expired: boo
     }
     match error.message.as_str() {
         // The transport reports oversize after successfully reading LIMIT + 1 bytes.
-        Some("oversize") if expired => refusal("TIMEOUTERROR", "probe_timeout"),
+        Some("oversize" | "incomplete_status" | "incomplete_body") if expired => {
+            refusal("TIMEOUTERROR", "probe_timeout")
+        }
         Some("oversize") => refusal("VALUEERROR", "response_too_large"),
         Some("timeout") => refusal("TIMEOUTERROR", "timed out"),
-        Some("incomplete_body" | "unavailable") => bad_response(),
+        Some("incomplete_status" | "incomplete_body" | "unavailable") => bad_response(),
         _ => error,
     }
 }

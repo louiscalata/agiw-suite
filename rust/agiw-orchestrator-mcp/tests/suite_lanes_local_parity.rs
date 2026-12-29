@@ -275,6 +275,38 @@ fn get() {
 }
 
 #[test]
+fn stalled_read_reports_whichever_timeout_fired_first() {
+    for shutdown_first in [true, false] {
+        let trace = RefCell::new(Vec::new());
+        let expired = Cell::new(false);
+        let reply = local::get_with_timer(
+            "http://127.0.0.1/stats",
+            1.,
+            local::ProbeContext::DIRECT,
+            |_, _| {
+                Ok(Fixture {
+                    trace: &trace,
+                    wire: Cursor::new(Vec::new()),
+                    failure: (!shutdown_first).then(|| io::ErrorKind::TimedOut.into()),
+                    expire: None,
+                })
+            },
+            |stream, _, how| {
+                stream.expire = shutdown_first.then_some((0, how, &expired));
+                Ok(|| expired.get())
+            },
+        );
+        assert_eq!(expired.get(), shutdown_first);
+        let message = if shutdown_first {
+            "probe_timeout"
+        } else {
+            "timed out"
+        };
+        assert_eq!(encoded(reply), Array(vec![s("TIMEOUTERROR"), s(message)]));
+    }
+}
+
+#[test]
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn probe_deadline_and_error_precedence() {
     let mut oracle = Oracle::new(SCRIPT);
@@ -302,6 +334,11 @@ fn probe_deadline_and_error_precedence() {
         ("/stats", s(ok.replace("200", "501")), "response", false),
         ("/stats", s(ok.replace("200", "503")), "response", false),
         ("/stats", s(""), "response", false),
+        ("/stats", s("HTTP/1."), "response", false),
+        ("/stats", s(""), "response", true),
+        ("/stats", s(""), "never", false),
+        ("/stats", s("HTTP/1."), "never", false),
+        ("/stats", s(""), "never", true),
         ("/stats", s("broken\r\n"), "response", false),
         ("/stats", s(incomplete), "response", false),
         ("/stats", s(incomplete), "response", true),

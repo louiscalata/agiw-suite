@@ -458,6 +458,31 @@ class RouterClientTests(unittest.TestCase):
         with self.assertRaisesRegex(rc._ReceiptUnreadError, "RECEIPT_INCOMPLETE"):
             rc._read_capped(Reset())
 
+    def test_ready_shutdown_during_status(self):
+        worker = "m5-macbook-pro"
+        client = rc.FleetRouterClient({worker: {"url": "http://fixture", "token": TOKEN}})
+        for fire in (False, True):
+            sock = Mock()
+
+            def makefile(mode, fire=fire):
+                if fire:
+                    timer.call_args.args[1]()
+                return BytesIO(b"HTTP/1.")
+
+            sock.makefile.side_effect = makefile
+            with (
+                self.subTest(fire=fire),
+                patch.object(rc.socket, "create_connection", return_value=sock),
+                patch.object(rc, "monotonic", side_effect=[0, 2, 3 if fire else 2.5]),
+                patch.object(rc.threading, "Timer") as timer,
+            ):
+                with self.assertRaises(TimeoutError if fire else rc.http.client.BadStatusLine) as raised:
+                    client.request(worker, "GET", "/v1/ready")
+                if fire:
+                    sock.shutdown.assert_called_once_with(rc.socket.SHUT_RDWR)
+                    self.assertEqual(str(raised.exception), "")
+                timer.return_value.cancel.assert_called_once()
+
     def test_ready_deadline_includes_read(self):
         worker = "m5-macbook-pro"
         body = json.dumps({"worker_id": worker, "busy": False}).encode()
