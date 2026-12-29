@@ -1,7 +1,7 @@
 /** Copy the kit to a clean directory and serve it. The source of a copy is that copy. */
 import { createServer } from 'node:http';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, cpSync } from 'node:fs';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -79,8 +79,8 @@ export function isDirectRun(moduleUrl) {
 export function assertInstallDest(source, dest) {
   if (typeof dest !== 'string' || dest.trim() === '') throw new Error('install needs --dest <directory>');
   const target = resolve(dest);
-  const from = resolve(source);
-  if (target === from || target.startsWith(from + sep)) {
+  const rel = relative(source, target);
+  if (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) {
     throw new Error(`Refusing to install into the kit source: ${target}`);
   }
   return target;
@@ -95,16 +95,23 @@ function installEntry(file, stat = lstatSync) {
   }
 }
 
-function checkInstallParents(target, source) {
+function realInstallDest(target) {
+  let ancestor = target;
+  while (dirname(ancestor) !== ancestor && !installEntry(ancestor)) {
+    ancestor = dirname(ancestor);
+  }
+  return join(realpathSync(ancestor), relative(ancestor, target));
+}
+
+function checkInstallParents(target) {
   // Windows can report a missing child when its parent is a file.
   const checked = new Set();
   function check(dir, file) {
     if (checked.has(dir)) return;
     if (dir !== target) check(dirname(dir), file);
     const entry = installEntry(dir);
-    if (dir === target && entry?.isSymbolicLink() && installEntry(dir, statSync)?.isDirectory()) {
-      assertInstallDest(realpathSync(source), realpathSync(dir));
-    } else if (entry && !entry.isDirectory()) {
+    const linkedTarget = dir === target && entry?.isSymbolicLink() && installEntry(dir, statSync)?.isDirectory();
+    if (entry && !entry.isDirectory() && !linkedTarget) {
       if (entry.isFile()) throw new Error(`Refusing to install: a parent of ${file} is a file`);
       throw new Error(`Refusing to install: ${dir} is not a real directory`);
     }
@@ -128,7 +135,8 @@ function isKitCopy(target) {
 
 export function installKit(dest, source = here) {
   const target = assertInstallDest(source, dest);
-  checkInstallParents(target, source);
+  checkInstallParents(target);
+  assertInstallDest(realpathSync(source), realInstallDest(target));
   // Recognise a kit copy by contract.mjs content, not by the file name.
   if (!isKitCopy(target)) {
     const collisions = KIT_FILES.filter((rel) => installEntry(join(target, rel)));
