@@ -6,7 +6,7 @@ use crate::{http_client, python_sum, url_split};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT: f64 = 1.5;
@@ -14,14 +14,33 @@ pub const TIMEOUT: f64 = 1.5;
 pub const PROBE_WAIT: Duration = Duration::from_millis(2100);
 const LIMIT: usize = 1024 * 1024;
 const FAILED: &str = "probe failed or timed out";
-static LANE_BUSY: Mutex<[bool; 3]> = Mutex::new([false; 3]);
-static LOCAL_COLLECT: Mutex<()> = Mutex::new(());
 
-struct LaneBusy(usize);
+struct LaneWorkers {
+    serial: Mutex<()>,
+    busy: Mutex<[bool; 3]>,
+    available: Condvar,
+}
+
+impl LaneWorkers {
+    const fn new() -> Self {
+        Self {
+            serial: Mutex::new(()),
+            busy: Mutex::new([false; 3]),
+            available: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, [bool; 3]> {
+        self.busy.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct LaneBusy(&'static LaneWorkers, usize);
 
 impl Drop for LaneBusy {
     fn drop(&mut self) {
-        LANE_BUSY.lock().unwrap_or_else(|e| e.into_inner())[self.0] = false;
+        self.0.lock()[self.1] = false;
+        self.0.available.notify_one();
     }
 }
 
@@ -950,7 +969,18 @@ pub fn collect_local_lanes_in(
     router: ProbeContext,
     fetch: impl Fn(&PyStr, ProbeContext) -> Reply + Send + Sync + 'static,
 ) -> Result<Vec<Value>, ProbeError> {
-    let _serial = LOCAL_COLLECT.lock().unwrap_or_else(|e| e.into_inner());
+    static WORKERS: LaneWorkers = LaneWorkers::new();
+    collect_with_workers(&WORKERS, now, config, router, fetch)
+}
+
+fn collect_with_workers(
+    workers: &'static LaneWorkers,
+    now: &str,
+    config: &Value,
+    router: ProbeContext,
+    fetch: impl Fn(&PyStr, ProbeContext) -> Reply + Send + Sync + 'static,
+) -> Result<Vec<Value>, ProbeError> {
+    let _serial = workers.serial.lock().unwrap_or_else(|e| e.into_inner());
     let fetch = Arc::new(fetch);
     let base = |item: &Local| match config.get("local_urls").and_then(|row| row.get(item.id)) {
         Some(Value::String(url)) => Ok(url.clone()),
@@ -968,37 +998,38 @@ pub fn collect_local_lanes_in(
     // Python probes the router inline before reading worker results in lane order.
     let router_base = base(&LANES[3])?;
     let urls = LANES[..3].iter().map(base).collect::<Result<Vec<_>, _>>()?;
+    let start =
+        |index: usize, url: PyStr, send: mpsc::Sender<_>, mut busy: MutexGuard<'_, [bool; 3]>| {
+            let item = &LANES[index];
+            busy[index] = true;
+            drop(busy);
+            let guard = LaneBusy(workers, index);
+            let now = now.to_owned();
+            let fetch = Arc::clone(&fetch);
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let guard = guard;
+                    let fetch = move |url: &PyStr| fetch(url, ProbeContext::DIRECT);
+                    let row = if item.id == "mini-ollama" {
+                        ollama(&url, &now, &fetch)
+                    } else {
+                        llama(item.id, &url, &now, item.model, &fetch)
+                    };
+                    drop(guard);
+                    let _ = send.send(row);
+                })
+                .map_err(|_| refusal("RUNTIMEERROR", "can't start new thread"))
+        };
     let mut pending = Vec::new();
+    let mut deferred = Vec::new();
     for (index, url) in urls.into_iter().enumerate() {
-        let item = &LANES[index];
         let (send, receive) = mpsc::channel();
         pending.push(receive);
-        let mut busy = LANE_BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        let busy = workers.lock();
         if busy[index] {
-            let _ = send.send(Ok(lane(item.id, now, "unknown", FAILED, None, None)));
-            continue;
-        }
-        busy[index] = true;
-        drop(busy);
-        let now = now.to_owned();
-        let fetch = Arc::clone(&fetch);
-        let guard = LaneBusy(index);
-        if std::thread::Builder::new()
-            .spawn(move || {
-                let guard = guard;
-                let fetch = move |url: &PyStr| fetch(url, ProbeContext::DIRECT);
-                let row = if item.id == "mini-ollama" {
-                    ollama(&url, &now, &fetch)
-                } else {
-                    llama(item.id, &url, &now, item.model, &fetch)
-                };
-                drop(guard);
-                let _ = send.send(row);
-            })
-            .is_err()
-        {
-            LANE_BUSY.lock().unwrap_or_else(|e| e.into_inner())[index] = false;
-            return Err(refusal("RUNTIMEERROR", "can't start new thread"));
+            deferred.push((index, url, send));
+        } else {
+            start(index, url, send, busy)?;
         }
     }
     let router = fetch(&(router_base + "/stats"), router);
@@ -1041,6 +1072,26 @@ pub fn collect_local_lanes_in(
         win,
     );
     let deadline = Instant::now() + PROBE_WAIT;
+    // Retry whichever lane frees up first, sharing the row deadline.
+    while !deferred.is_empty() {
+        let busy = workers.lock();
+        let (busy, _) = workers
+            .available
+            .wait_timeout_while(
+                busy,
+                deadline.saturating_duration_since(Instant::now()),
+                |busy| deferred.iter().all(|(index, _, _)| busy[*index]),
+            )
+            .unwrap_or_else(|e| e.into_inner());
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Some(pos) = deferred.iter().position(|(index, _, _)| !busy[*index]) else {
+            break;
+        };
+        let (index, url, send) = deferred.swap_remove(pos);
+        start(index, url, send, busy)?;
+    }
     let mut result = Vec::with_capacity(5);
     for (item, receive) in LANES.iter().zip(pending) {
         result.push(
@@ -1157,6 +1208,64 @@ fn real_get_times_out_when_the_peer_stalls() {
 }
 
 #[test]
+fn collect_retries_busy_lane_after_router_error() {
+    static WORKERS: LaneWorkers = LaneWorkers::new();
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let (finished, previous) = mpsc::channel();
+    let running = Mutex::new(running);
+    let held = Mutex::new(held);
+    let first = collect_with_workers(
+        &WORKERS,
+        "first",
+        &Value::Null,
+        ProbeContext::DIRECT,
+        move |url, _| {
+            if url.ends_with("18901/health") {
+                started.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(PROBE_WAIT * 2).unwrap();
+            } else if url.ends_with("18901/metrics") {
+                finished.send(()).unwrap();
+            } else if url.ends_with("/stats") {
+                running.lock().unwrap().recv_timeout(PROBE_WAIT).unwrap();
+                return Err(refusal("OVERFLOWERROR", "router error"));
+            }
+            Ok((Value::Null, 200))
+        },
+    );
+    assert_eq!(first.unwrap_err().code, "OVERFLOWERROR");
+    assert!(WORKERS.lock()[1]);
+
+    let previous = Mutex::new(previous);
+    let second = collect_with_workers(
+        &WORKERS,
+        "second",
+        &Value::Null,
+        ProbeContext::DIRECT,
+        move |url, _| {
+            if url.ends_with("/stats") {
+                let release = release.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(25));
+                    release.send(()).unwrap();
+                });
+            } else if url.ends_with("18901/health") {
+                previous.lock().unwrap().try_recv().unwrap();
+            }
+            Ok((Value::Null, 501))
+        },
+    )
+    .unwrap();
+    let muse = &second[1];
+    assert_eq!(
+        muse.get("reason"),
+        Some(&Value::string("health unavailable"))
+    );
+    assert_eq!(muse.get("model"), Some(&Value::string("muse-glimmer-30b")));
+    assert_eq!(*WORKERS.lock(), [false; 3]);
+}
+
+#[test]
 fn overlapping_collect_does_not_start_a_second_worker_per_lane() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
@@ -1190,7 +1299,14 @@ fn overlapping_collect_does_not_start_a_second_worker_per_lane() {
     while !done.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(4) {
         thread::sleep(Duration::from_millis(10));
     }
+    let started = Instant::now();
     let second = collect_local_lanes_with("now", &Value::Object(vec![]), fetch).unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed >= PROBE_WAIT, "{elapsed:?}");
+    assert!(
+        elapsed < PROBE_WAIT + Duration::from_millis(500),
+        "{elapsed:?}"
+    );
     drop(first);
     assert!(
         peak.load(Ordering::SeqCst) <= 5,
