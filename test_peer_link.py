@@ -1049,6 +1049,28 @@ class LmStudioCap(unittest.TestCase):
 
 
 class LinkResponseTests(unittest.TestCase):
+    def test_watchdog_interrupts_status_or_chunk(self):
+        for wire, early_error in (
+            (b"HTTP/1.", pl.http.client.BadStatusLine),
+            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntr", pl.http.client.IncompleteRead),
+        ):
+            for fire in (False, True):
+                conn = pl.http.client.HTTPConnection("fixture")
+                sock = conn.sock = mock.Mock()
+
+                def makefile(mode, fire=fire, wire=wire):
+                    if fire:
+                        timer.call_args.args[1]()
+                    return io.BytesIO(wire)
+
+                sock.makefile.side_effect = makefile
+                with self.subTest(wire=wire, fire=fire), mock.patch.object(pl.threading, "Timer") as timer:
+                    with self.assertRaises(TimeoutError if fire else early_error) as raised:
+                        pl._http("fixture", 0, "GET", "/", {}, None, 1024, connection=conn)
+                    if fire:
+                        sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+                        self.assertEqual(str(raised.exception), "peer exceeded the deadline")
+
     def test_response_requires_all_declared_bytes(self):
         def read(length):
             conn = pl.http.client.HTTPConnection("fixture")

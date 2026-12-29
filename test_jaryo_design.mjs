@@ -176,6 +176,51 @@ test('the install manifest includes every kit module', () => {
   assert.deepEqual(KIT_FILES.filter(isKitModule).sort(), modules);
 });
 
+function fakeKit(root) {
+  const source = join(root, 'kit');
+  for (const rel of KIT_FILES) {
+    const file = join(source, rel);
+    fs.mkdirSync(dirname(file), { recursive: true });
+    fs.writeFileSync(file, rel === 'contract.mjs'
+      ? '/** File-level contract for the kit */\nexport function checkKit() {}\n' : rel);
+  }
+  return source;
+}
+
+test('install refuses destinations below a link to the source before writing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-source-'));
+  try {
+    const source = fakeKit(root);
+    const link = join(root, 'link');
+    symlinkSync(source, link, 'junction');
+    for (const rel of ['nested-out', 'one/two/deep', 'demo']) {
+      assert.throws(() => installKit(join(link, rel), source), /Refusing to install into the kit source/);
+    }
+    assert.equal(existsSync(join(source, 'nested-out')), false);
+    assert.equal(existsSync(join(source, 'one')), false);
+    assert.equal(existsSync(join(source, 'demo', 'tokens.json')), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('install keeps new, nested and linked destinations outside the source usable', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-outside-'));
+  try {
+    const source = fakeKit(root);
+    const folder = join(root, 'kit-other');
+    fs.mkdirSync(folder);
+    symlinkSync(folder, join(root, 'link'), 'junction');
+    for (const rel of ['fresh', 'several/missing/levels', 'link/child', 'link', 'fresh']) {
+      const dest = join(root, rel);
+      assert.equal(installKit(dest, source), dest);
+      assert.equal(readFileSync(join(dest, 'README.md'), 'utf8'), 'README.md');
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('install accepts a destination linked to a directory', async () => {
   const root = await mkdtemp(join(tmpdir(), 'jaryo-dest-'));
   try {
@@ -290,6 +335,15 @@ test('install refuses a dangling symlink instead of writing through it', async (
 const executable = file => readFileSync(file, 'utf8')
   .replace(/^#![^\n]*\n/, '').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '')
   .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(realpathSync(file)).href));
+
+test('Windows install compares source paths without case and keeps the destination spelling', () => {
+  const check = runInNewContext(`${executable(join(kit, 'install.mjs'))}\nassertInstallDest`, {
+    ...path.win32, fileURLToPath, process: { platform: 'win32' },
+  });
+  assert.throws(() => check('C:\\Kit', 'c:\\KIT\\child'), /Refusing to install into the kit source/);
+  assert.equal(check('C:\\Kit', 'C:\\Kit-Other'), 'C:\\Kit-Other');
+  assert.equal(check('C:\\Kit', 'D:\\Kit'), 'D:\\Kit');
+});
 
 test('install refuses clearly when a parent path is a file', async () => {
   const dest = await mkdtemp(join(tmpdir(), 'jaryo-parent-file-'));

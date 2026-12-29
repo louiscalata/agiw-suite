@@ -1,3 +1,4 @@
+import io
 import threading
 import time
 import unittest
@@ -8,6 +9,47 @@ import suite_lanes_local as local
 
 
 class LocalLaneTests(unittest.TestCase):
+    def test_shutdown_during_response(self):
+        def check(wire, fire, error, message):
+            class Reply(io.BytesIO):
+                def readinto(self, buffer):
+                    count = super().readinto(buffer)
+                    if not count:
+                        if fire:
+                            _, expire, args = timer.call_args.args
+                            expire(*args)
+                        if isinstance(wire, Exception):
+                            raise wire
+                    return count
+
+            sock = mock.Mock()
+            sock.makefile.return_value = io.BufferedReader(Reply(wire if isinstance(wire, bytes) else b""))
+            with (
+                self.subTest(wire=wire, fire=fire),
+                mock.patch.object(local.socket, "create_connection", return_value=sock),
+                mock.patch.object(local.threading, "Timer") as timer,
+            ):
+                with self.assertRaises(OSError) as raised:
+                    local._get("http://127.0.0.1/stats")
+                self.assertIs(type(raised.exception), error)
+                self.assertEqual(str(raised.exception), message)
+                timer.return_value.cancel.assert_called_once()
+                if fire:
+                    sock.shutdown.assert_called_once_with(local.socket.SHUT_RDWR)
+
+        chunk = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntr"
+        for wire, early_error, message in (
+            (b"", OSError, "bad_response"),
+            (b"HTTP/1.", OSError, "bad_response"),
+            (chunk, OSError, "bad_response"),
+            (ConnectionResetError("reset"), ConnectionResetError, "reset"),
+            (TimeoutError("timed out"), TimeoutError, "timed out"),
+        ):
+            check(wire, False, early_error, message)
+            check(wire, True, TimeoutError, "probe_timeout")
+        check(b"broken\r\n", False, OSError, "bad_response")
+        check(b"HTTP/1.1 503 Busy\r\n\r\n", False, OSError, "http_error")
+
     def test_get_does_not_follow_loopback_redirect(self):
         hits = []
 

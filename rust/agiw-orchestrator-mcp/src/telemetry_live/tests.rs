@@ -408,6 +408,7 @@ os.close(write)
 calls = []
 class Stuck:
     pid = 424242
+    returncode = None
     stdout = os.fdopen(read, "rb")
     def poll(self):
         return None
