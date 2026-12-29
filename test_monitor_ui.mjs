@@ -1774,6 +1774,23 @@ test('Runtime inspector: absent, stale and paused caller evidence stays unknown'
   }
 });
 
+test('a recorded route with unknown ownership stays unknown across the map', () => {
+  const { api, $, body } = drawerHarness();
+  const route = { runId: 'bound-route', layout: 'legacy', status: 'unverified', live: false };
+  for (const state of ['ready', 'unresolved']) {
+    api.setFeed({ ...pcSnapshot(nowSeconds(), {}), components: [{ id: 'nisi', state }],
+      pipeline: { status: 'unknown', runId: route.runId, pipelines: [route] } });
+    api.select('pipeline');
+    api.renderInspector();
+    api.renderVitals();
+    assert.equal($('vitalRoute').querySelector('small').textContent, 'State unknown');
+    assert.equal(api.nodeSubtitle('pipeline'), 'ROUTE STATE UNKNOWN');
+    assert.equal(body.querySelector('.panel-summary').querySelector('strong').textContent, 'Route state unknown');
+    assert.match(body.textContent, /Owner process unverified/);
+    assert.doesNotMatch(body.textContent, /Unsettled run|still open/);
+  }
+});
+
 test('Fix Nisi + Jev: a pending Nisi record leads the Nisi + Jev inspector with its age and owner; its footer offers the fix', () => {
   const { api, $, body } = drawerHarness();
   api.setFeed(pendingFeed({ pendingMarkerAgeSeconds: 33000, pendingMarkerOwner: 'anonymous (legacy)' }));

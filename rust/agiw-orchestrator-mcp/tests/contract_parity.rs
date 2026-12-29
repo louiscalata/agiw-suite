@@ -365,6 +365,22 @@ fn envelope_and_rows() {
 }
 
 #[test]
+fn published_names_remain_complete() {
+    let doc = json::loads_with_message(
+        r#"{"observedAt":"now","loadedListComplete":true,"modelsTotal":4,
+        "models":[{"id":"llama","loadedState":"loaded"},{"id":"llama.gguf","loadedState":"loaded"},
+        {"id":"foo%bar","loadedState":"loaded"},{"id":"~foo","loadedState":"loaded"}]}"#,
+    )
+    .unwrap();
+    let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    for status in [&doc, &projected] {
+        let report = contract::report(status).0;
+        assert_eq!(report.get("modelsComplete"), Some(&Bool(true)));
+        assert_eq!(report.get("models"), doc.get("models"));
+    }
+}
+
+#[test]
 fn colliding_public_names() {
     let doc = json::loads_with_message(
         r#"{"observedAt":"now","loadedListComplete":true,"modelsTotal":2,
@@ -372,6 +388,10 @@ fn colliding_public_names() {
     ).unwrap();
     let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
     for status in [&doc, &projected] {
+        assert_eq!(
+            contract::report(status).0.get("models"),
+            projected.get("models")
+        );
         assert_eq!(
             contract::report(status).0.get("modelsComplete"),
             Some(&Bool(false))

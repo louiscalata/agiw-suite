@@ -551,6 +551,7 @@ fn bounded_commands() {
     let cat = &["/bin/cat"][..];
     let sleep = &["/bin/sleep", "2"][..];
     for (program, size, seconds, cancel) in [
+        (&["/usr/bin/false"][..], None, 5.0, ""),
         (cat, None, 5.0, ""),
         (cat, Some(0), 5.0, ""),
         (cat, Some(8193), 5.0, ""),

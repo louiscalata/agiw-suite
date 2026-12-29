@@ -1136,6 +1136,18 @@ class PeerInventoryCompleteness(unittest.TestCase):
         self.assertIsNotNone(peer, "inventory defects must preserve a valid peer report")
         return peer
 
+    def test_old_paths_are_projected_but_published_names_are_unchanged(self):
+        rows = [self.row(name) for name in ("llama", "llama.gguf", "foo%bar", "~foo")]
+        self.assertEqual(self.validate(self.peer(rows, modelsTotal=4))["models"], rows)
+        paths = [self.row("/tmp/foo.gguf"), self.row(r"C:\models\foo.gguf")]
+        peer = self.validate(self.peer(paths, modelsTotal=2))
+        self.assertFalse(peer["modelsComplete"])
+        self.assertEqual(peer["models"], [self.row("foo")])
+        doc = self.peer(paths, platform="mac", observedAt="2033-05-18T03:33:20Z")
+        self.assertIsNone(probes._peer_link_status(doc, "mac", self.NOW))
+        doc["models"] = rows + paths[:1]
+        self.assertEqual(probes._peer_link_status(doc, "mac", self.NOW)["models"], rows + [self.row("foo")])
+
     def test_complete_inventory_requires_the_exact_integer_row_count(self):
         rows = [self.row("fast"), self.row("deep", "inactive")]
         peer = self.validate(self.peer(rows, modelsTotal=2))

@@ -953,8 +953,12 @@ pub fn collect_local_lanes_in(
             Err(refusal("TYPEERROR", &message))
         }
     };
+    // Python probes the router inline before reading worker results in lane order.
+    let router_base = base(&LANES[3])?;
+    let urls = LANES[..3].iter().map(base).collect::<Result<Vec<_>, _>>()?;
     let mut pending = Vec::new();
-    for (index, item) in LANES[..3].iter().enumerate() {
+    for (index, url) in urls.into_iter().enumerate() {
+        let item = &LANES[index];
         let (send, receive) = mpsc::channel();
         pending.push(receive);
         let mut busy = LANE_BUSY.lock().unwrap_or_else(|e| e.into_inner());
@@ -964,7 +968,6 @@ pub fn collect_local_lanes_in(
         }
         busy[index] = true;
         drop(busy);
-        let url = base(item);
         let now = now.to_owned();
         let fetch = Arc::clone(&fetch);
         let guard = LaneBusy(index);
@@ -972,13 +975,11 @@ pub fn collect_local_lanes_in(
             .spawn(move || {
                 let guard = guard;
                 let fetch = move |url: &PyStr| fetch(url, ProbeContext::DIRECT);
-                let row = url.and_then(|url| {
-                    if item.id == "mini-ollama" {
-                        ollama(&url, &now, &fetch)
-                    } else {
-                        llama(item.id, &url, &now, item.model, &fetch)
-                    }
-                });
+                let row = if item.id == "mini-ollama" {
+                    ollama(&url, &now, &fetch)
+                } else {
+                    llama(item.id, &url, &now, item.model, &fetch)
+                };
                 drop(guard);
                 let _ = send.send(row);
             })
@@ -988,7 +989,7 @@ pub fn collect_local_lanes_in(
             return Err(refusal("RUNTIMEERROR", "can't start new thread"));
         }
     }
-    let router = fetch(&(base(&LANES[3])? + "/stats"), router);
+    let router = fetch(&(router_base + "/stats"), router);
     if let Err(e) = &router {
         if !unavailable(e) {
             return Err(e.clone());

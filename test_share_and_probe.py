@@ -617,6 +617,25 @@ class ShareControlTests(unittest.TestCase):
             self.assertEqual(repair.windows_inference_probe(), {"status": "timeout"})
         self.assertGreaterEqual(run.call_args.args[2], repair.PROBE_MODEL_SECONDS + 30)
 
+    def test_cleanup_never_signals_a_reaped_launcher(self):
+        launch = repair.subprocess.Popen
+        killpg = repair.os.killpg
+        children = []
+
+        def start(*args, **kwargs):
+            children.append(launch(*args, **kwargs))
+            return children[-1]
+
+        def signal_group(pid, sig):
+            self.assertIsNone(children[-1].returncode)
+            killpg(pid, sig)
+
+        with mock.patch.object(repair.subprocess, "Popen", start), mock.patch.object(repair.os, "killpg", signal_group):
+            for command, code in (("/usr/bin/true", 0), ("/usr/bin/false", 1)):
+                self.assertEqual(repair._run_bounded([command], None, 2).returncode, code)
+                self.assertEqual(children[-1].returncode, code)
+                self.assertTrue(repair._kill_private_group(children[-1]))
+
     def test_kill_group_treats_macos_eperm_on_a_reaped_leader_as_stopped(self):
         import subprocess as sp
 
@@ -634,6 +653,7 @@ class ShareControlTests(unittest.TestCase):
         with mock.patch.object(repair.os, "killpg", side_effect=fake_killpg):
             self.assertTrue(repair._kill_private_group(child))
         self.assertIsNotNone(child.poll())
+        self.assertEqual(calls, [child.pid])
 
     def test_router_and_owner_locks_are_separate_and_non_blocking(self):
         import fcntl

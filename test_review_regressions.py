@@ -48,6 +48,11 @@ def handler(path, store=None, body=None, capability=None, supplied=None):
 
 
 class ReviewRegressions(unittest.TestCase):
+    def test_unverified_route_is_unknown_in_diagnostics(self):
+        screen = Path("monitor-app/Screens/DiagnosticsScreen.swift").read_text()
+        fallback = screen.split("private func unavailableWord", 1)[1].split("default:", 1)[0]
+        self.assertRegex(fallback, r'case .*"unverified".*: return "Unknown"')
+
     def test_public_app_labels_use_product_and_generic_volume_names(self):
         info = plistlib.loads(Path("Info.plist").read_bytes())
         self.assertTrue(info["CFBundleDisplayName"].startswith("AGIW "))

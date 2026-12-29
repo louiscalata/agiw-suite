@@ -86,17 +86,19 @@ def _accepted(document):
 
 
 def _report(document):
-    models = document.get("models")
+    raw = document.get("models")
+    models = []
     ids = pl.PublicIds()
+    for model in raw if isinstance(raw, list) else []:
+        if isinstance(model, dict):
+            name = ids.project(model.get("id"), published=True)
+            if name is not None:
+                models.append(dict(model, id=name))
     complete = (
         document.get("loadedListComplete") is True
-        and isinstance(models, list)
-        and all(
-            isinstance(model, dict)
-            and model.get("loadedState") in ("loaded", "inactive")
-            and ids.project(model.get("id")) is not None
-            for model in models
-        )
+        and isinstance(raw, list)
+        and len(models) == len(raw)
+        and all(model.get("loadedState") in ("loaded", "inactive") for model in models)
         and not ids.collision
         and (
             "modelsTotal" not in document

@@ -374,6 +374,69 @@ fn documents_and_partial_inventories() {
 }
 
 #[test]
+fn published_lane_names() {
+    let mut doc = report("windows", "sample");
+    let rows = json::loads_with_message(
+        r#"[{"id":"llama","loadedState":"loaded","lane":"fast"},
+        {"id":"llama.gguf","loadedState":"loaded","lane":"deep"},
+        {"id":"foo%bar","loadedState":"loaded"},{"id":"~foo","loadedState":"loaded"}]"#,
+    )
+    .unwrap();
+    doc.set("modelsTotal", Value::integer(4));
+    doc.set("models", rows.clone());
+    let feed = summary(&doc, "share", 1.0, "windows").unwrap();
+    assert_eq!(feed.get("models"), Some(&rows));
+    assert_eq!(feed.get("modelsComplete"), Some(&Bool(true)));
+}
+
+#[test]
+fn served_model_follows_lane() {
+    let mut doc = report("windows", "sample");
+    for (served, expected) in [("org/model", "org/model"), ("", ""), ("/a/foo.gguf", "foo")] {
+        let mut row = json::loads_with_message(
+            r#"{"id":"m","loadedState":"loaded","activity":"busy","lane":"fast"}"#,
+        )
+        .unwrap();
+        row.set("servedModel", Value::string(served));
+        row.set("slotsBusy", Value::integer(1));
+        doc.set("models", Array(vec![row.clone()]));
+        row.set("servedModel", Value::string(expected));
+        let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+        let feed = summary(&doc, "share", 1.0, "windows").unwrap();
+        let wanted = json::dumps(&Array(vec![row]), json::DUMPS_COMPACT);
+        for status in [projected, feed] {
+            assert_eq!(
+                json::dumps(status.get("models").unwrap(), json::DUMPS_COMPACT),
+                wanted
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_paths_remain_incomplete_on_collision() {
+    let mut doc = report("windows", "sample");
+    let rows = json::loads_with_message(
+        r#"[{"id":"/a/foo.gguf","loadedState":"loaded","lane":"fast","servedModel":"/a/foo.gguf"},
+        {"id":"/b/foo.gguf","loadedState":"loaded","lane":"deep"}]"#,
+    )
+    .unwrap();
+    doc.set("modelsTotal", Value::integer(2));
+    doc.set("models", rows);
+    let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    for status in [&doc, &projected] {
+        let feed = summary(status, "share", 1.0, "windows").unwrap();
+        assert_eq!(feed.get("modelsComplete"), Some(&Bool(false)));
+        let Some(Array(models)) = feed.get("models") else {
+            panic!()
+        };
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].get("id"), Some(&Value::string("foo")));
+        assert_eq!(models[0].get("servedModel"), Some(&Value::string("foo")));
+    }
+}
+
+#[test]
 fn conflicting_public_states() {
     let mut fixtures = Fixtures::default();
     let mut doc = report("windows", "sample");

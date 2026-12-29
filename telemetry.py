@@ -316,7 +316,7 @@ def _bounded_command(
         return result
     finally:
         try:
-            if not completed:
+            if not completed and process.returncode is None:
                 _stop_session(process)
         finally:
             bounded_child.finish(process)

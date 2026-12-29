@@ -1991,6 +1991,10 @@ fn reading_backtick_substitutions() {
 #[test]
 fn printed_command_substitutions() {
     for (command, label, category) in [
+        ("bash -c '$(echo npm ci)'", "npm ci", "build"),
+        ("bash -c \"$(echo npm ci)\"", "npm ci", "build"),
+        ("eval \"$(echo npm ci)\"", "npm ci", "build"),
+        ("bash -c 'eval \"$(echo npm ci)\"'", "npm ci", "build"),
         ("`echo npm ci`", "npm ci", "build"),
         ("$(echo 'lms load m')", "lms load", "model"),
         ("`printf '%s %s' ollama 'run x'`", "ollama run", "model"),
@@ -2004,6 +2008,10 @@ fn printed_command_substitutions() {
         );
     }
     for command in [
+        "echo hello",
+        "echo npm ci",
+        "printf '%s\\n' hello",
+        "bash -c 'echo $(echo npm ci)'",
         r#"git commit -m "$(echo npm ci)""#,
         "echo `echo npm ci`",
         "echo $(printf 'npm ci')",

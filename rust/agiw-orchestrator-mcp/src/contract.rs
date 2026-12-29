@@ -74,23 +74,30 @@ pub fn accepted(document: &Value) -> Option<&Value> {
 
 // agiw/contract.py: def _report(document)
 pub fn report(document: &Value) -> (Value, Value) {
-    let models = field(document, "models");
-    let complete = *field(document, "loadedListComplete") == Value::Bool(true)
-        && match models {
-            Value::Array(list) => {
-                let mut ids = crate::peer_feed::PublicIds::default();
-                list.iter().all(|model| {
-                    matches!(
-                        field(model, "loadedState").as_str(),
-                        Some("loaded" | "inactive")
-                    ) && ids.project(field(model, "id")).is_some()
-                }) && !ids.collision
-                    && document
-                        .get("modelsTotal")
-                        .is_none_or(|total| *total == Value::integer(list.len() as i128))
+    let mut ids = crate::peer_feed::PublicIds::default();
+    let mut models = Vec::new();
+    let mut complete = false;
+    if let Value::Array(list) = field(document, "models") {
+        for model in list {
+            if let Some(name) = ids.read(field(model, "id")) {
+                let mut row = model.clone();
+                row.set("id", Value::string(name));
+                models.push(row);
             }
-            _ => false,
-        };
+        }
+        complete = *field(document, "loadedListComplete") == Value::Bool(true)
+            && models.len() == list.len()
+            && models.iter().all(|model| {
+                matches!(
+                    field(model, "loadedState").as_str(),
+                    Some("loaded" | "inactive")
+                )
+            })
+            && !ids.collision
+            && document
+                .get("modelsTotal")
+                .is_none_or(|total| *total == Value::integer(list.len() as i128));
+    }
     let mut health = field(document, "health").clone();
     let producer = producer_table(field(document, "producer"));
     let reason = match (producer, health.as_str()) {
@@ -108,7 +115,7 @@ pub fn report(document: &Value) -> (Value, Value) {
         Value::object(vec![
             ("observedAt", field(document, "observedAt").clone()),
             ("health", health),
-            ("models", models.clone()),
+            ("models", Value::Array(models)),
             ("modelsComplete", Value::Bool(complete)),
             ("handsOff", field(document, "handsOff").clone()),
         ]),
