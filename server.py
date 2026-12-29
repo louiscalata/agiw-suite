@@ -600,6 +600,12 @@ class SnapshotStore:
                 if (expired and row['host'] == 'mac') or not row_is_live(row, data['liveness'], elapsed):
                     withdraw_model(row)
                     data['activityKnown'] = False
+                    expired = expired or key == 'models'
+        if expired:
+            for component in data.get('components', []):
+                if component.get('id') == 'nisi' and component.get('state') in ('ready', 'partial'):
+                    component.update(state='unknown', detail='Current model inventory is incomplete; route readiness unknown',
+                                     authorModel=None, reviewerModel=None)
         data['fleetState'] = fleet
         if isinstance(data.get('inference'), dict):
             data['inference']['fleetState'] = fleet
