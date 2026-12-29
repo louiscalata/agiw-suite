@@ -131,7 +131,7 @@ def server_sent_events(lines: Iterable[bytes]) -> Iterator[dict]:
 
 def consume(events: Iterable[dict], cancel: Callable[[str], None]) -> tuple[str, str | None, str | None]:
     """Return the text, session ID and final event, cancelling once when reported spend reaches the cap."""
-    text, session_id, cancelled = [], None, False
+    text, session_id, cancelled, over_cap = [], None, False, False
     try:
         for event in events:
             kind, turn, session = event["type"], event.get("turn") or {}, event.get("session") or {}
@@ -141,7 +141,9 @@ def consume(events: Iterable[dict], cancel: Callable[[str], None]) -> tuple[str,
             if kind in FINAL_EVENTS and not turn.get("subagent_id"):
                 return "".join(text), session_id, kind
             usage = event.get("usage") or turn.get("usage") or session.get("usage")
-            if usage and not cancelled and estimate_usd(usage) >= SPEND_CAP_USD:
+            if usage and estimate_usd(usage) >= SPEND_CAP_USD:
+                over_cap = True
+            if session_id and over_cap and not cancelled:
                 cancel(session_id)
                 cancelled = True
     except (StreamDeadlineError, socket.timeout) as error:
