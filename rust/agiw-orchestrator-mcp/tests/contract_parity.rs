@@ -94,7 +94,15 @@ fn document(i: usize, rng: &mut XorShift64Star) -> Value {
         ("slotsTotal", Value::integer(3)),
         ("extra", Bool(true)),
         ("lane", Value::string(soup(rng, 6))),
-        ("servedModel", Value::string("λ".repeat(66))),
+        (
+            "servedModel",
+            Value::string(match i {
+                0 => "/Users/demo/models/foo.gguf".to_owned(),
+                3 => "C:%5CUsers%5Cdemo%5Cbar.bin".to_owned(),
+                4 => "λ".repeat(130),
+                _ => "λ".repeat(66),
+            }),
+        ),
     ]);
     let mut doc = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
@@ -362,6 +370,22 @@ fn envelope_and_rows() {
         assert_eq!(actual, expected, "case {i}");
     }
     oracle.finish();
+}
+
+#[test]
+fn report_projects_served_paths() {
+    let doc = json::loads_with_message(
+        r#"{"models":[{"id":"a","servedModel":"/Users/demo/models/foo.gguf"},
+        {"id":"b","servedModel":"C:%5CUsers%5Cdemo%5Cbar.bin"},
+        {"id":"c","servedModel":"/home/demo"},{"id":"d","servedModel":"pub/model"}]}"#,
+    )
+    .unwrap();
+    let expected = json::loads_with_message(
+        r#"[{"id":"a","servedModel":"foo"},{"id":"b","servedModel":"bar"},
+        {"id":"c","servedModel":null},{"id":"d","servedModel":"pub/model"}]"#,
+    )
+    .unwrap();
+    assert_eq!(contract::report(&doc).0.get("models"), Some(&expected));
 }
 
 #[test]

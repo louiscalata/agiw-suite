@@ -297,12 +297,49 @@ class TelemetryParsingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telemetry._bounded_command(command, merge_stderr=True, limit=4)
 
-    def test_bounded_command_does_not_signal_after_wait(self):
-        for args, error in ((["/usr/bin/false"], OSError), (["/usr/bin/printf", r"\377"], UnicodeDecodeError)):
-            with self.subTest(args=args), mock.patch.object(os, "killpg") as signal_group:
+    def test_bounded_command_stops_failed_group_before_reap(self):
+        start = telemetry.bounded_child.start
+        killpg = os.killpg
+        children = []
+
+        def track(*args, **kwargs):
+            children.append(start(*args, **kwargs))
+            return children[-1]
+
+        def stop(pid, sig):
+            self.assertEqual(pid, children[-1].pid)
+            self.assertIsNone(children[-1].returncode)
+            killpg(pid, sig)
+
+        for body, error in (
+            ("exit 7", OSError),
+            (r"printf '\377'", UnicodeDecodeError),
+            ("printf abc", ValueError),
+            ("exec 1>&-; sleep 2", TimeoutError),
+        ):
+            with (
+                self.subTest(body=body),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch.object(telemetry.bounded_child, "start", track),
+                mock.patch.object(os, "killpg", side_effect=stop) as signal_group,
+            ):
+                marker = Path(directory) / "survived"
+                script = '(sleep .4; touch "$1") >/dev/null 2>&1 &\n' + body
                 with self.assertRaises(error):
-                    telemetry._bounded_command(args)
-                signal_group.assert_not_called()
+                    telemetry._bounded_command(
+                        ["/bin/sh", "-c", script, "fixture", str(marker)],
+                        limit=2,
+                        timeout=0.2 if error is TimeoutError else 2,
+                    )
+                signal_group.assert_called_once_with(children[-1].pid, signal.SIGKILL)
+                self.assertIsNotNone(children[-1].returncode)
+                time.sleep(0.5)
+                self.assertFalse(marker.exists())
+
+    def test_bounded_command_accepts_lsof_exit_without_signaling(self):
+        with mock.patch.object(os, "killpg") as signal_group:
+            self.assertEqual(telemetry._bounded_command(["/usr/bin/false"], ok_codes=(0, 1)), "")
+        signal_group.assert_not_called()
 
     def test_bounded_child_finish_once_per_start(self):
         children = telemetry.bounded_child

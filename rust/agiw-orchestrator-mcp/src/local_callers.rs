@@ -256,6 +256,10 @@ pub fn validate_output(output: &str, state: &str, port: u16) -> Result<(), Calle
     Ok(())
 }
 
+fn unavailable(stage: &'static str) -> impl Fn(std::io::Error) -> CallerError {
+    move |err| CallerError("OSERROR", format!("{stage}: {err}"))
+}
+
 // telemetry.py: def _bounded_command(arguments: list[str], *, limit: int = 8192, timeout: float = 0.5, cancel: threading.Event | None = None, ok_codes: tuple[int, ...] = (0,), merge_stderr: bool = False, env: dict[str, str] | None = None) -> str
 fn bounded_command(
     args: &[String],
@@ -263,11 +267,7 @@ fn bounded_command(
     limit: usize,
     ok_codes: &[i32],
 ) -> Result<String, CallerError> {
-    let unavailable = |stage: &'static str| {
-        move |err: std::io::Error| CallerError("OSERROR", format!("{stage}: {err}"))
-    };
-    let timed_out = || CallerError("TIMEOUTERROR", "process metadata timed out".into());
-    let (mut reader, writer) = UnixStream::pair().map_err(unavailable("pair"))?;
+    let (reader, writer) = UnixStream::pair().map_err(unavailable("pair"))?;
     reader
         .set_nonblocking(true)
         .map_err(unavailable("nonblocking"))?;
@@ -289,7 +289,32 @@ fn bounded_command(
         }
         None => unavailable("spawn")(err),
     })?;
-    let timeout = Duration::from_secs_f64(timeout);
+    let result = read_metadata(
+        &child,
+        reader,
+        Duration::from_secs_f64(timeout),
+        limit,
+        ok_codes,
+    );
+    if result.is_err() {
+        drop(agiw_posix_sys::kill(
+            -(child.id() as i32),
+            agiw_posix_sys::SIGKILL,
+        ));
+    } else {
+        child.wait().map_err(unavailable("wait"))?;
+    }
+    result
+}
+
+fn read_metadata(
+    child: &std::process::Child,
+    mut reader: UnixStream,
+    timeout: Duration,
+    limit: usize,
+    ok_codes: &[i32],
+) -> Result<String, CallerError> {
+    let timed_out = || CallerError("TIMEOUTERROR", "process metadata timed out".into());
     let started = Instant::now();
     let remaining = || {
         timeout
@@ -322,8 +347,8 @@ fn bounded_command(
     }
     loop {
         let wait = remaining()?;
-        if let Some(status) = child.try_wait().map_err(unavailable("poll"))? {
-            if !status.code().is_some_and(|code| ok_codes.contains(&code)) {
+        if let Some(status) = agiw_posix_sys::peek_exit_code(child).map_err(unavailable("poll"))? {
+            if !ok_codes.contains(&status) {
                 return Err(CallerError(
                     "OSERROR",
                     "process metadata unavailable".into(),

@@ -14,7 +14,6 @@ import math
 import os
 import re
 import selectors
-import signal
 import stat
 import subprocess
 import time
@@ -434,7 +433,7 @@ def _bounded_process(argv: list[str], home: Path, timeout: float, output_limit: 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise _InvalidEvidence("PROBE_TIMEOUT")
-        exit_code = process.wait(timeout=remaining)
+        exit_code = bounded_child.wait_for_exit(process, remaining)
         completed = exit_code == 0
         return exit_code, bytes(output)
     except subprocess.TimeoutExpired as exc:
@@ -448,7 +447,7 @@ def _bounded_process(argv: list[str], home: Path, timeout: float, output_limit: 
             # Once the leader is reaped its pid can belong to another process, so do not signal it.
             if not completed and process.returncode is None:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
+                    bounded_child.kill_group(process)
                 except OSError:
                     pass
             if process.poll() is None:

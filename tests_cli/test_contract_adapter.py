@@ -77,6 +77,22 @@ def snapshot(peers=(), self_status=None, platform="mac", **fields):
 
 
 class ContractAdapter(unittest.TestCase):
+    def test_report_projects_served_paths_without_changing_source(self):
+        for value, expected in (
+            ("/Users/demo/models/foo.gguf", "foo"),
+            ("C:%5CUsers%5Cdemo%5Cbar.bin", "bar"),
+            ("/home/demo", None),
+            ("pub/model", "pub/model"),
+            ("a" * 130, "a" * 130),
+        ):
+            with self.subTest(value=value):
+                model = {"id": "fixture", "loadedState": "loaded", "servedModel": value}
+                doc = document(models=[model], loadedListComplete=True)
+                report = contract._report(doc)[0]
+                self.assertEqual(report["models"], [dict(model, servedModel=expected)])
+                self.assertTrue(report["modelsComplete"])
+                self.assertEqual(model["servedModel"], value)
+
     def test_published_names_are_not_projected_twice(self):
         for name in ("llama.gguf", "foo%bar", "~foo"):
             with self.subTest(name=name):

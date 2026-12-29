@@ -1,11 +1,15 @@
 """Telemetry imports and degrades safely when fcntl is unavailable."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 
@@ -31,6 +35,38 @@ print(json.dumps({
 
 
 class TelemetryWithoutFcntlTests(unittest.TestCase):
+    def test_bounded_command_without_posix_process_groups(self):
+        import bounded_child
+        import telemetry
+
+        def run(body, timeout=3):
+            return telemetry._bounded_command([sys.executable, "-B", "-c", body], timeout=timeout, limit=2)
+
+        with ExitStack() as stack:
+            if os.name != "nt":
+                import select
+
+                def peek(fd, size):
+                    return (int(bool(select.select([fd], [], [], 0)[0])), 0)
+
+                modules = {"_winapi": SimpleNamespace(PeekNamedPipe=peek), "msvcrt": SimpleNamespace(get_osfhandle=int)}
+                stack.enter_context(mock.patch.dict(sys.modules, modules))
+                stack.enter_context(
+                    mock.patch.object(telemetry.selectors, "DefaultSelector", side_effect=OSError("pipe"))
+                )
+                windows = SimpleNamespace(name="nt", read=os.read)
+                for module in (bounded_child, telemetry):
+                    stack.enter_context(mock.patch.object(module, "os", windows))
+            self.assertEqual(run("import os; os.write(1, b'ok')"), "ok")
+            for body, error in (
+                ("raise SystemExit(7)", OSError),
+                (r"import os; os.write(1, b'\xff')", UnicodeDecodeError),
+                ("print('abc')", ValueError),
+                ("import time; time.sleep(10)", TimeoutError),
+            ):
+                with self.subTest(body=body), self.assertRaises(error):
+                    run(body, 0.2 if error is TimeoutError else 3)
+
     def test_import_succeeds_and_lock_probes_report_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "owner.lock"

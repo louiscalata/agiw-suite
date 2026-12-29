@@ -668,9 +668,7 @@ fn bounded_process_os(
         }
         if eof {
             if let Some(code) = agiw_posix_sys::peek_exit_code(&guard.child).map_err(failure)? {
-                // EOF and a final status complete the observation even on failure.
-                // Only incomplete observations need process-group cleanup.
-                guard.completed = true;
+                guard.completed = code == 0;
                 return Ok((code, output));
             }
         }

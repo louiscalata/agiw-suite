@@ -340,8 +340,8 @@ fn socket_pairs_and_grouping_match_python() {
 
 pub mod metadata {
     // telemetry.py: def _bounded_command(arguments, *, limit, timeout, ok_codes, merge_stderr)
-    pub(super) fn run(command: &str) -> Result<String, super::CallerError> {
-        bounded_command(&[command.into()], 0.5, 8192, &[0, 1])
+    pub(super) fn run(args: &[String]) -> Result<String, super::CallerError> {
+        bounded_command(args, 0.5, 8192, &[0, 1])
             .map_err(|CallerError(code, detail)| super::CallerError(code, detail))
     }
 
@@ -351,7 +351,7 @@ pub mod metadata {
 // telemetry.py: def _bounded_command(arguments, *, limit, timeout, ok_codes, merge_stderr)
 fn metadata_spawn_case(command: &str, expected_code: &str) {
     python_version::require_python();
-    let result = metadata::run(command);
+    let result = metadata::run(&[command.into()]);
     let code = result.as_ref().expect_err("command must fail to start").0;
     let mut cases = Cases::default();
     cases.add(
@@ -361,6 +361,24 @@ fn metadata_spawn_case(command: &str, expected_code: &str) {
     );
     cases.compare();
     assert_eq!(code, expected_code, "{command}");
+}
+
+#[test]
+fn metadata_failure_stops_background_writer() {
+    use std::fs;
+    let dir = agiw_orchestrator_mcp::urandom::mkdtemp("metadata-exit-").unwrap();
+    let marker = dir.join("done");
+    let result = metadata::run(&[
+        "/bin/sh".into(),
+        "-c".into(),
+        "exec >/dev/null 2>&1; (/bin/sleep .3; touch \"$0\") & exit 7".into(),
+        marker.to_str().unwrap().into(),
+    ]);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let survived = marker.exists();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(result.unwrap_err().0, "OSERROR");
+    assert!(!survived);
 }
 
 #[test]

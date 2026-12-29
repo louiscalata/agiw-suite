@@ -155,17 +155,18 @@ pub(crate) fn published_id(value: &Value) -> Option<String> {
     served_model(value)
 }
 
+pub(crate) fn has_path_separator(raw: &PyStr) -> bool {
+    ["/", "\\", "%2f", "%2F", "%5c", "%5C"]
+        .iter()
+        .any(|part| raw.contains(*part))
+}
+
 pub(crate) fn served_model(value: &Value) -> Option<String> {
     let raw = string(value)?;
     if !text_isprintable(raw) {
         return None;
     }
-    if raw.contains(['/', '\\'])
-        || raw
-            .as_bytes()
-            .windows(3)
-            .any(|w| w.eq_ignore_ascii_case(b"%2f") || w.eq_ignore_ascii_case(b"%5c"))
-    {
+    if value.as_pystr().is_some_and(has_path_separator) {
         return public_id(value);
     }
     Some(json::text::take(raw, 120))

@@ -330,6 +330,19 @@ class OperationTest(unittest.TestCase):
         self.assertEqual(control.read()["status"], "failed")
         self.assertIn("timed out", control.read()["message"])
 
+    def test_failed_cli_stops_background_writer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cli = Path(temp) / "cli"
+            cli.write_text('#!/bin/sh\n(sleep .3; touch "$0.done") >/dev/null 2>&1 &\nexit 7\n')
+            cli.chmod(0o700)
+            with (
+                patch("model_control._find_lms", return_value=str(cli)),
+                self.assertRaisesRegex(ControlError, "exit 7"),
+            ):
+                _run_cli("unload", "publisher/model")
+            time.sleep(0.6)
+            self.assertFalse(cli.with_suffix(".done").exists())
+
     def test_cli_uses_argument_vector_without_shell(self):
         with (
             patch("model_control._find_lms", return_value="/fake/lms"),

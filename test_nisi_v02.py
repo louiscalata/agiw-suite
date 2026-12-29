@@ -451,19 +451,15 @@ class NisiV02ProjectionTests(unittest.TestCase):
             with self.assertRaisesRegex(nisi_v02._InvalidEvidence, "PROBE_OUTPUT_LIMIT"):
                 nisi_v02._bounded_process([sys.executable, "-c", "print('x'*4096)"], home, 1, 128)
 
-    def test_finished_nonzero_status_is_not_signaled(self):
-        signaled = []
-
-        def spy(pid, _sig):
-            signaled.append(pid)  # never sent: the pid may already belong to another process
-
+    def test_nonzero_status_stops_descendant_before_reaping(self):
         with tempfile.TemporaryDirectory() as temp:
-            with mock.patch.object(os, "killpg", spy):
-                code, _output = nisi_v02._bounded_process(
-                    [sys.executable, "-c", "import sys; sys.exit(1)"], Path(temp), 2, 1024
-                )
-        self.assertEqual(code, 1)
-        self.assertEqual(signaled, [])
+            script = '(sleep .3; touch "$HOME/done") >/dev/null 2>&1 & exit 7'
+            with mock.patch.object(os, "killpg", wraps=os.killpg) as stop:
+                result = nisi_v02._bounded_process(["/bin/sh", "-c", script], Path(temp), 2, 1024)
+            self.assertEqual(result, (7, b""))
+            stop.assert_called_once()
+            time.sleep(0.6)
+            self.assertFalse((Path(temp) / "done").exists())
 
     def test_symlink_node_in_a_bin_directory_resolves_to_its_regular_file(self):
         with tempfile.TemporaryDirectory() as temp:
