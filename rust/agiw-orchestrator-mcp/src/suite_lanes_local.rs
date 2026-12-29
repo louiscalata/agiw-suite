@@ -818,9 +818,10 @@ pub fn llama(
         };
         let (busy, total) = match (&slots, status) {
             (Value::Array(rows), 200)
-                if rows
-                    .iter()
-                    .all(|r| matches!(r.get("is_processing"), Some(Value::Bool(_)))) =>
+                if !rows.is_empty()
+                    && rows
+                        .iter()
+                        .all(|r| matches!(r.get("is_processing"), Some(Value::Bool(_)))) =>
             {
                 (
                     Value::integer(
@@ -831,7 +832,12 @@ pub fn llama(
                     Value::integer(rows.len() as i128),
                 )
             }
-            (Value::Object(_), 200) => (metric(&slots, "busy")?, metric(&slots, "total")?),
+            (Value::Object(_), 200)
+                if slots.get("complete") != Some(&Value::Bool(false))
+                    && slots.get("truncated") != Some(&Value::Bool(true)) =>
+            {
+                (metric(&slots, "busy")?, metric(&slots, "total")?)
+            }
             _ => (Value::Null, Value::Null),
         };
         let mut reason = "health ok".to_owned();
@@ -922,13 +928,19 @@ pub fn ollama(base: impl Into<PyStr>, now: &str, fetch: &Fetch) -> Result<Value,
     };
     let names: Vec<_> = rows
         .iter()
-        .filter_map(|row| match row.get("name") {
-            Some(Value::String(name)) => Some(name.clone()),
-            _ => None,
+        .filter_map(|row| {
+            ["name", "model"].into_iter().find_map(|key| {
+                row.get(key)?
+                    .as_pystr()
+                    .filter(|name| !name.strip().is_empty())
+                    .cloned()
+            })
         })
         .collect();
-    Ok(if names.is_empty() {
+    Ok(if rows.is_empty() {
         lane(id, now, "idle", "no models loaded", None, None)
+    } else if names.is_empty() {
+        lane(id, now, "unknown", "loaded models unavailable", None, None)
     } else {
         lane(
             id,

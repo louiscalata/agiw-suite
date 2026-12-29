@@ -241,9 +241,12 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                     if start is None:
                         start = timestamp
                 payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+                task_start = typ == "event_msg" and str(payload.get("type") or "").lower() == "task_started"
+                if (typ == "session_meta" or task_start) and timestamp is None:
+                    counts_complete = False
                 if typ == "session_meta" and timestamp and session_start is None:
                     session_start = timestamp
-                if typ == "event_msg" and str(payload.get("type") or "").lower() == "task_started" and timestamp:
+                if task_start and timestamp:
                     task_starts += int(timestamp >= cutoff)
                 if show_project_names:
                     cwd = cwd or obj.get("cwd") or payload.get("cwd") or obj.get("working_directory")
@@ -411,9 +414,13 @@ def _ledger_rows(path: Path, errors: list | None = None):
     return rows
 
 
-def _rate_fields(row: dict, now: dt.datetime):
+def _rate_limited(row: dict):
     status = row.get("status") or row.get("http_status") or row.get("status_code")
-    limited = status == 429 or row.get("outcome") == "429"
+    return status == 429 or row.get("outcome") == "429"
+
+
+def _rate_fields(row: dict, now: dt.datetime):
+    limited = _rate_limited(row)
     seconds = row.get("retry_after_s") or row.get("retry_after")
     try:
         seconds = max(0, int(float(seconds))) if seconds is not None else None
@@ -436,9 +443,7 @@ def _shared_ledger_state(rows: list[dict], now: dt.datetime):
         return None, None, None, None
     ordered = sorted(rows, key=lambda row: _iso(row.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
     latest = ordered[-1]
-    limited_row = next(
-        (row for row in reversed(ordered) if row.get("outcome") == "429" or row.get("http_status") == 429), None
-    )
+    limited_row = next((row for row in reversed(ordered) if _rate_limited(row)), None)
     if limited_row:
         _, retry, reset = _rate_fields(limited_row, now)
         if reset and _iso(reset) > now:

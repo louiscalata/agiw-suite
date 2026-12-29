@@ -53,6 +53,48 @@ def presence(age=2.0, platform="windows", **extra):
 
 
 class PerHostFeeds(unittest.TestCase):
+    def test_windows_slot_clock_survives_publication_and_projection(self):
+        snapshot = {
+            "sampledAt": 1000,
+            "observedAt": "1970-01-01T00:16:40Z",
+            "lanes": [
+                dict(
+                    id="fast",
+                    expectedModel="m",
+                    status="idle",
+                    phase="idle",
+                    ageSeconds=4.9,
+                    slotsBusy=0,
+                    slotsTotal=1,
+                    liveTokensPerSecond=12,
+                )
+            ],
+        }
+        win = pc_probes()
+        for doc in (
+            win.pc_status(snapshot),
+            win.peer_presence(snapshot, "pc"),
+            win.peer_link_status_doc(snapshot, "pc"),
+        ):
+            for report in (doc, peer_link.project_status(doc)):
+                self.assertEqual(report["models"][0]["slotObservedUnix"], 995.1)
+                for now, busy in ((1001, 0), (1010.1, 0), (1010.101, None)):
+                    entry = peer_feed.summarize_document(report, "share", now)
+                    row = entry["feed"]["models"][0]
+                    machine = machines_summary({"sampledAt": now}, [entry])[1]
+                    self.assertEqual((machine["loadedCount"], machine["busyCount"]), (1, busy))
+                    self.assertEqual(row["activity"], "idle" if busy == 0 else "unknown")
+                    if busy is None:
+                        for key in ("slotsBusy", "slotsTotal", "liveTokensPerSecond"):
+                            self.assertNotIn(key, row)
+        doc = win.peer_presence(snapshot, "pc")
+        for now, activity in ((1010.1, "idle"), (1010.101, "unknown")):
+            for peer in (win._validate_peer(doc, now), win._peer_link_status(doc, "windows", now)):
+                self.assertEqual(peer["models"][0]["activity"], activity)
+        del doc["models"][0]["slotObservedUnix"]
+        entry = peer_feed.summarize_document(doc, "share", 1029)
+        self.assertEqual(entry["feed"]["models"][0]["activity"], "idle")
+
     def test_projected_legacy_inventory_preserves_completeness(self):
         now = time.time()
         for complete in (False, True):

@@ -204,6 +204,18 @@ class MachineStateTests(unittest.TestCase):
         row = machine_summary("pc", "windows", report(models=[]), now=NOW, trust="share-reported")
         self.assertEqual((row["loadedCount"], row["busyCount"]), (0, 0))
 
+    def test_slot_clock_expires_before_inventory(self):
+        data = report(observedAt=_iso(NOW))
+        data["models"][0]["slotObservedUnix"] = NOW - 5
+        row = machine_summary("pc", "windows", data, now=NOW + 10, trust="authenticated")
+        self.assertEqual(row["busyCount"], 1)
+        expire_machines([row], NOW + 10.001)
+        self.assertEqual((row["loadedCount"], row["busyCount"]), (1, None))
+        for stamp in (NOW - 5, None, True, "bad", NOW + 100):
+            data["models"][0]["slotObservedUnix"] = stamp
+            row = machine_summary("pc", "windows", data, now=NOW + 11, trust="authenticated")
+            self.assertEqual((row["loadedCount"], row["busyCount"]), (1, None))
+
     def test_unknown_activity_does_not_erase_known_loaded_count(self):
         row = machine_summary(
             "pc",

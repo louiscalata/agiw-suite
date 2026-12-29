@@ -88,6 +88,8 @@ def peer_presence(snapshot: dict[str, Any], host: str) -> dict[str, Any]:
     models = []
     for model in status_models:
         row = {key: model[key] for key in ("id", "aliases", "loadedState", "activity", "slotsBusy", "slotsTotal")}
+        if "slotObservedUnix" in model:
+            row["slotObservedUnix"] = model["slotObservedUnix"]
         # The Mac can select presence ahead of status from the same sample.
         # Keep its model details, using pc_status's path-safe servedModel.
         for key in ("lane", "servedModel"):
@@ -144,8 +146,11 @@ def peer_link_status_doc(snapshot: dict[str, Any], host: str) -> dict[str, Any]:
     return doc
 
 
-def _peer_models(raw_models: Any, legacy: bool = False) -> tuple[list[dict[str, Any]], bool]:
+def _peer_models(
+    raw_models: Any, legacy: bool = False, *, now: float | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     """Keep a bounded, unique list and distinguish retained rows from a complete inventory."""
+    from machine_state import slot_current
     from peer_link import published_id
 
     if not isinstance(raw_models, list):
@@ -169,9 +174,8 @@ def _peer_models(raw_models: Any, legacy: bool = False) -> tuple[list[dict[str, 
         if loaded not in STATUS_LOADED_STATES:
             valid = False
             loaded = "unknown"
-        models.append(
-            {"id": model_id, "loadedState": loaded, "activity": _string(model.get("activity"), 24) or "unknown"}
-        )
+        activity = _string(model.get("activity"), 24) if slot_current(model, now) else None
+        models.append({"id": model_id, "loadedState": loaded, "activity": activity or "unknown"})
     complete = valid and len(raw_models) <= 32 and len(models) == len(raw_models)
     return models, complete
 
@@ -202,7 +206,7 @@ def _validate_peer(value: Any, now: float) -> dict[str, Any] | None:
     ):
         return None
     raw_models = value.get("models")
-    models, complete = _peer_models(raw_models)
+    models, complete = _peer_models(raw_models, now=now)
     loaded_complete = (
         complete
         and value.get("loadedListComplete") is True
@@ -528,6 +532,7 @@ def _peer_link_status(value: Any, host: str, now: float) -> dict[str, Any] | Non
         or len(models) > 32
     ):
         return None
+    from machine_state import slot_current
     from peer_link import PublicIds
 
     rows = []
@@ -547,7 +552,7 @@ def _peer_link_status(value: Any, host: str, now: float) -> dict[str, Any] | Non
             return None
         row = {"id": name, "loadedState": model["loadedState"]}
         if model.get("activity") in ("idle", "busy", "generating", "unknown"):
-            row["activity"] = model["activity"]
+            row["activity"] = model["activity"] if slot_current(model, now) else "unknown"
         rows.append(row)
     components = value.get("components")
     component_rows = []

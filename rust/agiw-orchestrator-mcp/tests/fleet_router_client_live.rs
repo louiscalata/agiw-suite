@@ -91,6 +91,17 @@ fn listener() -> (TcpListener, u16) {
 }
 
 #[test]
+fn default_and_explicit_wait_at_same_value() {
+    let mut oracle = oracle();
+    for wait in [Value::Null, Value::integer(90)] {
+        let mut item = row(&oracle.home, 9);
+        item.set("job_timeout_s", wait);
+        save(&oracle.home, &config(item));
+        compare_load(&mut oracle, None);
+    }
+}
+
+#[test]
 // agiw/fleet_router_client.py: def load_workers(path)
 fn load_workers_parity() {
     let mut oracle = oracle();

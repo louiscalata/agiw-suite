@@ -1487,6 +1487,8 @@ def _project_models(doc: dict, out: dict, *, published: bool) -> None:
         for key in ("slotsBusy", "slotsTotal", "liveTokensPerSecond"):
             if _scalar(model.get(key), float) is not None and model[key] >= 0:
                 row[key] = model[key]
+        if "slotObservedUnix" in model:
+            row["slotObservedUnix"] = _scalar(model["slotObservedUnix"], float)
         out["models"].append(row)
 
 
@@ -1622,9 +1624,9 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
                 raise ValueError("/v1/models has no model list")
             for item in data[:MAX_MODELS]:
                 if clean_id(item):
-                    status = item.get("status")
-                    value = status.get("value") if isinstance(status, dict) else "loaded"
-                    state = {"loaded": "loaded", "unloaded": "inactive"}.get(value, "unknown")
+                    status = item.get("status", {"value": "loaded"})
+                    value = status.get("value") if isinstance(status, dict) else None
+                    state = "loaded" if value == "loaded" else "inactive" if value == "unloaded" else "unknown"
                     models.append({"id": item["id"], "host": host, "loadedState": state})
             omitted = sum(map(clean_id, data[MAX_MODELS:]))
         now = time.time()

@@ -390,6 +390,25 @@ fn published_lane_names() {
 }
 
 #[test]
+fn windows_slot_clock() {
+    let mut fixtures = Fixtures::default();
+    for at in [Float(0.), Null, Bool(false), Float(100.)] {
+        let mut doc = report("windows", "sample");
+        let Value::Array(models) = doc.get("models").unwrap() else {
+            panic!()
+        };
+        let row = change(&models[0], "slotObservedUnix", at);
+        doc.set("models", Array(vec![row]));
+        let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+        for now in [10., 15., 15.001] {
+            check_report(&mut fixtures, doc.clone(), "share", now, None, None);
+            check_report(&mut fixtures, projected.clone(), "lan", now, None, None);
+        }
+    }
+    fixtures.compare();
+}
+
+#[test]
 fn served_model_follows_lane() {
     let mut doc = report("windows", "sample");
     for (served, expected) in [("org/model", "org/model"), ("", ""), ("/a/foo.gguf", "foo")] {

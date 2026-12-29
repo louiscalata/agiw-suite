@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 import peer_link
 from machine_state import PEER_FRESH_SECONDS as FRESH_SECONDS
-from machine_state import PEER_FUTURE_SKEW
+from machine_state import PEER_FUTURE_SKEW, slot_current
 from machine_state import utc_iso_milliseconds as _iso
 from peer_link import MODEL_FILE_SUFFIXES as MODEL_FILE_SUFFIXES
 from peer_link import _final_name as _final_name
@@ -165,6 +165,12 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
             value = peer_link.served_model(model.get(key)) if key == "servedModel" else model.get(key)
             if _text(value, 64) is not None:
                 row[key] = _text(value, 64)
+        if not slot_current(model, now):
+            row["activity"] = "unknown"
+            models.append(row)
+            continue
+        if "slotObservedUnix" in model:
+            row["slotObservedUnix"] = model["slotObservedUnix"]
         for key in ("slotsBusy", "slotsTotal"):
             if _number(model.get(key), 0, 256) is not None and isinstance(model[key], int):
                 row[key] = model[key]

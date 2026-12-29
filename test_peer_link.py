@@ -1018,6 +1018,16 @@ class LmStudioCap(unittest.TestCase):
             doc = self.status(path, [{"id": raw, "state": "loaded"}])
             self.assertEqual(pl.project_status(doc)["models"][0]["id"], "model")
 
+    def test_v1_implicit_loaded_requires_absent_status(self):
+        items = [{"id": "implicit"}] + [
+            {"id": str(i), "status": status}
+            for i, status in enumerate(
+                (None, "loaded", [], {}, {"value": []}, {"value": "loaded"}, {"value": "unloaded"})
+            )
+        ]
+        models = pl.project_status(self.status("/v1/models", items))["models"]
+        self.assertEqual([m["loadedState"] for m in models], ["loaded"] + ["unknown"] * 5 + ["loaded", "inactive"])
+
     def test_complete_lmstudio_list_reports_loaded_count(self):
         from agiw.contract import status_document
 

@@ -250,6 +250,15 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(neon["reason"], "no valid ledger rows")
         self.assertEqual(len(errors), 3)
 
+    def test_shared_ledger_uses_all_rate_status_fields(self):
+        for field in ("status", "status_code", "http_status"):
+            row = {"at": self.now.isoformat(), field: 429, "retry_after_s": 60}
+            reset = self.now + dt.timedelta(seconds=60)
+            recovered = {"at": reset.isoformat(), "outcome": "ok"}
+            state, _, retry, stamp = lanes._shared_ledger_state([row], self.now)
+            self.assertEqual((state, retry, lanes._iso(stamp)), ("rate_limited", 60, reset))
+            self.assertEqual(lanes._shared_ledger_state([row, recovered], reset)[0], "up")
+
     def test_429_retry_after_math(self):
         row = {"at": "2026-11-30T19:00:00Z", "status": 429, "retry_after_s": 45}
         limited, seconds, resets = lanes._rate_fields(row, self.now)
@@ -413,6 +422,18 @@ class FrontierTests(unittest.TestCase):
                 lane, _ = lanes._codex(self.config(), self.now, [])
                 self.assertIsNone(lane["usage"]["runs_started_24h"])
                 self.assertEqual(lane["state"], state)
+
+    def test_undated_starts_make_session_coverage_incomplete(self):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        old = '{"type":"session_meta","timestamp":"2020-01-01T00:00:00Z"}\n'
+        for event in (
+            {"type": "session_meta", "timestamp": "bad"},
+            {"type": "event_msg", "payload": {"type": "task_started"}},
+        ):
+            session.write_text(old + json.dumps(event), encoding="utf-8")
+            lane, _ = lanes._codex(self.config(), self.now, [])
+            self.assertEqual((lane["state"], lane["usage"]["runs_started_24h"]), ("unknown", None))
 
     def test_truncated_current_session_is_unknown(self):
         path = self.home / ".codex/sessions/current.jsonl"

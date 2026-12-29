@@ -215,6 +215,24 @@ class LocalLaneTests(unittest.TestCase):
             lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
         self.assertEqual(lane["metrics"]["tok_s"], 20)
 
+    def test_incomplete_slots_and_ollama_inventory(self):
+        for slots in ([], {"complete": False, "busy": 0, "total": 2}, {"truncated": True, "busy": 0, "total": 2}):
+            with mock.patch.object(local, "_get", return_value=(slots, 200)):
+                lane = local._llama("mbp-muse", "", "now", None)
+            self.assertEqual(lane["reason"], "health ok")
+            self.assertIsNone(lane["metrics"]["slots_busy"])
+            self.assertIsNone(lane["metrics"]["slots_total"])
+        for models, state, model in (
+            ([], "idle", None),
+            ([{"model": "m"}], "up", "m"),
+            ([{"name": " ", "model": "m"}], "up", "m"),
+            ([{"name": "n", "model": "m"}], "up", "n"),
+            ([{"name": ""}, None], "unknown", None),
+        ):
+            with mock.patch.object(local, "_get", return_value=({"models": models}, 200)):
+                lane = local._ollama("", "now")
+            self.assertEqual((lane["state"], lane["model"]), (state, model))
+
     def test_llama_queue_uses_deferred_requests(self):
         def fake(url, timeout=local.TIMEOUT):
             if url.endswith("/health"):
