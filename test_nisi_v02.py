@@ -519,7 +519,7 @@ class NisiV02ProjectionTests(unittest.TestCase):
 
     def test_node_trust_checks_intermediate_links_and_parent_directories(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             real = root / "lib" / "node"
             private_mkdir(real.parent)
             real.write_bytes(b"node")
@@ -606,7 +606,7 @@ class NisiV02ProjectionTests(unittest.TestCase):
 
     def test_node_trust_checks_the_directory_that_holds_a_followed_parent_link(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             real = root / "cellar" / "node" / "26" / "bin" / "node"
             private_mkdir(real.parent)
             real.write_bytes(b"node")
