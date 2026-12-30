@@ -11,11 +11,15 @@ import suite_lanes_local as local
 class LocalLaneTests(unittest.TestCase):
     def test_shutdown_during_response(self):
         def check(wire, fire, error, message):
+            fired = []
+
             class Reply(io.BytesIO):
                 def readinto(self, buffer):
                     count = super().readinto(buffer)
                     if not count:
-                        if fire:
+                        # A Timer fires once, but some Python builds read past the end twice.
+                        if fire and not fired:
+                            fired.append(True)
                             _, expire, args = timer.call_args.args
                             expire(*args)
                         if isinstance(wire, Exception):
