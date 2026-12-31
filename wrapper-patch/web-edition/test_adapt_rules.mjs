@@ -447,3 +447,8 @@ test('the generated simple face binds REST unload to the reviewed instance', asy
   await click('Confirm action');
   assert.deepEqual(writes, [{action:'unload', modelId:'two', modelKey:'m'}]);
 });
+
+test('the Mac edition confirm dialog names this Mac without stray quotes', () => {
+  const {files} = buildEdition(editionUpstream());
+  assert.match(files.get('app.js'), /target:`This Mac · \$\{target\}`/);
+});

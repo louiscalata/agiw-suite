@@ -386,7 +386,7 @@ export function adaptEdition(rules, upstream) {
     'function hasRegistry(){return false;}');
   ensureReplace(app, appMap, 'function:canonicalNodeId', '9b0d9059eebf3677485640a2241a5d2cf29ca3e7e4f6db15d6929f712cd5c23c',
     'function canonicalNodeId(id){return id;}');
-  ensureEdit(app, appMap, 'function:requestModelAction', "${snapshot?.host==='windows'?'This PC':'This Mac'}", "'This Mac'");
+  ensureEdit(app, appMap, 'function:requestModelAction', "${snapshot?.host==='windows'?'This PC':'This Mac'}", 'This Mac');
   ensureEdit(app, appMap, 'function:updateFreshness', 'if(!snapshot)renderFleetAttention();', '');
   ensureEdit(app, appMap, 'function:fitMap', 'hasRegistry()?1:1.7', '1.7');
   ensureEdit(app, appMap, 'function:fitMap', 'hasRegistry()?.8:.08', '.08');
