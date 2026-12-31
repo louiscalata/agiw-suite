@@ -694,6 +694,19 @@ fn match_simple(
             if option == "--" {
                 break;
             }
+            // getopt: in `-iuNAME`, the first letter that takes a value owns the rest.
+            let mut joined = None;
+            if !option.starts_with("--") && option.len() > 2 {
+                joined = option[1..]
+                    .char_indices()
+                    .find(|&(_, flag)| {
+                        values
+                            .split_ascii_whitespace()
+                            .any(|value| value.len() == 2 && value.ends_with(flag))
+                    })
+                    .map(|(at, _)| format!("-{}", &option[1 + at..]));
+            }
+            let option = joined.as_deref().unwrap_or(option);
             if let Some(split) = expand.filter(|_| wrapper == "env") {
                 let operand = if matches!(option, "-S" | "--split-string") {
                     let Some((&value, tail)) = rest.split_first() else {
@@ -806,7 +819,15 @@ pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &
     let mut best = match_pass(command, depth, None, &mut nested)?;
     // Quotes and backslashes vanish in the shell, so they must not hide the flag.
     let plain = command.replace(['\\', '\'', '"'], "");
-    let split_env = plain.contains("-S") || plain.contains("--split-string");
+    // `env -iS` has no "-S" in it. S is a flag unless an earlier env letter took it as a value.
+    let joined_split = plain.contains("env")
+        && plain.split_whitespace().any(|word| {
+            word.strip_prefix('-')
+                .filter(|flags| !flags.starts_with('-'))
+                .and_then(|flags| flags.find(['u', 'C', 'P', 'a', 'S']).map(|at| (flags, at)))
+                .is_some_and(|(flags, at)| flags.as_bytes()[at] == b'S')
+        });
+    let split_env = plain.contains("-S") || plain.contains("--split-string") || joined_split;
     if !split_env && !command.contains(['<', '>', '`']) && !command.contains("$(") {
         return Ok(best);
     }

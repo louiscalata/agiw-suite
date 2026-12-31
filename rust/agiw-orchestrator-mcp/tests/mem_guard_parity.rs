@@ -1888,6 +1888,25 @@ fn a_quoted_or_escaped_split_flag_does_not_hide_the_command() {
 }
 
 #[test]
+fn short_flags_written_together_do_not_hide_the_command() {
+    for command in [
+        "env -iS 'npm ci'",
+        "env -vS 'npm ci'",
+        "env -iS'npm ci'",
+        "env -ivS 'npm ci'",
+        "env -iu HOME npm ci",
+        "env -iC /tmp npm ci",
+        "sudo -Eu someone npm ci",
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn split_string_regression() {
     for command in [
         r#"env -S '"npm\_ci"'"#,
