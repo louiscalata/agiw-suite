@@ -2046,6 +2046,12 @@ def _match_simple(tokens: list[str], depth: int, expand: Optional[_Split]) -> Op
                 i += 1
                 if option == "--":
                     break
+                # getopt: in `-iuNAME`, the first letter that takes a value owns the rest.
+                if not option.startswith("--") and len(option) > 2:
+                    for offset, char in enumerate(option[1:], 1):
+                        if "-" + char in takes_value:
+                            option = "-" + option[offset:]
+                            break
                 if (
                     expand
                     and base == "env"
@@ -2136,6 +2142,8 @@ def _match_command(command: Any, depth: int = 0) -> Optional[tuple[str, str]]:
     # Quotes and backslashes vanish in the shell, so they must not hide the flag.
     plain = command.translate(str.maketrans("", "", "\\'\""))
     split_env = "-S" in plain or "--split-string" in plain
+    # `env -iS` has no "-S" in it. S is a flag unless an earlier env letter took it as a value.
+    split_env = split_env or ("env" in plain and re.search(r"(?:^|\s)-[^-\suCPa]+S", plain) is not None)
     if not split_env and not any(marker in command for marker in ("<", ">", "$(", "`")):
         return best
     # Preserve matches from both earlier parses.

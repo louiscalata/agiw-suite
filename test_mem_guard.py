@@ -2578,6 +2578,18 @@ class HookReviewTests(CliCase):
         ):
             self.assertIsNotNone(self.match(command), command)
 
+    def test_short_flags_written_together_do_not_hide_the_command(self):
+        for command in (
+            "env -iS 'npm ci'",
+            "env -vS 'npm ci'",
+            "env -iS'npm ci'",
+            "env -ivS 'npm ci'",
+            "env -iu HOME npm ci",
+            "env -iC /tmp npm ci",
+            "sudo -Eu someone npm ci",
+        ):
+            self.assertEqual(self.match(command), "build", command)
+
     def test_long_wrapper_options_do_not_hide_the_command(self):
         for command in (
             "sudo --user root docker run alpine",
