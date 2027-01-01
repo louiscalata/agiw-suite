@@ -1134,7 +1134,10 @@ def router_unload_guard(*, lock_path=None, route_read=None, install_read=None):
         except OSError as err:
             raise ControlError(409, 'Router admission lock is unavailable; auto-unload stopped.') from err
         try:
-            held = os.fstat(fd)
+            try:
+                held = os.fstat(fd)
+            except OSError as err:
+                raise ControlError(409, 'Router admission lock is unavailable; auto-unload stopped.') from err
             if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid()
                     or stat.S_IMODE(held.st_mode) & 0o077 or held.st_nlink != 1):
                 raise ControlError(409, 'Router admission lock is unsafe; auto-unload stopped.')

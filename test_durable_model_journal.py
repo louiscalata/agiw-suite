@@ -3,6 +3,7 @@
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
+import errno
 import os
 import subprocess
 import sys
@@ -300,6 +301,27 @@ class DurableJournalTests(unittest.TestCase):
         self.check_pre_dispatch_refusal_after_restart(
             "Router is not quiet (router status is running)", automatic=True, action_guard=guard
         )
+
+    def test_owner_lock_metadata_error_releases_durable_admission_after_restart(self):
+        from server import router_unload_guard
+
+        lock = Path(self.temp.name) / "owner.lock"
+        lock.touch(mode=0o600)
+        owner = lock.stat()
+        fstat = os.fstat
+
+        def fail_owner_stat(fd):
+            info = fstat(fd)
+            if os.path.samestat(info, owner):
+                raise OSError(errno.EIO, "owner.lock metadata unavailable")
+            return info
+
+        with patch("server.os.fstat", new=fail_owner_stat):
+            self.check_pre_dispatch_refusal_after_restart(
+                "Router admission lock is unavailable; auto-unload stopped.",
+                automatic=True,
+                action_guard=lambda: router_unload_guard(lock_path=lock),
+            )
 
     def test_missing_cli_releases_durable_admission_after_restart(self):
         with patch("model_control.Path.home", return_value=Path(self.temp.name)):
