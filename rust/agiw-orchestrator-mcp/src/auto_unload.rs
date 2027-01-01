@@ -410,7 +410,7 @@ impl AutoUnloader {
         let Value::Bool(enabled) = enabled else {
             return Err(Error::invalid("enabled must be true or false"));
         };
-        let session = self.enter(true);
+        let _session = self.enter(true);
         let mut engine = self.engine.lock().expect("unloader");
         engine.config_sig = None;
         engine.reload_config()?;
@@ -425,7 +425,6 @@ impl AutoUnloader {
         engine.config_sig = None;
         engine.reload_config()?;
         drop(engine);
-        drop(session);
         Ok(self.state())
     }
 

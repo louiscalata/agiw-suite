@@ -562,7 +562,7 @@ class AutoUnloader:
             self._write_config(config)
             self._config_sig = ("unread",)
             self._reload_config()
-        return self.state()
+            return self.state()
 
     def close(self) -> None:
         """Stop admitting unloads and retain ownership until active writes finish."""

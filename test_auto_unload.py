@@ -15,6 +15,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -1662,6 +1663,24 @@ class ConfigTests(Base):
         self.clock.advance(1)
         unloader.tick(snapshot(self.clock, self.pair_and(row(OTHER))))
         self.assertEqual(self.control.calls, [OTHER])
+
+    def test_concurrent_toggles_each_report_their_own_setting(self):
+        unloader = self.make()
+        write_session = unloader._write_session
+        caller = threading.current_thread()
+
+        @contextmanager
+        def interleaved_write():
+            with write_session():
+                yield
+            # Let the other caller run as soon as the first releases ownership.
+            if threading.current_thread() is caller:
+                self.within(lambda: unloader.set_enabled(True))
+
+        with mock.patch.object(unloader, "_write_session", interleaved_write):
+            disabled = unloader.set_enabled(False)
+        self.assertFalse(disabled["enabled"])
+        self.assertTrue(unloader.state()["enabled"])
 
     def test_set_enabled_persists_privately_and_keeps_other_fields(self):
         unloader = self.make()

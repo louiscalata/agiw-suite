@@ -2,6 +2,26 @@ use super::*;
 use scenarios::{drive, row, snapshot};
 
 #[test]
+fn concurrent_toggles_each_report_their_own_setting() {
+    let home = Temp(urandom::mkdtemp("auto-toggle-").expect("mkdtemp"));
+    let owner = AutoUnloader::new(Options::new(&home.0, |_| panic!("unexpected unload")));
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            let (owner, start) = (&owner, &start);
+            scope.spawn(move || {
+                start.wait();
+                for step in 0..16 {
+                    let enabled = Value::Bool((i + step) % 2 == 0);
+                    let state = owner.set_enabled(&enabled).unwrap();
+                    assert_eq!(state.get("enabled"), Some(&enabled));
+                }
+            });
+        }
+    });
+}
+
+#[test]
 fn close_during_router_check_defers_takeover_and_cancels_dispatch() {
     close_during_tick(false);
 }
