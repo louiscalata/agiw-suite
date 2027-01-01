@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Callable
 
@@ -253,7 +253,12 @@ def _clean_output(data: bytes) -> str:
 def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None) -> None:
     if operation is not None:
         operation.check()
-    executable = _find_lms()
+    try:
+        executable = _find_lms()
+    except ControlError:
+        if action == "unload" and operation is not None:
+            operation.unload_refused = True
+        raise
     command = [executable, "load", model_id, "--yes"] if action == "load" else [executable, "unload", model_id]
     timeout = LOAD_TIMEOUT if action == "load" else UNLOAD_TIMEOUT
     env = None
@@ -817,12 +822,26 @@ class ModelControl:
         observed_at = None
         try:
             operation.check()
-            with action_guard() if action_guard is not None else nullcontext():
+            with ExitStack() as stack:
+                if action_guard is not None:
+                    try:
+                        stack.enter_context(action_guard())
+                    except ControlError:
+                        if action == "unload":
+                            operation.unload_refused = True
+                        raise
                 operation.check()
                 # The sampler could have advanced while the request thread started.
                 snapshot = self.store.read()
-                current = _target(snapshot, action, model_id)
+                try:
+                    current = _target(snapshot, action, model_id)
+                except ControlError:
+                    if action == "unload":
+                        operation.unload_refused = True
+                    raise
                 if current["modelKey"] != model_key:
+                    if action == "unload":
+                        operation.unload_refused = True
                     raise ControlError(409, "Selected model identity changed before the action started.")
                 if action == "load":  # memory may have changed since the request; check it again
                     _memory_gate(snapshot, current, self.memory_config)

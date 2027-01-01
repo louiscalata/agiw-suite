@@ -3,6 +3,7 @@
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
+import errno
 import os
 import subprocess
 import sys
@@ -247,6 +248,100 @@ class DurableJournalTests(unittest.TestCase):
             restarted.reconcile(saved["operation"]["operationId"])
         with self.assertRaises(ControlError):
             restarted.request("unload", MODEL)
+
+    def test_worker_busy_refusal_releases_durable_admission_after_restart(self):
+        busy = inventory()
+        busy["models"][0]["state"] = "busy"
+        self.check_worker_refusal_after_restart(busy, "Selected model is busy")
+
+    def test_worker_identity_refusal_releases_durable_admission_after_restart(self):
+        changed = inventory()
+        changed["models"][0]["modelKey"] = "publisher/other"
+        self.check_worker_refusal_after_restart(changed, "Selected model identity changed")
+
+    def check_worker_refusal_after_restart(self, during, message):
+        self.provision()
+        store = Store()
+        calls = []
+        for generation in (1, 2):
+            control = ModelControl(store, runner=lambda *args: calls.append(args), journal_path=self.path)
+            with patch.object(store, "read", side_effect=[inventory(), during]):
+                control.request("unload", MODEL)
+                self.assertTrue(control.join(3))
+            state = control.read()
+            self.assertEqual(calls, [])
+            self.assertEqual(state["status"], "failed")
+            self.assertIn(message, state["message"])
+            self.assertEqual(state["settlement"], "not-started")
+            saved = self.journal.read()
+            self.assertEqual(saved["phase"], "not-started")
+            self.assertEqual(saved["generation"], generation)
+
+    def test_route_guard_refusal_releases_durable_admission_after_restart(self):
+        from server import router_unload_guard
+
+        lock = Path(self.temp.name) / "owner.lock"
+        lock.touch(mode=0o600)
+        route = {
+            "pipeline": {
+                "status": "running",
+                "pendingMarkerObserved": False,
+                "pendingMarkerUnreadable": False,
+                "recoveryRequired": False,
+            },
+        }
+
+        def guard():
+            return router_unload_guard(
+                lock_path=lock,
+                route_read=lambda: route,
+                install_read=lambda _: {"state": "absent", "inProgress": False},
+            )
+
+        self.check_pre_dispatch_refusal_after_restart(
+            "Router is not quiet (router status is running)", automatic=True, action_guard=guard
+        )
+
+    def test_owner_lock_metadata_error_releases_durable_admission_after_restart(self):
+        from server import router_unload_guard
+
+        lock = Path(self.temp.name) / "owner.lock"
+        lock.touch(mode=0o600)
+        owner = lock.stat()
+        fstat = os.fstat
+
+        def fail_owner_stat(fd):
+            info = fstat(fd)
+            if os.path.samestat(info, owner):
+                raise OSError(errno.EIO, "owner.lock metadata unavailable")
+            return info
+
+        with patch("server.os.fstat", new=fail_owner_stat):
+            self.check_pre_dispatch_refusal_after_restart(
+                "Router admission lock is unavailable; auto-unload stopped.",
+                automatic=True,
+                action_guard=lambda: router_unload_guard(lock_path=lock),
+            )
+
+    def test_missing_cli_releases_durable_admission_after_restart(self):
+        with patch("model_control.Path.home", return_value=Path(self.temp.name)):
+            self.check_pre_dispatch_refusal_after_restart("The installed LM Studio CLI is unavailable or unsafe.")
+
+    def check_pre_dispatch_refusal_after_restart(self, message, **request_options):
+        self.provision()
+        with patch("model_control.bounded_child.start") as spawn:
+            for generation in (1, 2):
+                control = ModelControl(Store(), journal_path=self.path)
+                control.request("unload", MODEL, **request_options)
+                self.assertTrue(control.join(3))
+                spawn.assert_not_called()
+                state = control.read()
+                self.assertEqual(state["status"], "failed")
+                self.assertIn(message, state["message"])
+                self.assertEqual(state["settlement"], "not-started")
+                saved = self.journal.read()
+                self.assertEqual(saved["phase"], "not-started")
+                self.assertEqual(saved["generation"], generation)
 
     def test_restart_requires_cleanup_and_a_new_exact_positive_observation(self):
         begun = self.pending(cleanup=True)

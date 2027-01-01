@@ -2,7 +2,7 @@ use super::*;
 use agiw_orchestrator_mcp::{
     eci_fast_check::values::subset,
     online_code_repair::start_local_api_in,
-    server::{handler, SnapshotStore},
+    server::{handler, router_unload_guard, SnapshotStore},
     telemetry_live::CommandOutcome,
 };
 use std::io;
@@ -13,7 +13,7 @@ import contextlib, json, os, sys, time, types
 from pathlib import Path
 from unittest.mock import Mock
 sys.path.insert(0, sys.argv[1])
-import model_control as m, online_code_repair, telemetry
+import model_control as m, online_code_repair, server, telemetry
 
 case = json.loads(sys.stdin.read())
 home = Path(sys.argv[2])
@@ -36,6 +36,12 @@ else:
         m.DurableModelJournal(path).provision_new()
     control = m.ModelControl(store, memory_config=m.mem_guard.default_config, journal_path=path)
     guard = contextlib.nullcontext if case["automatic"] else None
+    if case["mode"] == "route_busy":
+        guard = lambda: server.router_unload_guard(
+            lock_path=home / "owner.lock",
+            route_read=lambda: case["route"],
+            install_read=lambda _: {"state": "absent", "inProgress": False},
+        )
     control.request(case["action"], case["id"], action_guard=guard, automatic=case["automatic"])
     assert control.join(3)
     state = control.read()
@@ -88,19 +94,43 @@ fn check(mode: &str, action: &str, expected_call: &str) -> io::Result<()> {
     let temp = Temp::new();
     let home = &temp.0;
     let calls = home.join("calls");
-    let automatic = mode != "explicit";
     let mut case = fixture(action, "cli_fixture", "publisher/model");
     let durable = mode.starts_with("durable_");
     let mode = mode.strip_prefix("durable_").unwrap_or(mode);
+    let automatic = !matches!(mode, "explicit" | "busy" | "cli_unsafe");
+    if mode == "busy" {
+        let mut during = get(&case, "during").clone();
+        let Value::Array(rows) = get(&during, "models") else {
+            unreachable!()
+        };
+        let mut rows = rows.clone();
+        rows[0].set("state", s("busy"));
+        during.set("models", Value::Array(rows));
+        case.set("during", during);
+    }
     case.set("durable", Value::Bool(durable));
     case.set("inherited", inherited.map_or(Value::Null, s));
-    cli::install_mock(
+    let executable = cli::install_mock(
         home,
         r#"#!/bin/sh
 printf '%s|%s\n' "$*" "${LMS_API_SERVER_INFO_PATH-unset}" >> "$HOME/calls"
 if [ -f "$HOME/quit" ]; then exit 7; fi
 "#,
     );
+    if mode == "cli_unsafe" {
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o600))?;
+    }
+    if mode == "route_busy" {
+        let lock = home.join("owner.lock");
+        fs::write(&lock, "")?;
+        fs::set_permissions(lock, fs::Permissions::from_mode(0o600))?;
+        let route = json::loads_with_message(
+            r#"{"pipeline":{"status":"running","pendingMarkerObserved":false,
+                "pendingMarkerUnreadable":false,"recoveryRequired":false}}"#,
+        )
+        .map_err(debug_error)?;
+        case.set("route", route);
+    }
     fs::write(home.join(".lmstudio-home-pointer"), "/fixture/LM Studio\n")?;
     fs::write(&calls, "")?;
     if mode == "quit" {
@@ -126,7 +156,7 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
         let probes = Arc::new(AtomicUsize::new(0));
         let result = run_control(home, &case, probes.clone())?;
         let count = probes.load(Ordering::Relaxed);
-        assert_eq!(count, usize::from(automatic));
+        assert_eq!(count, usize::from(automatic && mode != "route_busy"));
         (result, Value::integer(count as i128))
     };
     let log = fs::read_to_string(&calls)?;
@@ -139,6 +169,13 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
         &format!("{}\n", json::dumps(&actual, DUMPS_COMPACT_SORTED)),
     );
     assert_eq!(log, expected_call);
+    if mode == "route_busy" {
+        assert!(text(get(&result, "message"))
+            .contains("Router is not quiet (router status is running)"));
+    } else if mode == "cli_unsafe" {
+        assert!(text(get(&result, "message"))
+            .contains("The installed LM Studio CLI is unavailable or unsafe."));
+    }
     if durable {
         let record = get(&result, "record");
         assert_eq!(get(record, "generation"), &Value::integer(1));
@@ -156,7 +193,7 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
         }
     }
     match mode {
-        "closed" | "unreadable" | "follow" => {
+        "closed" | "unreadable" | "follow" | "busy" | "route_busy" | "cli_unsafe" => {
             assert_eq!(get(&result, "status"), &s("failed"));
             assert_eq!(get(&result, "settlement"), &s("not-started"));
         }
@@ -199,11 +236,11 @@ fn run_control(home: &Path, case: &Value, probes: Arc<AtomicUsize>) -> io::Resul
             }
         }
     });
-    let before = get(case, "before");
+    let before = get(case, "before").clone();
     let after = get(case, "after").clone();
     let during = get(case, "during").clone();
     let store = Arc::new(SnapshotStore::with_clock(|| 100.0));
-    store.publish(before, false).map_err(debug_error)?;
+    store.publish(&before, false).map_err(debug_error)?;
     let mut config = handler::Options::new(home);
     config.home = Some(home.to_owned());
     let mut server = handler::Handler::new(0, store, config);
@@ -217,10 +254,11 @@ fn run_control(home: &Path, case: &Value, probes: Arc<AtomicUsize>) -> io::Resul
     };
     let mut options = Options::new(
         move || {
-            Ok(if reads.fetch_add(1, Ordering::Relaxed) < checks {
-                during.clone()
-            } else {
-                after.clone()
+            let read = reads.fetch_add(1, Ordering::Relaxed);
+            Ok(match read {
+                0 if !automatic => before.clone(),
+                i if i < checks => during.clone(),
+                _ => after.clone(),
             })
         },
         Runner::Cli(cli),
@@ -239,8 +277,26 @@ fn run_control(home: &Path, case: &Value, probes: Arc<AtomicUsize>) -> io::Resul
     server.model_control = ModelControl::new(options).map_err(debug_error)?;
     let control = &server.model_control;
     if automatic {
+        let guard: ActionGuard = if get(case, "mode") == &s("route_busy") {
+            let lock = home.join("owner.lock");
+            let route = get(case, "route").clone();
+            Box::new(move || {
+                router_unload_guard(
+                    &lock,
+                    || Ok(route),
+                    |_| {
+                        Value::object(vec![
+                            ("state", s("absent")),
+                            ("inProgress", Value::Bool(false)),
+                        ])
+                    },
+                )
+            })
+        } else {
+            Box::new(|| Ok(Box::new(|| Ok(()))))
+        };
         server
-            .request_auto_unload("publisher/model", Box::new(|| Ok(Box::new(|| Ok(())))))
+            .request_auto_unload("publisher/model", guard)
             .map_err(debug_error)?;
     } else {
         control
@@ -326,6 +382,66 @@ fn durable_unreadable() -> io::Result<()> {
 // model_control.py: ModelControl.request and ModelControl._work
 fn durable_refusal_admits_following_operation() -> io::Result<()> {
     check("durable_follow", "unload", "unload publisher/model|unset\n")
+}
+
+#[test]
+// model_control.py: ModelControl._work
+fn durable_worker_busy_refusal_survives_restart() -> io::Result<()> {
+    check("durable_busy", "unload", "")
+}
+
+#[test]
+fn durable_route_guard_refusal_survives_restart() -> io::Result<()> {
+    check("durable_route_busy", "unload", "")
+}
+
+#[test]
+fn durable_unsafe_cli_refusal_survives_restart() -> io::Result<()> {
+    check("durable_cli_unsafe", "unload", "")
+}
+
+#[test]
+fn durable_worker_identity_refusal_survives_restart() -> io::Result<()> {
+    let temp = Temp::new();
+    let path = temp.0.join("rust-journal");
+    let journal = DurableModelJournal::new(&path).map_err(debug_error)?;
+    journal.provision_new().map_err(debug_error)?;
+    let model = "publisher/model";
+    let case = fixture("unload", "identity", model);
+    let trace = Trace::default();
+    for generation in [1, 2] {
+        let before = get(&case, "before").clone();
+        let during = get(&case, "during").clone();
+        let reads = AtomicUsize::new(0);
+        let mut options = Options::new(
+            move || {
+                let snapshot = if reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                    &before
+                } else {
+                    &during
+                };
+                Ok(snapshot.clone())
+            },
+            runner("identity", &temp.0, trace.clone()),
+        );
+        options.now = Box::new(|| 100.0);
+        options.journal_path = Some(path.clone());
+        let control = ModelControl::new(options).map_err(debug_error)?;
+        control
+            .request(&s("unload"), &s(model), None, None)
+            .map_err(debug_error)?;
+        assert!(control
+            .join(&Value::integer(3), None)
+            .map_err(debug_error)?);
+        assert!(trace.lock().unwrap().is_empty());
+        let state = control.read();
+        assert_eq!(get(&state, "status"), &s("failed"));
+        assert!(text(get(&state, "message")).contains("Selected model identity changed"));
+        let record = journal.read().map_err(debug_error)?;
+        assert_eq!(get(&record, "phase"), &s("not-started"));
+        assert_eq!(get(&record, "generation"), &Value::integer(generation));
+    }
+    Ok(())
 }
 
 #[test]

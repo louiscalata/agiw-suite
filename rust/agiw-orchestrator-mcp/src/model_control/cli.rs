@@ -279,7 +279,11 @@ pub fn run_cli(
     if let Some(op) = operation {
         op.check()?;
     }
-    let executable = find_lms(&cli.home)?;
+    let executable = find_lms(&cli.home).inspect_err(|_| {
+        if let Some(op) = operation.filter(|_| action == "unload") {
+            op.unload_refused.store(true, Ordering::Release);
+        }
+    })?;
     let mut command = (cli.command)(&executable);
     let timeout = if action == "load" {
         command.args(["load", model_id, "--yes"]);
