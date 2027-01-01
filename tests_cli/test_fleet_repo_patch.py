@@ -214,6 +214,35 @@ class EditFormatTests(unittest.TestCase):
             ("PATCH_OUTPUT_INVALID", "SEARCH_NOT_UNIQUE"),
         )
 
+    def test_overlapping_substring_search_is_ambiguous(self):
+        files = {"a.py": "x = grid[0][0][0]\n"}
+        text = "a.py\n<<<<<<< SEARCH\n[0][0]\n=======\n[1][2]\n>>>>>>> REPLACE"
+        self.assertEqual(self.reason(files, text, ["a.py"]), ("PATCH_OUTPUT_INVALID", "SEARCH_NOT_UNIQUE"))
+
+    def test_markdown_divider_is_ambiguous_when_longer_search_matches(self):
+        files = {"README.md": "Install\n=======\nUse v1.\n"}
+        text = (
+            "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n"
+            "=======\nSetup\n=====\nUse v2.\n>>>>>>> REPLACE"
+        )
+        self.assertEqual(self.reason(files, text, ["README.md"]), ("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER"))
+        narrower = "README.md\n<<<<<<< SEARCH\nUse v1.\n=======\nUse v2.\n>>>>>>> REPLACE"
+        patcher = rp.chat_patcher("http://127.0.0.1:9/v1/chat/completions", "m", 1)
+        with mock.patch.object(rp, "_chat_reply", side_effect=[(text, "stop"), (narrower, "stop")]) as reply:
+            self.assertEqual(
+                patcher(files, "Update the README", ".", allowlist=["README.md"]),
+                {"README.md": "Install\n=======\nUse v2.\n"},
+            )
+        self.assertIn("Use a narrower SEARCH", str(reply.call_args))
+
+    def test_replacement_can_add_markdown_heading(self):
+        files = {"README.md": "Install\n=====\nUse v1.\n"}
+        text = "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n=======\nMore\n>>>>>>> REPLACE"
+        self.assertEqual(
+            rp.apply_edits(files, rp.parse_edits(text), ["README.md"]),
+            {"README.md": "Use v1.\n=======\nMore\n=====\nUse v1.\n"},
+        )
+
     def test_search_must_be_found(self):
         files = {"README.md": "hello\n"}
         self.assertEqual(
