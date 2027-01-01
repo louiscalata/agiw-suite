@@ -1122,6 +1122,46 @@ class SingleOwnerTests(Base):
         self.assertEqual(self.control.calls, [])
         self.assertEqual(state["blocked"], "auto-unload is closed")
 
+    def test_close_during_router_check_defers_takeover_and_cancels_dispatch(self):
+        self.write_config({"enabled": True, "tightIdleMinutes": 1, "maxPerHour": 1})
+        entered, resume = threading.Event(), threading.Event()
+
+        def sample():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
+        def check():
+            entered.set()
+            if not resume.wait(10):
+                raise TimeoutError("test did not release the router check")
+            return sample()
+
+        successor_control = FakeControl()
+        owner = self.make(route_check_fn=check)
+        successor = self.make(unload_fn=successor_control.unload)
+        for _ in range(6):
+            owner.tick(sample())
+            successor.tick(sample())
+            self.clock.advance(10)
+
+        tick = threading.Thread(target=lambda: owner.tick(sample()), daemon=True)
+        tick.start()
+        try:
+            self.assertTrue(entered.wait(5), "owner did not reach the router check")
+            self.within(owner.close)
+            blocked = successor.tick(sample())["blocked"]
+        finally:
+            resume.set()
+            tick.join(5)
+        self.assertFalse(tick.is_alive(), "owner did not finish its tick")
+        self.clock.advance(10)
+        successor.tick(sample())
+
+        self.assertEqual(
+            (self.control.calls, successor_control.calls, len(self.journal_rows())),
+            ([], [OTHER], 1),
+        )
+        self.assertEqual(blocked, "another Monitor owns auto-unload")
+
     def test_unsafe_lock_files_block(self):
         for name in ("fifo", "symlink", "hardlink"):
             with self.subTest(case=name):

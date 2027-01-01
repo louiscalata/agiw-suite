@@ -1,6 +1,83 @@
 use super::*;
 use scenarios::{drive, row, snapshot};
 
+#[test]
+fn close_during_router_check_defers_takeover_and_cancels_dispatch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+
+    let home = Temp(urandom::mkdtemp("auto-close-").expect("mkdtemp"));
+    let config = home.0.join("config");
+    let journal = home.0.join("journal");
+    fs::write(&config, r#"{"enabled":true,"tightIdleMinutes":1,"maxPerHour":1}"#).unwrap();
+    let mono = Arc::new(AtomicUsize::new(0));
+    let (calls, requests) = mpsc::channel();
+    let options = |name| {
+        let calls = calls.clone();
+        let mut options = Options::new(&home.0, move |id| {
+            calls.send((name, id.to_owned())).unwrap();
+            Ok(json(r#"{"operationId":"fixture-op"}"#))
+        });
+        let clock = mono.clone();
+        let wall = mono.clone();
+        options.clock = Box::new(move || Ok(clock.load(Ordering::Relaxed) as f64));
+        options.now = Box::new(move || Ok(1000.0 + wall.load(Ordering::Relaxed) as f64));
+        options.config_path = config.clone();
+        options.journal_path = journal.clone();
+        options
+    };
+    let sample = || {
+        let mut sample = snapshot(vec![row("x")]);
+        sample.set(
+            "sampledAt",
+            Value::Float(1000.0 + mono.load(Ordering::Relaxed) as f64),
+        );
+        sample
+    };
+    let (entered, checking) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let paused = Mutex::new(paused);
+    let mut owner_options = options("owner");
+    owner_options.route_check_fn = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        paused
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        Ok(snapshot(vec![row("x")]))
+    }));
+    let owner = AutoUnloader::new(owner_options);
+    let successor = AutoUnloader::new(options("successor"));
+    for _ in 0..6 {
+        owner.tick(&sample());
+        successor.tick(&sample());
+        mono.fetch_add(10, Ordering::Relaxed);
+    }
+
+    let during_close = std::thread::scope(|scope| {
+        let tick = scope.spawn(|| owner.tick(&sample()));
+        checking.recv_timeout(Duration::from_secs(5)).unwrap();
+        owner.close();
+        let state = successor.tick(&sample());
+        resume.send(()).unwrap();
+        tick.join().unwrap();
+        state
+    });
+    mono.fetch_add(10, Ordering::Relaxed);
+    successor.tick(&sample());
+
+    let rows = fs::read_to_string(journal).unwrap().lines().count();
+    assert_eq!(
+        (requests.try_iter().collect::<Vec<_>>(), rows),
+        (vec![("successor", "x".into())], 1)
+    );
+    assert_eq!(
+        during_close.get("blocked"),
+        Some(&Value::string("another Monitor owns auto-unload"))
+    );
+}
+
 // test_auto_unload.py: def drive(self, unloader, seconds, make_snapshot, step=5.0)
 fn corpus(default_seed: u64) -> (XorShift64Star, usize) {
     let count = std::env::var("AGIW_FUZZ_CASES").map_or(128usize, |s| s.parse().unwrap());

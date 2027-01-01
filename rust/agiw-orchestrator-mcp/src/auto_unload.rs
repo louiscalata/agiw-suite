@@ -268,7 +268,11 @@ struct Session<'a>(&'a AutoUnloader);
 impl Drop for Session<'_> {
     // auto_unload.py: def tick(self, snapshot)
     fn drop(&mut self) {
-        self.0.owner.lock().expect("owner").active = None;
+        let mut owner = self.0.owner.lock().expect("owner");
+        owner.active = None;
+        if owner.closed {
+            owner.file = None;
+        }
         self.0.available.notify_all();
     }
 }
@@ -403,16 +407,19 @@ impl AutoUnloader {
     // auto_unload.py: def close(self)
     pub fn close(&self) {
         let thread = std::thread::current().id();
+        let mut owner = self.owner.lock().expect("owner");
+        owner.closed = true;
         let (mut owner, _) = self
             .available
             .wait_timeout_while(
-                self.owner.lock().expect("owner"),
+                owner,
                 Duration::from_secs(1),
                 |owner| owner.active.is_some_and(|id| id != thread),
             )
             .expect("owner");
-        owner.closed = true;
-        owner.file = None;
+        if owner.active.is_none() {
+            owner.file = None;
+        }
     }
 }
 
@@ -421,13 +428,14 @@ impl AutoUnloader {
     fn ensure_owner(&self, reseed: bool) -> Result<bool, Error> {
         {
             let lock = self.owner.lock().expect("owner");
-            if lock.file.is_some() {
-                return Ok(true);
-            }
             if lock.closed {
+                drop(lock);
                 self.engine.lock().expect("unloader").owner_problem =
                     Some("auto-unload is closed".into());
                 return Ok(false);
+            }
+            if lock.file.is_some() {
+                return Ok(true);
             }
         }
         let mono = (self.options.clock)()?;
@@ -765,6 +773,12 @@ impl AutoUnloader {
         ]);
         {
             let mut engine = self.engine.lock().expect("unloader");
+            // Reserve the dispatch before the call, even if the unload later fails.
+            let owner = self.owner.lock().expect("owner");
+            if owner.closed {
+                engine.blocked = Some("auto-unload is closed".into());
+                return Ok(());
+            }
             engine.attempts.push_back(mono);
             engine.cooldown.insert(target.instance.clone(), mono);
             engine
