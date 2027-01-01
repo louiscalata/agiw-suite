@@ -804,7 +804,9 @@ fn match_simple(
 pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &'static str> {
     let mut nested = Vec::new();
     let mut best = match_pass(command, depth, None, &mut nested)?;
-    let split_env = command.contains("-S") || command.contains("--split-string");
+    // Quotes and backslashes vanish in the shell, so they must not hide the flag.
+    let plain = command.replace(['\\', '\'', '"'], "");
+    let split_env = plain.contains("-S") || plain.contains("--split-string");
     if !split_env && !command.contains(['<', '>', '`']) && !command.contains("$(") {
         return Ok(best);
     }

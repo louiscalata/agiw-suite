@@ -2133,7 +2133,9 @@ def _match_command(command: Any, depth: int = 0) -> Optional[tuple[str, str]]:
     if not isinstance(command, str):
         return None
     best = _match_pass(command, depth, None)
-    split_env = "-S" in command or "--split-string" in command
+    # Quotes and backslashes vanish in the shell, so they must not hide the flag.
+    plain = command.translate(str.maketrans("", "", "\\'\""))
+    split_env = "-S" in plain or "--split-string" in plain
     if not split_env and not any(marker in command for marker in ("<", ">", "$(", "`")):
         return best
     # Preserve matches from both earlier parses.
