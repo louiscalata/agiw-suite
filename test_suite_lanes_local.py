@@ -219,6 +219,30 @@ class LocalLaneTests(unittest.TestCase):
             lane = local._llama("linux-5080", "http://127.0.0.1:18888", "now", None)
         self.assertEqual(lane["metrics"]["tok_s"], 20)
 
+    def test_contradictory_slot_evidence(self):
+        slot = dict(id=0, is_processing=False, predicted_per_second=17)
+        for slots in (
+            [slot, slot],
+            dict(busy=0, total=0),
+            dict(busy=3, total=2),
+            dict(busy=0.5, total=2),
+            dict(busy=True, total=1),
+            dict(complete=False, slots=[slot]),
+            dict(truncated=True, slots=[slot]),
+            dict(busy=0, total=2, slots=[slot]),
+            [slot, {}],
+        ):
+            with (
+                self.subTest(slots=slots),
+                mock.patch.object(
+                    local,
+                    "_get",
+                    side_effect=lambda url, slots=slots: (None, 501) if url.endswith("/metrics") else (slots, 200),
+                ),
+            ):
+                metrics = local._llama("mbp-muse", "", "now", None)["metrics"]
+                self.assertEqual([metrics[k] for k in ("slots_busy", "slots_total", "tok_s")], [None] * 3)
+
     def test_incomplete_slots_and_ollama_inventory(self):
         for slots in ([], {"complete": False, "busy": 0, "total": 2}, {"truncated": True, "busy": 0, "total": 2}):
             with mock.patch.object(local, "_get", return_value=(slots, 200)):

@@ -117,7 +117,7 @@ def job_timeout(name, value=None):
     return value
 
 
-def _post_timeout(name, row, body):
+def _post_timeout(name, row, body, advertised=None):
     wait = row.get("job_timeout_s")
     if wait is not None and "lane_model_timeout_s" not in row:
         return wait
@@ -130,7 +130,9 @@ def _post_timeout(name, row, body):
         return wait
     timeout = body.get("model_timeout_s")
     if timeout is None:
-        timeout = lane_timeout
+        timeout = (
+            advertised if type(advertised) is int and 1 <= advertised <= pilot.MAX_MODEL_TIMEOUT_S else lane_timeout
+        )
         if timeout is None and body.get("program") == worker_module.fleet_repo_patch.PROGRAM:
             payload = body.get("payload")
             timeout = payload.get("timeout_seconds", 600) if isinstance(payload, dict) else 600
@@ -228,6 +230,7 @@ class FleetRouterClient:
             urllib.request.ProxyHandler({}), NoRedirect(), _ProbeHandler()
         )
         self.now_fn = now_fn or time.time
+        self._worker_timeouts = {}
 
     def request(self, name, method, path, body=None):
         row = self.workers[name]
@@ -236,7 +239,7 @@ class FleetRouterClient:
         if data is not None:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(row["url"] + path, data=data, headers=headers, method=method)
-        timeout = _post_timeout(name, row, body) if method == "POST" else TIMEOUT
+        timeout = _post_timeout(name, row, body, self._worker_timeouts.get(name)) if method == "POST" else TIMEOUT
         with ExitStack() as cleanup:
             if method == "GET":
                 req.cleanup = cleanup
@@ -264,6 +267,7 @@ class FleetRouterClient:
     def probe(self):
         now = self.now_fn()
         workers = {}
+        self._worker_timeouts.clear()
         for name in self.workers:
             try:
                 status, ready = self.request(name, "GET", "/v1/ready")
@@ -279,6 +283,7 @@ class FleetRouterClient:
             busy = ready.get("busy")
             if busy is not True and busy is not False:
                 continue
+            self._worker_timeouts[name] = ready.get("model_timeout_s")
             # Older workers expose only the loaded models.
             expected = self.workers[name].get("model")
             matches = expected is None or (

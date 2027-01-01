@@ -1,4 +1,4 @@
-import {fleetState, localBusyCount} from './fleet-state.mjs';
+import {fleetState, localBusyCount, slotCurrent} from './fleet-state.mjs';
 
 // The only transport owner for snapshot, inference and SSE. Browser receive time
 // diagnoses transport; only producer timestamps can renew an observation.
@@ -27,8 +27,11 @@ export function projectEvidence(data, now, fresh = true) {
   if (!data) return null;
   const contract = fleetState(data, {now, fresh});
   const view = contract ? {...data, fleetState: contract} : {...data};
-  if (Array.isArray(data.machines)) view.machines = data.machines.map(row => row?.trust === 'local' && row.busyCount != null
-    ? {...row, busyCount: localBusyCount(data, row, now)} : row);
+  if (Array.isArray(data.machines)) view.machines = data.machines.map(row => {
+    if (row?.busyCount == null) return row;
+    if (!slotCurrent(row, now)) return {...row, busyCount: null};
+    return row.trust === 'local' ? {...row, busyCount: localBusyCount(data, row, now)} : row;
+  });
   return view;
 }
 

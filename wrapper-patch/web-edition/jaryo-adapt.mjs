@@ -421,12 +421,12 @@ export function adaptEdition(rules, upstream) {
   }
   if (!rules.js['fleet-state.mjs']) rules.js['fleet-state.mjs'] = { stripComments: true, replace: {} };
   ensureReplace(rules.js['fleet-state.mjs'], maps.get('fleet-state.mjs'), 'function:localBusyCount',
-    '871a27bc03072df0191336dbaf9363118777dc8f916b0bc507defa2f34fe43db',
+    '450d06167c62f3723cbb10f36fa00717eaad96597c5e8c0a3089b021aae6368a',
     'export function localBusyCount(snapshot, machine) { return machine?.busyCount; }');
   const layout = rules.js['map-layout.mjs'];
   const layoutMap = maps.get('map-layout.mjs');
   for (const key of [
-    'function:windowsJobsEvidence', 'function:windowsLaneActivitySummary', 'function:windowsMacCaptionShift',
+    'import:./fleet-state.mjs', 'function:windowsJobsEvidence', 'function:windowsLaneActivitySummary', 'function:windowsMacCaptionShift',
     'function:windowsMapListEntries', 'function:windowsMacListEntries', 'function:windowsSharePublishRow',
     'function:routeReviewCounts', 'function:constellationLayout', 'const:focusedLaneLayout',
     'function:activitySummaryAt', 'function:pcAdaptersView',

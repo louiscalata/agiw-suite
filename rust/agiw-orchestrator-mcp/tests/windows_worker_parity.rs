@@ -677,6 +677,7 @@ fn repo_patch_timeout_precedence() {
     for (id, configured, job_timeout, payload_timeout, expected) in [
         ("m5-macbook-pro", None, None, None, 600),
         ("dual-gpu-pc", None, None, Some(120), 120),
+        ("dual-gpu-pc", Some(300), None, Some(1), 300),
         (lane, None, None, Some(120), 840),
         (lane, Some(30), None, Some(120), 30),
         (lane, Some(20), Some(10), Some(120), 10),
@@ -706,6 +707,8 @@ fn repo_patch_timeout_precedence() {
         let J::Array(ref results) = job(&case).unwrap() else {
             panic!()
         };
+        let advertised = configured.or((id == lane).then_some(840)).map(J::integer);
+        assert_eq!(results[0].get("model_timeout_s"), advertised.as_ref());
         assert_eq!(
             results[5].get("modelTimeoutS"),
             Some(&J::integer(expected)),

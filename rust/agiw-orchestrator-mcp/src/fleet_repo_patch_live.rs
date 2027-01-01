@@ -184,7 +184,7 @@ fn git(request: GitRequest<'_>) -> Result<Vec<u8>, GitError> {
 }
 
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
-fn open(endpoint: &str, body: &[u8], timeout: usize) -> Result<Vec<u8>, ChatError> {
+fn open(endpoint: &str, body: &[u8], deadline: Instant) -> Result<Vec<u8>, ChatError> {
     if body.len() > CHAT_REQUEST_LIMIT {
         return Err(ChatError::Transport);
     }
@@ -193,8 +193,9 @@ fn open(endpoint: &str, body: &[u8], timeout: usize) -> Result<Vec<u8>, ChatErro
         .rsplit_once(':')
         .and_then(|(_, p)| p.parse::<u16>().ok())
         .ok_or(ChatError::Transport)?;
-    let timeout = Duration::from_secs(timeout as u64);
-    let deadline = Instant::now() + timeout;
+    let timeout = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(ChatError::Timeout)?;
     let failure = |kind| match kind {
         ErrorKind::TimedOut | ErrorKind::WouldBlock => ChatError::Timeout,
         _ if Instant::now() >= deadline => ChatError::Timeout,

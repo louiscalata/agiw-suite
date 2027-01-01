@@ -259,14 +259,10 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                 if isinstance(rl, dict):
                     if timestamp and (latest_rl is None or latest_rl[0] is None or timestamp > latest_rl[0]):
                         latest_rl = (timestamp, rl)
-                if (
-                    "error" in typ
-                    or obj.get("status") == 429
-                    or payload.get("status") == 429
-                    or payload.get("status_code") == 429
-                ):
+                limited = _rate_limited(obj) or _rate_limited(payload)
+                if "error" in typ or limited:
                     if timestamp and (outcome_at is None or timestamp >= outcome_at):
-                        outcome = "429" if obj.get("status") == 429 or payload.get("status") == 429 else "error"
+                        outcome = "429" if limited else "error"
                         outcome_at = timestamp
                 elif (
                     "fail" in str(payload.get("type") or "").lower()
@@ -389,7 +385,7 @@ def _calls_24h(path: Path, rows: list[dict], now: dt.datetime, *, require_status
         for row in rows
         if (at := _iso(row.get("at")))
         and at >= cutoff
-        and (not require_status or row.get("status") or row.get("outcome"))
+        and (not require_status or row.get("outcome") or _ledger_status(row))
     )
 
 
@@ -414,9 +410,21 @@ def _ledger_rows(path: Path, errors: list | None = None):
     return rows
 
 
+_STATUS_FIELDS = ("status", "http_status", "status_code")
+
+
+def _ledger_status(row):
+    return next((row[key] for key in _STATUS_FIELDS if row.get(key)), None)
+
+
 def _rate_limited(row: dict):
-    status = row.get("status") or row.get("http_status") or row.get("status_code")
-    return status == 429 or row.get("outcome") == "429"
+    return any(row.get(key) == 429 for key in _STATUS_FIELDS) or row.get("outcome") == "429"
+
+
+def _ledger_outcome(row, default="observed"):
+    if _rate_limited(row):
+        return "429"
+    return _safe(row.get("outcome") or str(_ledger_status(row) or default))
 
 
 def _rate_fields(row: dict, now: dt.datetime):
@@ -453,6 +461,7 @@ def _shared_ledger_state(rows: list[dict], now: dt.datetime):
                 row
                 for row in reversed(ordered)
                 if row.get("outcome") == "ok"
+                and not _rate_limited(row)
                 and _iso(row.get("at"))
                 and _iso(row.get("at")) >= (_iso(reset) if reset else (_iso(limited_row.get("at")) or now))
             ),
@@ -497,7 +506,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                     "task": _safe(row.get("task")) or "Free pool route",
                     "lane": "codex-free-pool",
                     "tier": 2,
-                    "outcome": _safe(row.get("outcome") or str(row.get("status") or "observed")),
+                    "outcome": _ledger_outcome(row),
                     "escalated_from": None,
                 }
             )
@@ -542,7 +551,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                         "task": _safe(row.get("task")) or label,
                         "lane": lane_id,
                         "tier": tier,
-                        "outcome": _safe(row.get("outcome") or row.get("status") or "observed"),
+                        "outcome": _ledger_outcome(row),
                         "escalated_from": None,
                     }
                 )
@@ -571,7 +580,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                         {
                             "at": _stamp(_iso(r.get("at"))),
                             "task": _safe(r.get("task")) or "run",
-                            "outcome": _safe(r.get("outcome") or r.get("status") or "unknown"),
+                            "outcome": _ledger_outcome(r, "unknown"),
                             "duration_s": None,
                         }
                         for r in sorted(rows, key=_recent_ledger_key, reverse=True)[:10]
@@ -756,7 +765,7 @@ def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
                     {
                         "at": _stamp(at),
                         "task": "Nisi run",
-                        "outcome": _safe(row.get("outcome") or row.get("status") or "unknown"),
+                        "outcome": _ledger_outcome(row, "unknown"),
                         "duration_s": None,
                     }
                 )

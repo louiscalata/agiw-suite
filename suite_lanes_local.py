@@ -141,6 +141,37 @@ def _lane(lane_id, now, state="unknown", reason="not observed", model=None, metr
     }
 
 
+def _slot_counts(slots):
+    unknown = None, None
+    if isinstance(slots, dict):
+        if slots.get("complete") is False or slots.get("truncated") is True:
+            return unknown
+        busy, total = slots.get("busy"), slots.get("total")
+        if type(busy) is not int or type(total) is not int or not (0 <= busy <= total and total > 0):
+            return unknown
+        if "slots" not in slots:
+            return busy, total
+        rows = slots["slots"]
+    else:
+        rows = slots
+    if not isinstance(rows, list) or not rows:
+        return unknown
+    seen = set()
+    active = 0
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("is_processing")) is not bool:
+            return unknown
+        if "id" in row:
+            key = row["id"]
+            if type(key) not in (int, str) or key in seen:
+                return unknown
+            seen.add(key)
+        active += row["is_processing"]
+    if isinstance(slots, dict) and (busy, total) != (active, len(rows)):
+        return unknown
+    return active, len(rows)
+
+
 def _llama(lane_id, base, now, model):
     metrics = {
         "tok_s": None,
@@ -161,18 +192,7 @@ def _llama(lane_id, base, now, model):
             raw_metrics, metrics_code = _get(base + "/metrics")
         except (OSError, ValueError):
             raw_metrics, metrics_code = None, 0
-        busy = total = None
-        if code == 200 and isinstance(slots, list) and slots:
-            if all(isinstance(row, dict) and type(row.get("is_processing")) is bool for row in slots):
-                total = len(slots)
-                busy = sum(1 for row in slots if row.get("is_processing") is True)
-        elif (
-            code == 200
-            and isinstance(slots, dict)
-            and slots.get("complete") is not False
-            and slots.get("truncated") is not True
-        ):
-            busy, total = _number(slots.get("busy")), _number(slots.get("total"))
+        busy, total = _slot_counts(slots) if code == 200 else (None, None)
         metrics["slots_busy"], metrics["slots_total"] = busy, total
         if isinstance(raw_metrics, str):
             predicted = generation_seconds = None
@@ -191,12 +211,10 @@ def _llama(lane_id, base, now, model):
                         metrics["queue"] = value
             if predicted is not None and generation_seconds:
                 metrics["tok_s"] = predicted / generation_seconds
-        if metrics["tok_s"] is None and metrics_code != 200 and code == 200:
-            rows = slots if isinstance(slots, list) else slots.get("slots", []) if isinstance(slots, dict) else []
+        if metrics["tok_s"] is None and metrics_code != 200 and total is not None:
+            rows = slots if isinstance(slots, list) else slots.get("slots", [])
             rates = []
             for row in rows:
-                if not isinstance(row, dict):
-                    continue
                 direct = _number(row.get("predicted_per_second"))
                 if direct is not None:
                     rates.append(direct)

@@ -4,7 +4,7 @@ import {constellationLayout,fitGraph,prioritizeRuntimeModels,runtimeModelRoster,
 import {modelControlView,submitModelControl,MODEL_CONTROL_UNKNOWN} from '/model-control-view.mjs';
 import {createMonitorDesk, nodeInMonitor, moveMonitorTab, initialMonitorId, activityEvidence, runEvidence} from '/monitor-tabs.mjs';
 import {paintMonitorChrome} from '/monitor-board.mjs';
-import {fleetState,fleetMachines,fleetLanes,fleetSummary,fleetWord,fleetAge,fleetMachineCoverage,recordedCheckSummary} from '/fleet-state.mjs';
+import {slotCurrent,fleetState,fleetMachines,fleetLanes,fleetSummary,fleetWord,fleetAge,fleetMachineCoverage,recordedCheckSummary} from '/fleet-state.mjs';
 import {getMonitorStore} from '/monitor-store.mjs';
 const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
 const ACTIVE=new Set(['generating','busy']);
@@ -916,14 +916,14 @@ function onlineCodeTabLabel(mode,tight=false){if(mode.state==='ready'||mode.stat
   const several=mode.state==='processing'&&mode.runCounts&&mode.runCountsComplete!==false&&mode.runCounts.running+mode.runCounts.queued>1;
   if(several)return tight?`${mode.runCounts.running} running · ${mode.runCounts.queued} queued`:`Processing · ${mode.runCounts.running} running · ${mode.runCounts.queued} queued`;
   return mode.state==='processing'?(mode.client&&!tight?`Processing · ${mode.client}`:'Task processing'):mode.state==='unfinished'?'Unfinished task':'Route unknown';}
-function pcLiveRows(live,{feedFresh,snapshotAge}){
+function pcLiveRows(live,{feedFresh,snapshotAge,now=Date.now()/1000}){
   // The PC's own report, via the paired LAN link or the share files; shown only while fresh. Either way it is the PC's
   // word, never a measurement here: the paired link proves which machine sent it, an unsigned share file proves
   // nothing, so the share path is titled an unsigned report and is never called live, and rates are "reported".
   if(!feedFresh||!live||!Array.isArray(live.models)||!['lan','share'].includes(live.via)||!Number.isFinite(live.ageSeconds)||live.ageSeconds<0||!Number.isFinite(snapshotAge)||snapshotAge<0)return null;
   const age=live.ageSeconds+snapshotAge;if(age<0||age>30)return null;
   const via=live.via==='lan'?'paired LAN link, signed':'shared-folder files, unsigned';
-  const rows=live.models.slice(0,8).map(m=>[String(m.id),[m.loadedState==='loaded'?'Loaded':m.loadedState==='inactive'?'Not loaded':'Unknown',m.activity&&m.activity!=='unknown'?capital(m.activity):null,Number.isInteger(m.slotsTotal)?`${m.slotsBusy??'?'}/${m.slotsTotal} slots busy`:null,Number.isFinite(m.liveTokensPerSecond)?`${m.liveTokensPerSecond} tok/s reported`:null].filter(Boolean).join(' · ')]);
+  const rows=live.models.slice(0,8).map(m=>slotCurrent(m,now)?m:{id:m.id,loadedState:m.loadedState}).map(m=>[String(m.id),[m.loadedState==='loaded'?'Loaded':m.loadedState==='inactive'?'Not loaded':'Unknown',m.activity&&m.activity!=='unknown'?capital(m.activity):null,Number.isInteger(m.slotsTotal)?`${m.slotsBusy??'?'}/${m.slotsTotal} slots busy`:null,Number.isFinite(m.liveTokensPerSecond)?`${m.liveTokensPerSecond} tok/s reported`:null].filter(Boolean).join(' · ')]);
   // Every graphics adapter the PC reports (the AMD card too, which the worker heartbeat leaves out), inside the same
   // 30 s gate. A reading is whole-card load from every app, never a running model.
   if(Array.isArray(live.gpus)&&live.gpus.length)rows.push(...pcAdaptersView(live.gpus,{feedFresh:true}).rows);

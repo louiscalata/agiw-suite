@@ -691,6 +691,18 @@ fn peer_attribution_and_legacy_joins_match_python() {
 }
 
 #[test]
+fn slot_expiry_matches_python() {
+    let mut cases = Cases::default();
+    let snapshot = parse(
+        r#"{"host":"mac","machines":[{"host":"pc","platform":"windows","state":"up","trust":"authenticated","observedAt":"1970-01-01T00:16:40Z","slotObservedUnix":996,"loadedCount":1,"busyCount":0,"modelsComplete":true}]}"#,
+    );
+    for now in [1011., 1012.] {
+        cases.build(snapshot.clone(), Null, Float(now));
+    }
+    cases.compare();
+}
+
+#[test]
 // fleet_state.py: def _build_machine_facts(snapshot, roots, lanes, by_id, peer_reports, local_id, now)
 fn inventory_and_activity_totals_match_python() {
     python_version::require_python();

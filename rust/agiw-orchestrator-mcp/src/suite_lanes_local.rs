@@ -797,6 +797,60 @@ fn unavailable(error: &ProbeError) -> bool {
 
 pub type Fetch = dyn Fn(&PyStr) -> Reply + Send + Sync;
 
+fn slot_counts(slots: &Value) -> Option<(Value, Value)> {
+    let rows = match slots {
+        Value::Array(rows) => rows,
+        Value::Object(_) => {
+            if slots.get("complete") == Some(&Value::Bool(false))
+                || slots.get("truncated") == Some(&Value::Bool(true))
+            {
+                return None;
+            }
+            let (Value::Integer(busy), Value::Integer(total)) =
+                (slots.get("busy")?, slots.get("total")?)
+            else {
+                return None;
+            };
+            if busy.starts_with('-')
+                || total.starts_with('-')
+                || total == "0"
+                || (busy.len(), busy) > (total.len(), total)
+            {
+                return None;
+            }
+            match slots.get("slots") {
+                None => return Some((Value::Integer(busy.clone()), Value::Integer(total.clone()))),
+                Some(Value::Array(rows)) => rows,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut active = 0;
+    for row in rows {
+        let Value::Bool(processing) = row.get("is_processing")? else {
+            return None;
+        };
+        if let Some(id) = row.get("id") {
+            if !matches!(id, Value::String(_) | Value::Integer(_))
+                || !seen.insert(json::dumps(id, json::DUMPS_COMPACT))
+            {
+                return None;
+            }
+        }
+        active += i128::from(*processing);
+    }
+    let counts = (Value::integer(active), Value::integer(rows.len() as i128));
+    if rows.is_empty()
+        || matches!(slots, Value::Object(_))
+            && (slots.get("busy")? != &counts.0 || slots.get("total")? != &counts.1)
+    {
+        return None;
+    }
+    Some(counts)
+}
+
 // suite_lanes_local.py: def _llama(lane_id, base, now, model)
 pub fn llama(
     id: &str,
@@ -816,30 +870,8 @@ pub fn llama(
             Err(e) if unavailable(&e) => (Value::Null, 0),
             Err(e) => return Err(e),
         };
-        let (busy, total) = match (&slots, status) {
-            (Value::Array(rows), 200)
-                if !rows.is_empty()
-                    && rows
-                        .iter()
-                        .all(|r| matches!(r.get("is_processing"), Some(Value::Bool(_)))) =>
-            {
-                (
-                    Value::integer(
-                        rows.iter()
-                            .filter(|r| r.get("is_processing") == Some(&Value::Bool(true)))
-                            .count() as i128,
-                    ),
-                    Value::integer(rows.len() as i128),
-                )
-            }
-            (Value::Object(_), 200)
-                if slots.get("complete") != Some(&Value::Bool(false))
-                    && slots.get("truncated") != Some(&Value::Bool(true)) =>
-            {
-                (metric(&slots, "busy")?, metric(&slots, "total")?)
-            }
-            _ => (Value::Null, Value::Null),
-        };
+        let counts = (status == 200).then(|| slot_counts(&slots)).flatten();
+        let (busy, total) = counts.clone().unwrap_or((Value::Null, Value::Null));
         let mut reason = "health ok".to_owned();
         if busy != Value::Null && total != Value::Null {
             reason += &format!(
@@ -856,7 +888,7 @@ pub fn llama(
                 &mut metrics,
             )?;
         }
-        if metrics.get("tok_s") == Some(&Value::Null) && metrics_code != 200 && status == 200 {
+        if metrics.get("tok_s") == Some(&Value::Null) && metrics_code != 200 && counts.is_some() {
             metrics.set("tok_s", slot_rate(&slots)?);
         }
         if nonnegative(metrics.get("tok_s"))?.is_none() {

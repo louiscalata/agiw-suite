@@ -22,6 +22,24 @@ class FleetStateTests(unittest.TestCase):
     def fleet(self, seconds=0):
         return build_fleet_state(self.snapshot, now=self.now + seconds)
 
+    def test_peer_slot_expiry(self):
+        peer = dict(
+            host="pc",
+            platform="windows",
+            observedAt="1970-01-01T00:16:40Z",
+            state="up",
+            trust="authenticated",
+            busyCount=0,
+            loadedCount=1,
+            modelsComplete=True,
+        )
+        snapshot = dict(host="mac", machines=[peer])
+        for stamp, now, expected in ((996, 1011, 0), (996, 1012, None), (1003, 1000, None), (None, 1000, None)):
+            peer["slotObservedUnix"] = stamp
+            row = build_fleet_state(snapshot, now=now)["facts"][-1]["evidence"]
+            self.assertEqual((row["busyCount"], row["loadedCount"]), (expected, 1))
+        self.assertEqual(peer["busyCount"], 0)
+
     def test_shared_fixture_is_the_production_projection(self):
         self.assertEqual(self.fleet(), FIXTURE["fleetState"])
 

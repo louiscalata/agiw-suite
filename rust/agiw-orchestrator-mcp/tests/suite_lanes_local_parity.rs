@@ -113,11 +113,42 @@ fn overflowing_number() {
 }
 
 #[test]
+fn contradictory_slots_withdraw_rates_and_counts() {
+    let slot = Value::object(vec![
+        ("id", num(0)),
+        ("is_processing", Bool(false)),
+        ("predicted_per_second", num(17)),
+    ]);
+    for slots in [
+        Array(vec![slot.clone(), slot.clone()]),
+        Value::object(vec![("busy", num(3)), ("total", num(2))]),
+        Value::object(vec![("busy", num(0)), ("total", num(0))]),
+        Value::object(vec![
+            ("complete", Bool(false)),
+            ("slots", Array(vec![slot])),
+        ]),
+    ] {
+        let lane = local::llama("mbp-muse", "fixture", "now", None, &move |url| {
+            if url.ends_with("/metrics") {
+                Ok((Null, 501))
+            } else {
+                Ok((slots.clone(), 200))
+            }
+        })
+        .unwrap();
+        for key in ["slots_busy", "slots_total", "tok_s"] {
+            assert_eq!(lane.get("metrics").unwrap().get(key), Some(&Null));
+        }
+    }
+}
+
+#[test]
 // suite_lanes_local.py: def _llama(lane_id, base, now, model)
 fn slot_division() {
     let mut oracle = Oracle::new(SCRIPT);
     for seconds in [num(3), Float(3.)] {
         let slots = Array(vec![Value::object(vec![
+            ("is_processing", Bool(true)),
             ("n_decoded", Value::integer(9007199254740993)),
             ("t_token_generation", seconds),
         ])]);

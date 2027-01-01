@@ -1037,6 +1037,31 @@ class _FakeModel:
 class PromptAndDiagnosticsTests(unittest.TestCase):
     """Pure prompt, excerpt and line-ending helpers; no git, no model."""
 
+    def test_shared_retry_deadline(self):
+        patcher = rp.chat_patcher("http://127.0.0.1:9/v1/chat/completions", "m", 600)
+        clock = Mock(return_value=100)
+
+        def reply(*args):
+            if clock.return_value == 100:
+                clock.return_value += elapsed
+                return "no edits", "stop"
+            return '{"files":{"a":"y"}}', "stop"
+
+        for elapsed in (350, 600):
+            clock.return_value = 100
+            with (
+                mock.patch.object(rp.time, "monotonic", clock),
+                mock.patch.object(rp, "_chat_reply", side_effect=reply) as ask,
+            ):
+                if elapsed == 350:
+                    self.assertEqual(patcher({"a": "x"}, "edit a", ".", allowlist=["a"]), {"a": "y"})
+                    self.assertEqual([call.args[3] for call in ask.call_args_list], [600, 250])
+                else:
+                    with self.assertRaises(rp.Refused):
+                        patcher({"a": "x"}, "edit a", ".", allowlist=["a"])
+                    self.assertTrue(patcher.last["timeout"])
+                    self.assertEqual(ask.call_count, 1)
+
     def test_output_contract_sentence_sits_before_files_and_after_task(self):
         sentence = "Respond only with SEARCH/REPLACE blocks, no explanation."
         prompt = rp._user_prompt({"README.md": "hello\n"}, "edit readme", ["README.md"], None)
