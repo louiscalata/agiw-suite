@@ -339,7 +339,7 @@ def codemode_jobs(runs_root: Path, specs: list[dict[str, Any]], now: float) -> t
             truncated += 1
         run_id = _string(data.get("run_id"), 40) or manifest.parent.name
         certified = data.get("verification") == "CERTIFIED"
-        for index, metric in enumerate((data.get("metrics") or [])[:8]):
+        for index, metric in reversed(list(enumerate(data["metrics"][:8]))):
             if not isinstance(metric, dict) or metric.get("kind") != "local":
                 continue
             endpoint = _string(metric.get("endpoint"), 80) or ""

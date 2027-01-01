@@ -777,6 +777,30 @@ class Codemode(unittest.TestCase):
         self.assertEqual(jobs["lastSuccess"]["model"], "q")
         self.assertIn("not decode", source["detail"])
 
+    def test_codemode_stages_newest_first(self):
+        specs = [{"id": "deep", "port": 1234}, {"id": "fast", "port": 1235}]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "20260924-053702-fd15a3"
+            run.mkdir()
+            manifest = run / "manifest.json"
+            for finish, state, latest_success in (("stop", "success", "g"), ("error", "error", "q")):
+                with self.subTest(finish=finish):
+                    metrics = [
+                        {"stage": stage, "kind": "local", "served": model, "finish": outcome,
+                         "endpoint": f"http://127.0.0.1:{port}", "tok": 10, "sec": 1}
+                        for stage, model, outcome, port in (
+                            ("draft", "q", "stop", 1234), ("verify", "g", finish, 1235)
+                        )
+                    ]
+                    manifest.write_text(json.dumps({"run_id": "run", "metrics": metrics}))
+                    jobs, _ = probes.codemode_jobs(Path(tmp), specs, time.time())
+                    self.assertEqual(jobs["lastSuccess"]["model"], latest_success)
+                    self.assertEqual(
+                        [(row["id"], row["lane"], row["state"]) for row in jobs["recent"]],
+                        [(f"{run.name}:run:verify:1", "fast", state),
+                         (f"{run.name}:run:draft:0", "deep", "success")],
+                    )
+
     def test_a_manifest_a_few_milliseconds_ahead_of_the_clock_is_read(self):
         specs = [{"id": "deep", "port": 1234, "alias": "q"}]
         with tempfile.TemporaryDirectory() as tmp:
