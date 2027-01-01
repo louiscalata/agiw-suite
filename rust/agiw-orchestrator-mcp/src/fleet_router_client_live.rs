@@ -217,6 +217,10 @@ pub fn load_workers(root: &Path, path: &Path) -> Result<(Workers, Value), FleetE
                 "request_mode",
                 pilot::request_mode(root, name, row.get("request_mode"))?,
             ),
+            (
+                "request_mode_explicit",
+                Value::Bool(!matches!(row.get("request_mode"), None | Some(Value::Null))),
+            ),
         ]);
         if matches!(row.get("job_timeout_s"), None | Some(Value::Null)) {
             let lane = pilot::lane_defaults(root, name, None)?;

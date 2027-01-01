@@ -215,6 +215,7 @@ def load_workers(path):
             "max_tokens": row.get("max_tokens"),
             "response_format": _response_format(name, row.get("response_format")),
             "request_mode": _request_mode(name, row.get("request_mode")),
+            "request_mode_explicit": row.get("request_mode") is not None,
         }
         if row.get("job_timeout_s") is None:
             workers[name]["lane_model_timeout_s"] = pilot.lane_defaults(name).get("model_timeout_s")
@@ -355,13 +356,7 @@ class FleetRouterClient:
         if row.get("response_format") is not None:
             body["response_format"] = row["response_format"]
         mode = row.get("request_mode")
-        if mode == "chat":
-            try:
-                if pilot.request_mode(name) == "chat":
-                    mode = None
-            except (pilot.Refused, OSError, ValueError, RecursionError):
-                pass
-        if mode is not None:
+        if mode is not None and (mode != "chat" or row.get("request_mode_explicit") is not False):
             body["request_mode"] = mode
         try:
             status, receipt = self.request(name, "POST", "/v1/jobs", body)

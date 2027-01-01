@@ -5,9 +5,11 @@ use agiw_orchestrator_mcp::fleet_repo_patch::PROGRAM;
 use agiw_orchestrator_mcp::fleet_router_client::{
     FleetRouterClient, RequestError, RunError, Transport,
 };
+use agiw_orchestrator_mcp::fleet_router_client_live::load_workers;
 use agiw_orchestrator_mcp::fleet_routing_plan::WorkerEvidence;
 use agiw_orchestrator_mcp::fleet_state::FleetError;
 use agiw_orchestrator_mcp::json::{self, Value};
+use agiw_orchestrator_mcp::{fleet, urandom};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -1492,6 +1494,63 @@ fn inspected(inspect: &Value, key: &str) -> String {
         .to_owned()
 }
 
+fn dispatch_loaded_mode(mode: Option<&str>, lose_lane_config: bool) -> Value {
+    let temp = suite_oracle::Cleanup(urandom::mkdtemp("router-mode-").unwrap());
+    let root = &temp.0;
+    let lane_config = root.join(fleet::ROUTER_CONFIG);
+    fs::create_dir_all(lane_config.parent().unwrap()).unwrap();
+    fs::write(&lane_config, "{}").unwrap();
+    let fixture = root.join("fixture");
+    fs::write(&fixture, [b'x'; 40]).unwrap();
+    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o600)).unwrap();
+    let worker = "m5-macbook-pro";
+    let mut row = Value::object(vec![
+        ("url", s("http://127.0.0.1:9")),
+        ("token_file", s(fixture.to_str().unwrap())),
+    ]);
+    if let Some(mode) = mode {
+        row.set("request_mode", s(mode));
+    }
+    let config = Value::object(vec![("workers", Value::object(vec![(worker, row)]))]);
+    let config_path = root.join("router.json");
+    fs::write(&config_path, json::dumps(&config, json::DUMPS_COMPACT)).unwrap();
+    let (workers, _) = load_workers(root, &config_path).unwrap();
+    if lose_lane_config {
+        fs::remove_file(lane_config).unwrap();
+    }
+    let mut sample = case(
+        &[worker],
+        vec![],
+        (ready_named(false), Some(post_status(409))),
+        ("tiny-arithmetic.mjs", "routine", "off"),
+        Value::Null,
+        None,
+        "none",
+    );
+    sample.set("workers", workers.rows().clone());
+    let answer = execute(root, &sample);
+    let Value::Array(calls) = answer.get("calls").unwrap() else {
+        panic!("missing transport calls");
+    };
+    let Value::Array(post) = &calls[1] else {
+        panic!("missing dispatch");
+    };
+    assert_eq!(post[1].as_str(), Some("POST"));
+    post[3].clone()
+}
+
+#[test]
+fn explicit_chat_is_dispatched_when_router_default_is_chat() {
+    let body = dispatch_loaded_mode(Some("chat"), false);
+    assert_eq!(body.get("request_mode"), Some(&s("chat")));
+}
+
+#[test]
+fn omitted_chat_stays_omitted_when_lane_config_disappears() {
+    let body = dispatch_loaded_mode(None, true);
+    assert_eq!(body.get("request_mode"), None);
+}
+
 #[test]
 fn dispatch_preserves_non_chat_modes_and_sends_chat_overrides() {
     let mut oracle = Oracle::new(include_str!("fleet_router_client.pyfragment"));
@@ -1503,7 +1562,7 @@ fn dispatch_preserves_non_chat_modes_and_sends_chat_overrides() {
             "completion-grammar",
             Some("completion-grammar"),
         ),
-        ("m5-macbook-pro", "chat", None),
+        ("m5-macbook-pro", "chat", Some("chat")),
         (
             "m5-macbook-pro",
             "completion-grammar",
