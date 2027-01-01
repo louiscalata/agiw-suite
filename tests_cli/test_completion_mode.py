@@ -195,8 +195,13 @@ class CompletionConfigTests(unittest.TestCase):
             body = client.request.call_args.args[3]
             execute = mock.Mock(side_effect=RuntimeError("fixture"))
             worker = ww.Worker(
-                name, "m", "http://127.0.0.1:9/v1/chat/completions", directory,
-                request_mode="completion-grammar", execute=execute, commit=lambda: "a" * 40,
+                name,
+                "m",
+                "http://127.0.0.1:9/v1/chat/completions",
+                directory,
+                request_mode="completion-grammar",
+                execute=execute,
+                commit=lambda: "a" * 40,
             )
             worker.run_job(body)
             return body, execute.call_args.kwargs["request_mode_value"]
@@ -267,11 +272,9 @@ class CompletionConfigTests(unittest.TestCase):
                         row["request_mode"] = configured
                     cfg.write_text(json.dumps({"workers": {name: row}}))
                     workers = rc.load_workers(str(cfg))[0]
-                    client = rc.FleetRouterClient(
-                        {name: workers[name]}, jev_preanalysis="off", now_fn=lambda: now
-                    )
+                    client = rc.FleetRouterClient({name: workers[name]}, jev_preanalysis="off", now_fn=lambda: now)
                     evidence = {name: rc.routing.WorkerEvidence(now, True, True, True, False)}
-                    client.probe = lambda: (evidence, now)
+                    client.probe = lambda evidence=evidence: (evidence, now)
                     client.request = mock.Mock(return_value=(409, {}))
                     client.run("job-1", "tiny-arithmetic.mjs")
                     body = client.request.call_args.args[3]
