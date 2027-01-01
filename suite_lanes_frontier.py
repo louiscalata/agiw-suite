@@ -134,12 +134,21 @@ def _files(path: Path, pattern: str = "*") -> list[Path]:
         return []
 
 
-def _read_tail(path: Path) -> bytes:
+def _read_tail(path: Path, *, align: bool = False) -> bytes:
     with path.open("rb") as f:
         f.seek(0, os.SEEK_END)
         size = f.tell()
-        f.seek(max(0, size - _TAIL))
-        return f.read(_TAIL)
+        offset = max(0, size - _TAIL)
+        f.seek(offset - 1 if align and offset else offset)
+        previous = f.read(1) if align and offset else b""
+        data = f.read(_TAIL)
+        if previous and previous not in (b"\r", b"\n"):
+            # The bounded read began mid-record. Keep only complete lines.
+            first_line = re.match(rb"[^\r\n]*(?:\r\n?|\n|$)", data)
+            return data[first_line.end():]
+        if previous == b"\r" and data.startswith(b"\n"):
+            return data[1:]
+        return data
 
 
 def _tail_covers(path: Path, times: list[dt.datetime], cutoff: dt.datetime) -> bool:
@@ -319,31 +328,29 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         at, rl = latest_rl
         primary = rl.get("primary") if isinstance(rl.get("primary"), dict) else rl
         secondary = rl.get("secondary") if isinstance(rl.get("secondary"), dict) else None
+        resets, blocking = [], []
         for name, item in (("primary", primary), ("secondary", secondary)):
-            if isinstance(item, dict) and isinstance(item.get("used_percent"), (int, float)):
-                usage[name + "_used_percent"] = item["used_percent"]
-        used_vals = [
-            x.get("used_percent")
-            for x in (primary, secondary)
-            if isinstance(x, dict) and isinstance(x.get("used_percent"), (int, float))
-        ]
-        used = max(used_vals) if used_vals else None
-        reset_values = [
-            _iso(x.get("resets_at")) for x in (primary, secondary) if isinstance(x, dict) and _iso(x.get("resets_at"))
-        ]
-        secs = [
-            x.get("resets_in_seconds")
-            for x in (primary, secondary)
-            if isinstance(x, dict) and isinstance(x.get("resets_in_seconds"), (int, float))
-        ]
-        if reset_values:
-            reset_dt = min(reset_values)
+            if item is None:
+                continue
+            percent = item.get("used_percent")
+            if isinstance(percent, (int, float)):
+                usage[name + "_used_percent"] = percent
+                used = percent if used is None else max(used, percent)
+            reset_dt = _iso(item.get("resets_at"))
+            delay = None
+            if reset_dt is None and isinstance(item.get("resets_in_seconds"), (int, float)):
+                delay = max(0, int(item["resets_in_seconds"]))
+                reset_dt = at + dt.timedelta(seconds=delay) if at else None
+            if reset_dt is not None:
+                resets.append((reset_dt, delay))
+                if isinstance(percent, (int, float)) and percent >= 100 and reset_dt > now:
+                    blocking.append((reset_dt, delay))
+        if resets:
+            select = max if blocking else min
+            reset_dt, delay = select(blocking or resets, key=lambda item: item[0])
             resets_at = _stamp(reset_dt)
-            retry = max(0, int((reset_dt - now).total_seconds()))
-        elif secs:
-            retry = max(0, int(min(secs)))
-            resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at else None
-        limited = bool(used >= 100 and resets_at is not None and _iso(resets_at) > now) if used is not None else None
+            retry = delay if delay is not None else max(0, int((reset_dt - now).total_seconds()))
+        limited = bool(blocking) if used is not None else None
     if limited:
         state, reason = "rate_limited", "Rate limit observed"
     elif session_seen:
@@ -374,11 +381,13 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     ), routes
 
 
-def _calls_24h(path: Path, rows: list[dict], now: dt.datetime, *, require_status: bool = False) -> int | None:
+def _calls_24h(
+    path: Path, rows: list[dict], now: dt.datetime, *, complete: bool, require_status: bool = False
+) -> int | None:
     """Count the last day's rows, or None when the tail does not hold the whole day."""
     cutoff = now - dt.timedelta(hours=24)
     times = [at for row in rows if (at := _iso(row.get("at")))]
-    if not _tail_covers(path, times, cutoff):
+    if not complete or not _tail_covers(path, times, cutoff):
         return None
     return sum(
         1
@@ -390,24 +399,24 @@ def _calls_24h(path: Path, rows: list[dict], now: dt.datetime, *, require_status
 
 
 def _ledger_rows(path: Path, errors: list | None = None):
-    """Return rows with valid timestamps, reporting malformed ledger entries."""
+    """Return rows with valid timestamps and whether every full record was readable."""
     rows = []
+    complete = True
     try:
-        for line in _read_tail(path).splitlines():
+        for line in _read_tail(path, align=True).splitlines():
             try:
                 row = json.loads(line)
             except (UnicodeError, ValueError):
-                if errors is not None:
-                    errors.append({"lane": "ledger", "error": "ValueError: invalid ledger row"})
+                row = None
+            if isinstance(row, dict) and _iso(row.get("at")):
+                rows.append(row)
                 continue
-            if not isinstance(row, dict) or not _iso(row.get("at")):
-                if errors is not None:
-                    errors.append({"lane": "ledger", "error": "ValueError: invalid ledger row"})
-                continue
-            rows.append(row)
+            complete = False
+            if errors is not None:
+                errors.append({"lane": "ledger", "error": "ValueError: invalid ledger row"})
     except OSError:
-        return []
-    return rows
+        return [], False
+    return rows, complete
 
 
 _STATUS_FIELDS = ("status", "http_status", "status_code")
@@ -495,7 +504,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
         )
         lanes.append(_lane("codex-cli", "frontier", 2, "Codex CLI"))
     pool_path = _lane_ledger(config, "codex-free-pool")
-    rows = _ledger_rows(pool_path, errors) if pool_path.exists() else []
+    rows, complete = _ledger_rows(pool_path, errors) if pool_path.exists() else ([], False)
     if rows:
         state, latest, retry, resets = _shared_ledger_state(rows, now)
         for row in rows:
@@ -525,7 +534,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                     "resets_at": resets,
                     "source": "free-pool ledger",
                 },
-                usage={"calls_24h": _calls_24h(pool_path, rows, now, require_status=True)},
+                usage={"calls_24h": _calls_24h(pool_path, rows, now, complete=complete, require_status=True)},
                 recent=[],
             )
         )
@@ -539,7 +548,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
         lanes.append(_lane("codex-free-pool", "frontier", 2, "Codex Free Pool", reason="no ledger found"))
     for lane_id, label, tier in (("gemini-neon", "Gemini Neon", 2), ("mythos", "Mythos", 3), ("astra", "Astra", 3)):
         ledger = _lane_ledger(config, lane_id)
-        rows = _ledger_rows(ledger, errors) if ledger.exists() else []
+        rows, complete = _ledger_rows(ledger, errors) if ledger.exists() else ([], False)
         if rows:
             state, latest, retry, reset = _shared_ledger_state(rows, now)
             newest = _iso(latest.get("at"))
@@ -575,7 +584,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                         "resets_at": reset,
                         "source": "configured ledger",
                     },
-                    usage={"calls_24h": _calls_24h(ledger, rows, now)},
+                    usage={"calls_24h": _calls_24h(ledger, rows, now, complete=complete)},
                     recent=[
                         {
                             "at": _stamp(_iso(r.get("at"))),
@@ -659,7 +668,7 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
 
 def _jev(config: dict, now: dt.datetime, errors: list):
     path = _path(config, "jev_ledger", ".local/state/agiw/lanes/jev.jsonl")
-    rows = _ledger_rows(path) if path.exists() else []
+    rows, _ = _ledger_rows(path) if path.exists() else ([], False)
     exists = _path(config, "jev_executable", "bin/agiw-jev").exists()
     recent, routes = [], []
     for row in rows:

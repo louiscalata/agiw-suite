@@ -82,6 +82,25 @@ class FrontierTests(unittest.TestCase):
         self.assertTrue(codex["recent"])
         self.assertNotIn("PRIVATE PROMPT", json.dumps(found))
 
+    def test_codex_exhausted_window_uses_its_own_reset(self):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        for primary_used in (20, 100):
+            session.write_text(json.dumps({
+                "type": "event_msg",
+                "timestamp": self.now.isoformat(),
+                "payload": {"rate_limits": {
+                    "primary": {"used_percent": primary_used, "resets_at": "2026-11-30T20:01:00Z"},
+                    "secondary": {"used_percent": 100, "resets_in_seconds": 3600},
+                }},
+            }))
+            for elapsed, expected in ((0, "rate_limited"), (90, "rate_limited"), (3600, "up")):
+                with self.subTest(primary_used=primary_used, elapsed=elapsed):
+                    lane, _ = lanes._codex(self.config(), self.now + dt.timedelta(seconds=elapsed), [])
+                    self.assertEqual(lane["state"], expected)
+                    if expected == "rate_limited":
+                        self.assertEqual(lane["rate_limit"]["resets_at"], "2026-11-30T21:00:00Z")
+
     def test_overflowing_retry_after_is_treated_as_missing(self):
         now = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
         for huge in (10**400, 10**300, float("inf")):
@@ -428,6 +447,28 @@ class FrontierTests(unittest.TestCase):
                 self.assertEqual(found["codex-cli"]["state"], "up")
                 self.assertEqual(found["codex-free-pool"]["usage"]["calls_24h"], expected)
                 self.assertEqual(found["gemini-neon"]["usage"]["calls_24h"], expected)
+
+    def test_damaged_ledger_record_makes_call_count_unknown(self):
+        path = self.home / "neon.jsonl"
+        config = dict(self.config(), ledgers={"gemini-neon": str(path)})
+        old = '{"at":"2026-11-29T19:00:00Z","outcome":"ok"}\n'
+        recent = '{"at":"2026-11-30T19:00:00Z","outcome":"ok"}'
+        clipped = json.dumps({"at": "2026-11-29T18:00:00Z", "pad": "x" * lanes._TAIL}) + "\n"
+        boundary = "prefix\n" + "x" * (lanes._TAIL - len(old + recent) - 1) + "\n"
+        for data, expected in (
+            (old + recent, 1),
+            (old + recent[:-1], None),
+            (clipped + old + recent, 1),
+            (clipped + old + recent[:-1], None),
+            (boundary + old + recent, None),
+        ):
+            with self.subTest(size=len(data), expected=expected):
+                path.write_text(data)
+                found, _, errors = lanes.collect_frontier_lanes(self.now, config)
+                lane = next(row for row in found if row["id"] == "gemini-neon")
+                self.assertEqual(lane["state"], "up")
+                self.assertEqual(lane["usage"]["calls_24h"], expected)
+                self.assertEqual(len(errors), int(expected is None))
 
     def test_damaged_session_record_makes_count_unknown(self):
         session = self.home / ".codex/sessions/current.jsonl"
