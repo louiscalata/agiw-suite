@@ -196,6 +196,16 @@ class SavedAgentTests(unittest.TestCase):
         self.assertEqual(sa.consume(events, cancelled.append), ("", "sess_1", "agent.session.turn.cancelled"))
         self.assertEqual(cancelled, ["sess_1"])
 
+    def test_a_cap_reached_before_the_session_is_named_still_cancels_it(self):
+        events = [
+            {"type": "agent.session.usage", "usage": usage(0, 25_000)},
+            {"type": "agent.session.created", "session": {"id": "sess_1"}},
+            {"type": "agent.session.turn.cancelled"},
+        ]
+        cancelled = []
+        sa.consume(events, cancelled.append)
+        self.assertEqual(cancelled, ["sess_1"])
+
     def test_completed_turn_at_the_cap_keeps_the_answer(self):
         events = [
             {"type": "agent.output_text.delta", "session_id": "sess_1", "delta": "Yes"},
