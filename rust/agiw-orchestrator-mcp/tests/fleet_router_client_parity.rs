@@ -1493,6 +1493,49 @@ fn inspected(inspect: &Value, key: &str) -> String {
 }
 
 #[test]
+fn dispatch_preserves_non_chat_modes_and_sends_chat_overrides() {
+    let mut oracle = Oracle::new(include_str!("fleet_router_client.pyfragment"));
+    let root = prepare(&oracle.home);
+    for (worker, chosen, sent) in [
+        ("monterey-mac-pro", "chat", Some("chat")),
+        (
+            "monterey-mac-pro",
+            "completion-grammar",
+            Some("completion-grammar"),
+        ),
+        ("m5-macbook-pro", "chat", None),
+        (
+            "m5-macbook-pro",
+            "completion-grammar",
+            Some("completion-grammar"),
+        ),
+    ] {
+        let sample = case(
+            &[worker],
+            vec![("request_mode", s(chosen))],
+            (ready_named(false), Some(post_ok())),
+            ("tiny-arithmetic.mjs", "routine", "off"),
+            Value::Null,
+            None,
+            "none",
+        );
+        let answer = compare(&mut oracle, &root, &sample);
+        let Value::Array(calls) = answer.get("calls").unwrap() else {
+            panic!("missing transport calls");
+        };
+        let Value::Array(post) = &calls[1] else {
+            panic!("missing dispatch");
+        };
+        assert_eq!(post[1].as_str(), Some("POST"));
+        assert_eq!(
+            post[3].get("request_mode"),
+            sent.map(s).as_ref(),
+            "{worker}: {chosen}"
+        );
+    }
+}
+
+#[test]
 fn refresh_expired_evidence() {
     let mut oracle = Oracle::new(include_str!("fleet_router_client.pyfragment"));
     let root = prepare(&oracle.home);

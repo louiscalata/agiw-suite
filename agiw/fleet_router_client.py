@@ -354,8 +354,15 @@ class FleetRouterClient:
             body["disable_thinking"] = True
         if row.get("response_format") is not None:
             body["response_format"] = row["response_format"]
-        if row.get("request_mode") not in (None, "chat"):
-            body["request_mode"] = row["request_mode"]
+        mode = row.get("request_mode")
+        if mode == "chat":
+            try:
+                if pilot.request_mode(name) == "chat":
+                    mode = None
+            except (pilot.Refused, OSError, ValueError, RecursionError):
+                pass
+        if mode is not None:
+            body["request_mode"] = mode
         try:
             status, receipt = self.request(name, "POST", "/v1/jobs", body)
         except HTTPError as error:

@@ -209,16 +209,32 @@ class CompletionConfigTests(unittest.TestCase):
             self.assertEqual(workers["monterey-mac-pro"]["request_mode"], "completion-grammar")
             self.assertEqual(workers["m5-macbook-pro"]["request_mode"], "chat")
             now = 1000.0
-            client = rc.FleetRouterClient(
-                {"monterey-mac-pro": workers["monterey-mac-pro"]}, jev_preanalysis="off", now_fn=lambda: now
-            )
-            evidence = {"monterey-mac-pro": rc.routing.WorkerEvidence(now, True, True, True, False)}
-            bodies = []
-            client.probe = lambda: (evidence, now)
-            client.request = lambda name, method, path, body=None: bodies.append(body) or (409, {})
-            client.run("job-1", "tiny-arithmetic.mjs")
-            self.assertEqual(bodies[0]["request_mode"], "completion-grammar")
-            self.assertEqual(bodies[0]["route"]["worker"], "monterey-mac-pro")
+            for name, configured, sent in (
+                ("monterey-mac-pro", "chat", "chat"),
+                ("monterey-mac-pro", None, "completion-grammar"),
+                ("monterey-mac-pro", "completion-grammar", "completion-grammar"),
+                ("m5-macbook-pro", "chat", None),
+                ("m5-macbook-pro", "completion-grammar", "completion-grammar"),
+            ):
+                with self.subTest(worker=name, configured=configured):
+                    row = rows[name].copy()
+                    if configured is not None:
+                        row["request_mode"] = configured
+                    cfg.write_text(json.dumps({"workers": {name: row}}))
+                    workers = rc.load_workers(str(cfg))[0]
+                    client = rc.FleetRouterClient(
+                        {name: workers[name]}, jev_preanalysis="off", now_fn=lambda: now
+                    )
+                    evidence = {name: rc.routing.WorkerEvidence(now, True, True, True, False)}
+                    client.probe = lambda: (evidence, now)
+                    client.request = mock.Mock(return_value=(409, {}))
+                    client.run("job-1", "tiny-arithmetic.mjs")
+                    body = client.request.call_args.args[3]
+                    self.assertEqual(body["route"]["worker"], name)
+                    if sent is None:
+                        self.assertNotIn("request_mode", body)
+                    else:
+                        self.assertEqual(body.get("request_mode"), sent)
             rows["m5-macbook-pro"]["request_mode"] = "raw"
             cfg.write_text(json.dumps({"workers": rows}))
             with self.assertRaises(rc.Refused):

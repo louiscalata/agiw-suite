@@ -355,7 +355,10 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             .get("request_mode")
             .filter(|value| !matches!(value, Value::Null))
         {
-            if value.as_str() != Some("chat") {
+            if value.as_str() != Some("chat")
+                || !crate::fleet_local_pilot::request_mode(self.root, name, None)
+                    .is_ok_and(|lane_mode| &lane_mode == value)
+            {
                 body.set("request_mode", value.clone());
             }
         }
