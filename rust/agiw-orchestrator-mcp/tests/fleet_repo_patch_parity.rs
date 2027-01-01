@@ -148,7 +148,10 @@ fn patch_regression_replacement_divider_check_has_a_limit() {
 
     assert_eq!(
         patch::apply_edits(&files, &parse(16), &allow).unwrap(),
-        V::object(vec![("a", V::string(format!("{}{tail}", "=====\n".repeat(16))))]),
+        V::object(vec![(
+            "a",
+            V::string(format!("{}{tail}", "=====\n".repeat(16)))
+        )]),
     );
     for count in [17, 1024] {
         assert!(matches!(
@@ -161,7 +164,9 @@ fn patch_regression_replacement_divider_check_has_a_limit() {
 #[test]
 fn patch_regression_edit_equality_ignores_divider() {
     let parse = |divider: &str| {
-        let text = V::string(format!("a\n<<<<<<< SEARCH\nx\n{divider}\ny\n>>>>>>> REPLACE"));
+        let text = V::string(format!(
+            "a\n<<<<<<< SEARCH\nx\n{divider}\ny\n>>>>>>> REPLACE"
+        ));
         patch::parse_edits(&text, &["a".into()]).unwrap().remove(0)
     };
     let edit = parse("=====");
@@ -178,7 +183,10 @@ fn patch_regression_parsed_edit_can_be_cloned_and_compared() {
     let edits = patch::parse_edits(&text, &allow).unwrap();
     let cloned = edits[0].clone();
     assert_eq!(cloned, edits[0]);
-    assert_ne!(cloned, patch::Edit::new("a".into(), "x".into(), "other".into()));
+    assert_ne!(
+        cloned,
+        patch::Edit::new("a".into(), "x".into(), "other".into())
+    );
 
     let files = V::object(vec![("a", V::string("x\n=====\ny\n"))]);
     let error = patch::apply_edits(&files, &[cloned], &allow).unwrap_err();

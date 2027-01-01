@@ -1621,7 +1621,11 @@ fn patch_chat(
             if paths.is_empty() {
                 paths.extend(request.files.iter().map(|(p, _)| p.clone()));
             }
-            let retry_reason = result.as_ref().err().and_then(|e| e.reason).unwrap_or(waste);
+            let retry_reason = result
+                .as_ref()
+                .err()
+                .and_then(|e| e.reason)
+                .unwrap_or(waste);
             messages.push(message("user", &retry_note(retry_reason, &paths, &noop)));
             continue;
         }
