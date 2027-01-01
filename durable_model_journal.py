@@ -137,7 +137,8 @@ class DurableModelJournal:
         self._check_parent()
         flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
         if provision_lock:
-            flags |= os.O_CREAT | os.O_EXCL
+            # An interrupted provision may have created only the lock.
+            flags |= os.O_CREAT
         try:
             fd = os.open(self.lock_path, flags, 0o600)
             self._check_file(fd)
@@ -215,7 +216,7 @@ class DurableModelJournal:
 
     def provision_new(self):
         """Explicit clean-install step. Never called by ModelControl startup."""
-        # Check before O_CREAT|O_EXCL opens the lock. If a journal already
+        # Check before O_CREAT opens the lock. If a journal already
         # exists but its lock is missing, a rejected provision must not heal
         # that unsafe state and make the old journal readable again.
         self._check_parent()
