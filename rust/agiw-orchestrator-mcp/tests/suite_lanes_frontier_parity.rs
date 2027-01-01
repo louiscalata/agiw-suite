@@ -672,11 +672,9 @@ fn codex_overflowing_other_reset_preserves_lane() {
         rows[0].get("usage").unwrap().get("secondary_used_percent"),
         Some(&num(20))
     );
-    assert!(
-        routes
-            .iter()
-            .any(|row| row.get("lane") == Some(&s("codex-cli")))
-    );
+    assert!(routes
+        .iter()
+        .any(|row| row.get("lane") == Some(&s("codex-cli"))));
     assert!(errors.is_empty());
 }
 
