@@ -111,3 +111,5 @@ Real loopback exchanges, direct packaging runs, signing, installation and CI wer
 ## Native fleet readings
 
 2026-12-28 PST · Codex (GPT-6) reproduced the stale PC label, shared the full-sample display rule across Overview, Compact, Machines and the inspector, and extended EvidenceTests. The PC fixture showed Answering at 3 s and Stale at 3.01 s. Apple Swift 6.4.4 passed the app typecheck and all eight suites in both default and Swift 5 strict-concurrency modes. Live UI and observer checks were **NOT_RUN**.
+
+2026-12-31 PST · Codex (GPT-6) reproduced the clock warning for Windows and Mac peers 0.5 s ahead, limited the 2 s allowance to peer machine reports, and added peerClocks to EvidenceTests. Only the four in-tolerance peer readings changed across 31 comparisons. Apple Swift 6.4.4 passed the app typecheck and all eight suites in default and Swift 5 strict-concurrency modes. Android does not read fleet machine facts. Live device checks were **NOT_RUN**.

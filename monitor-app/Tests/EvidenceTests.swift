@@ -116,6 +116,7 @@ struct EvidenceTests {
         changed["sources"] = sources
         expect(try sample(changed).recordedClients?.isEmpty == true, "preserve recorded empty list")
         try coverage(object)
+        try peerClocks(object)
         try workloads(object, evidence)
         var jobs: Object = ["sampledAt": now, "liveAvailable": true, "complete": true, "inFlight": []]
         changed = object
@@ -172,6 +173,40 @@ struct EvidenceTests {
         contract["facts"] = []
         changed["fleetState"] = contract
         expect(try sample(changed).badge.text == "unknown", "no lane observations")
+    }
+
+    static func peerClocks(_ object: Object) throws {
+        var changed = object
+        var fact: Object = ["scope": "machine", "source": "peer report", "state": "reported",
+                            "reason": "observed", "expiresAt": "2026-11-12T12:00:02.500Z"]
+        func reading(_ stamp: String, after seconds: Double = 0) throws -> Evidence.Reading {
+            fact["observedAt"] = "2026-11-12T12:00:\(stamp)Z"
+            changed["fleetState"] = ["schemaVersion": 1, "facts": [fact]] as Object
+            return try sample(changed, after: seconds).machines[0]
+        }
+        for platform in ["windows", "mac"] {
+            fact["id"] = "peer:\(platform)"
+            fact["evidence"] = ["platform": platform, "state": "up", "trust": "authenticated"]
+            for stamp in ["00.500", "02"] {
+                let peer = try reading(stamp)
+                expect(peer.displayWord == "Reported" && peer.reason == "observed" && peer.ageSeconds == 0,
+                       "\(platform) peer within clock tolerance")
+            }
+            let ahead = try reading("02.001")
+            expect(ahead.state == "unknown" && ahead.reason == "clock_skew" && ahead.ageSeconds == nil,
+                   "excessive peer clock lead")
+            let boundary = try reading("02", after: 2.5)
+            expect(boundary.state == "reported" && boundary.ageSeconds == 0.5, "original peer deadline")
+            expect(try reading("02", after: 2.501).state == "stale", "clock tolerance cannot extend expiry")
+        }
+        fact["expiresAt"] = "2026-11-12T12:00:01Z"
+        expect(try reading("02").state == "unknown", "expiry must follow the original observation")
+        fact["id"] = "mac"
+        fact["source"] = "local report"
+        fact["evidence"] = ["platform": "mac", "state": "up", "trust": "local"]
+        let local = try reading("00.500")
+        expect(local.state == "unknown" && local.reason == "clock_skew" && local.ageSeconds == nil,
+               "local machine clock stays strict")
     }
 
     static func workloads(_ object: Object, _ evidence: Evidence) throws {

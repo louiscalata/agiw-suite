@@ -12,9 +12,10 @@ struct Badge: Sendable, Equatable {
 enum Freshness: Sendable {
     case current, stale, unknown
 
-    static func age(_ observed: Double?, at now: Double) -> Double? {
-        guard let observed, observed.isFinite, observed >= 0, now.isFinite, now >= observed else { return nil }
-        return now - observed
+    static func age(_ observed: Double?, at now: Double, futureSkew: Double = 0) -> Double? {
+        guard let observed, observed.isFinite, observed >= 0, now.isFinite, now >= 0,
+              observed - now <= futureSkew else { return nil }
+        return max(0, now - observed)
     }
 
     static func timestamp(_ text: String?) -> Double? {
@@ -25,9 +26,9 @@ enum Freshness: Sendable {
         return try? style.parse(text).timeIntervalSince1970
     }
 
-    static func reading(_ observed: Double?, expires: Double?, now: Double) -> Freshness {
+    static func reading(_ observed: Double?, expires: Double?, now: Double, futureSkew: Double = 0) -> Freshness {
         guard let observed, let expires, expires.isFinite, expires >= observed,
-              age(observed, at: now) != nil else { return .unknown }
+              age(observed, at: now, futureSkew: futureSkew) != nil else { return .unknown }
         return now > expires ? .stale : .current
     }
 }
@@ -68,14 +69,16 @@ struct Evidence: Sendable {
             self.sampleFreshness = sampleFreshness
             let at = Freshness.timestamp(fact.observedAt)
             let expiry = Freshness.timestamp(fact.expiresAt)
-            ageSeconds = Freshness.age(at, at: now)
-            switch Freshness.reading(at, expires: expiry, now: now) {
+            let peer = fact.scope == "machine" && fact.source == "peer report" && fact.evidence?.trust != "local"
+            let futureSkew = peer ? 2.0 : 0.0
+            ageSeconds = Freshness.age(at, at: now, futureSkew: futureSkew)
+            switch Freshness.reading(at, expires: expiry, now: now, futureSkew: futureSkew) {
             case .stale:
                 state = "stale"
                 reason = "stale"
             case .unknown:
                 state = "unknown"
-                reason = at.map { $0 > now } == true ? "clock_skew" : fact.reason ?? "observation_missing"
+                reason = at.map { $0 - now > futureSkew } == true ? "clock_skew" : fact.reason ?? "observation_missing"
             case .current:
                 reason = fact.reason
                 switch (fact.scope, fact.state) {
