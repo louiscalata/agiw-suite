@@ -222,10 +222,7 @@ class EditFormatTests(unittest.TestCase):
 
     def test_markdown_divider_is_ambiguous_when_longer_search_matches(self):
         files = {"README.md": "Install\n=======\nUse v1.\n"}
-        text = (
-            "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n"
-            "=======\nSetup\n=====\nUse v2.\n>>>>>>> REPLACE"
-        )
+        text = "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n=======\nSetup\n=====\nUse v2.\n>>>>>>> REPLACE"
         self.assertEqual(self.reason(files, text, ["README.md"]), ("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER"))
         narrower = "README.md\n<<<<<<< SEARCH\nUse v1.\n=======\nUse v2.\n>>>>>>> REPLACE"
         patcher = rp.chat_patcher("http://127.0.0.1:9/v1/chat/completions", "m", 1)
