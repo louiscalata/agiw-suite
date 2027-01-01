@@ -191,6 +191,87 @@ fn ambiguous_running_id_keeps_next_unload_blocked() {
 }
 
 #[test]
+// auto_unload.py: def _seed_from_journal(self)
+fn completed_unload_counts_once_after_wall_clock_rollback() {
+    let sample = snapshot(vec![row("x")]);
+    let mut request = drive(&sample, 1);
+    request.set("unload", json(r#"{"operationId":"op","status":"running"}"#));
+    let mut completion =
+        json(r#"{"dt":1,"wallDelta":-2,"status":{"operationId":"op","status":"succeeded"}}"#);
+    completion.set("snapshot", snapshot(vec![]));
+    let case = case_steps(vec![
+        drive(&sample, 6),
+        request,
+        completion,
+        json(r#"{"action":"restart"}"#),
+    ]);
+    let home = Temp(urandom::mkdtemp("auto-rollback-").expect("mkdtemp"));
+    let expected = oracle(&home.0, std::slice::from_ref(&case));
+    let results = drive::run(&home.0.join("0/rust"), &case);
+    let state = |step| &array(&array(&results[step])[0])[1];
+    let before_restart = state(results.len() - 3);
+    let after_restart = state(results.len() - 2);
+    assert_eq!(
+        before_restart.get("unloadsLastHour"),
+        Some(&Value::integer(1))
+    );
+    let recent = array(before_restart.get("recent").unwrap());
+    assert_eq!(recent[0].get("result"), Some(&Value::string("succeeded")));
+    assert_eq!(recent[0].get("ts"), recent[1].get("ts"));
+    assert_eq!(
+        after_restart.get("unloadsLastHour"),
+        Some(&Value::integer(1))
+    );
+    assert_eq!(
+        json::dumps(&Value::Array(results), json::DUMPS_COMPACT_SORTED),
+        json::dumps(&json(&expected[0]), json::DUMPS_COMPACT_SORTED)
+    );
+}
+
+#[test]
+fn replay_counts_completion_before_retried_request_once() {
+    assert_replay_count(&[("succeeded", "op", 999), ("requested", "op", 999)], 1);
+}
+
+#[test]
+fn replay_counts_request_retried_after_fsync_failure_once() {
+    assert_replay_count(&[("requested", "op", 999); 3], 1);
+}
+
+#[test]
+fn replay_distinguishes_operations_by_both_id_and_attempt_timestamp() {
+    assert_replay_count(
+        &[
+            ("succeeded", "op", 998),
+            ("succeeded", "op", 999),
+            ("succeeded", "other", 999),
+            ("succeeded", "op", 998),
+            ("requested", "op", 999),
+        ],
+        3,
+    );
+}
+
+fn assert_replay_count(rows: &[(&str, &str, u64)], expected: i128) {
+    let home = Temp(urandom::mkdtemp("auto-replay-").expect("mkdtemp"));
+    let mut options = Options::new(&home.0, |_| panic!("unexpected unload"));
+    options.now = Box::new(|| Ok(1000.0));
+    options.clock = Box::new(|| Ok(100.0));
+    options.journal_path = home.0.join("journal");
+    let mut journal = fs::File::create(&options.journal_path).unwrap();
+    for (result, operation, ts) in rows {
+        writeln!(journal, r#"{{"ts":{ts},"attemptTs":{ts},"model":"x","instanceId":"x","idleSeconds":300,"reason":"idle","memoryLevel":"ok","result":"{result}","message":null,"operationId":"{operation}"}}"#).unwrap();
+    }
+    drop(journal);
+
+    let state = AutoUnloader::new(options).state();
+    assert_eq!(
+        state.get("unloadsLastHour"),
+        Some(&Value::integer(expected))
+    );
+}
+
+#[test]
 // auto_unload.py: def _source_live(snapshot, source_id)
 fn distinct_source_ids_are_not_live() {
     let sample = json(r#"{"sources":[{"id":"\ud800","state":"live"}]}"#);

@@ -1001,6 +1001,73 @@ class RateLimitTests(Base):
         self.drive(restarted, 5, make)
         self.assertEqual(self.control.calls, [OTHER, OTHER])
 
+    def test_completed_unload_counts_once_after_wall_clock_rollback(self):
+        self.write_config({"tightIdleMinutes": 1, "enabled": True})
+        first = self.make(status_fn=self.control.read)
+
+        def make():
+            return snapshot(self.clock, self.live(row(OTHER)), memory="tight")
+
+        self.until_call(first, make, 5 * MINUTE)
+        self.clock.advance(1)
+        self.clock.wall -= 2
+        self.control.finish()
+        self.assertEqual(first.tick(make())["unloadsLastHour"], 1)
+        request, completion = self.journal_rows()
+        self.assertEqual((request["result"], completion["result"]), ("requested", "succeeded"))
+        self.assertEqual(request["ts"], completion["ts"])
+
+        first.close()
+        restarted = self.make()
+        self.assertEqual(restarted.state()["unloadsLastHour"], 1)
+        restarted.close()
+
+        self.write_journal([completion])
+        self.assertEqual(self.make().state()["unloadsLastHour"], 1)
+
+    def test_replay_counts_completion_before_retried_request_once(self):
+        self.write_config({"tightIdleMinutes": 1, "enabled": True})
+        first = self.make(status_fn=self.control.read)
+
+        def make():
+            return snapshot(self.clock, self.live(row(OTHER)), memory="tight")
+
+        with mock.patch.object(au.os, "write", side_effect=OSError(errno.ENOSPC, "disk full")):
+            self.until_call(first, make, 5 * MINUTE)
+        self.assertEqual(self.journal_rows(), [])
+
+        self.clock.advance(1)
+        self.clock.wall -= 2
+        self.control.finish()
+        first.tick(make())
+        completion, request = self.journal_rows()
+        self.assertEqual((completion["result"], request["result"]), ("succeeded", "requested"))
+        self.assertEqual(completion["ts"], request["ts"])
+        self.assertEqual(completion["attemptTs"], request["attemptTs"])
+        self.assertEqual(completion["operationId"], request["operationId"])
+
+        first.close()
+        self.assertEqual(self.make().state()["unloadsLastHour"], 1)
+
+    def test_replay_counts_request_retried_after_fsync_failure_once(self):
+        self.write_config({"tightIdleMinutes": 1, "enabled": True})
+        first = self.make(status_fn=self.control.read)
+
+        def make():
+            return snapshot(self.clock, self.live(row(OTHER)), memory="tight")
+
+        with mock.patch.object(au.os, "fsync", side_effect=OSError(errno.EIO, "sync failed")):
+            self.until_call(first, make, 5 * MINUTE)
+            self.drive(first, 5, make)
+        self.drive(first, 5, make)
+
+        request, first_retry, second_retry = self.journal_rows()
+        self.assertEqual(request["result"], "requested")
+        self.assertEqual([first_retry, second_retry], [request, request])
+
+        first.close()
+        self.assertEqual(self.make().state()["unloadsLastHour"], 1)
+
     def test_rows_dated_in_the_future_count_as_now_after_a_clock_step_back(self):
         self.write_config({"tightIdleMinutes": 1, "enabled": True})
         self.write_journal([self.journal_row(OTHER, self.clock.wall + 600)])

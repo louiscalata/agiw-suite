@@ -546,6 +546,7 @@ impl AutoUnloader {
         let mono = (self.options.clock)()?;
         let wall = (self.options.now)()?;
         let mut engine = self.engine.lock().expect("unloader");
+        let mut counted_operations: HashMap<json::PyStr, Vec<Value>> = HashMap::new();
         for line in data.split(|b| *b == b'\n').skip(skip) {
             if line.trim_ascii().is_empty() {
                 continue;
@@ -564,10 +565,23 @@ impl AutoUnloader {
             }
             let attempt = field(&row, "attemptTs");
             let age = wall - number(attempt).expect("valid attemptTs");
+            let result = string(field(&row, "result")).expect("valid result");
             if gates::timestamp_order(attempt, field(&row, "ts")).is_eq()
-                && ATTEMPT_RESULTS.contains(&string(field(&row, "result")).expect("valid result"))
+                && ATTEMPT_RESULTS.contains(&result)
                 && age < HOUR_SECONDS
             {
+                // A request and its outcome can share a timestamp, and either row can be retried.
+                if let Some(id) = field(&row, "operationId").as_pystr() {
+                    let times = counted_operations.entry(id.clone()).or_default();
+                    if times
+                        .iter()
+                        .any(|time| gates::timestamp_order(attempt, time).is_eq())
+                    {
+                        engine.remember(row);
+                        continue;
+                    }
+                    times.push(attempt.clone());
+                }
                 let at = mono - age.max(0.0);
                 engine.attempts.push_back(at);
                 let key = string(field(&row, "model")).expect("valid model");

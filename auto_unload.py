@@ -804,6 +804,7 @@ class AutoUnloader:
         if len(data) == JOURNAL_SEED_BYTES and len(lines) > 1:
             lines = lines[1:]  # the first line may be cut by the seek
         mono, wall = self._clock(), self._now()
+        counted_operations = set()
         for line in lines:
             try:
                 row = _strict_json(line) if line.strip() else None
@@ -814,6 +815,12 @@ class AutoUnloader:
             self._recent.append(row)
             age = wall - row["attemptTs"]
             if row["ts"] == row["attemptTs"] and row["result"] in ATTEMPT_RESULTS and age < HOUR_SECONDS:
+                operation = (row["operationId"], row["attemptTs"])
+                # A request and its outcome can share a timestamp, and either row can be retried.
+                if row["operationId"] is not None:
+                    if operation in counted_operations:
+                        continue
+                    counted_operations.add(operation)
                 # A row dated in the future (the wall clock stepped back) happened at an unknown
                 # earlier moment: it counts as now, so it can only make the limits stricter.
                 at = mono - max(0.0, age)
