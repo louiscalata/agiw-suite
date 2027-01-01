@@ -1004,6 +1004,20 @@ impl Registry {
         data.as_ref().map_or_else(|| Ok(Vec::new()), read_paused)
     }
 
+    fn read_paused_for_pause(&self) -> Result<Option<Vec<Value>>, Error> {
+        let (data, _) = crate::mem_guard_common::try_read_small_json_file(
+            &self.paused_path(),
+            PAUSED_MAX,
+            self.uid,
+            true,
+        );
+        match data {
+            Ok(Some(data)) => read_paused(&data).map(Some),
+            Ok(None) => Ok(Some(Vec::new())),
+            Err(_) => Ok(None),
+        }
+    }
+
     // mem_guard.py: def _write_paused(self, jobs)
     fn write_paused(&self, jobs: Vec<Value>) -> Result<(), Error> {
         if jobs.is_empty() {
@@ -1202,7 +1216,10 @@ impl Registry {
         }
         let now = (self.clock)();
         let limit = max_pause_seconds.unwrap_or(MAX_PAUSE_SECONDS);
-        let already: Vec<(Value, Value)> = self.read_paused()?.iter().map(key).collect();
+        let Some(record) = self.read_paused_for_pause()? else {
+            return Ok(Vec::new());
+        };
+        let already: Vec<(Value, Value)> = record.iter().map(key).collect();
         let todo: Vec<Value> = self
             .list_pausable()?
             .into_iter()
@@ -1229,7 +1246,9 @@ impl Registry {
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(Vec::new());
         }
-        let mut record = self.read_paused()?;
+        let Some(mut record) = self.read_paused_for_pause()? else {
+            return Ok(Vec::new());
+        };
         let keys: Vec<(Value, Value)> = record.iter().map(key).collect();
         let mut added = Vec::new();
         for job in jobs {

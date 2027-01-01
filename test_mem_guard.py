@@ -1139,6 +1139,164 @@ def continued(pid):
     return wait_status(pid, os.WCONTINUED, os.WIFCONTINUED)
 
 
+class PausedRecordTests(unittest.TestCase):
+    def make_registry(self, folder):
+        ps = FakePs(os.getpid(), os.getuid())
+        kill = SafeKill([], [VIRTUAL, VIRTUAL + 1])
+        registry = mem_guard.Registry(folder, runner=ps, kill=kill)
+        for pid in (VIRTUAL, VIRTUAL + 1):
+            ps.add(pid, ps.me)
+        registry.register(VIRTUAL, "first")
+        return registry, kill
+
+    def test_locked_io_failure_preserves_recovery_record(self):
+        for operation in ("open", "read"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as folder:
+                registry, kill = self.make_registry(folder)
+                self.assertEqual([job["pid"] for job in registry.pause_all()], [VIRTUAL])
+                registry.register(VIRTUAL + 1, "second")
+                original = registry.paused_path.read_bytes()
+                opens = 0
+                locked_fd = None
+                real_open, real_read = os.open, os.read
+
+                def open_record(path, *args, **kwargs):
+                    nonlocal opens, locked_fd
+                    if path == registry.paused_path:
+                        opens += 1
+                        if opens == 2:
+                            if operation == "open":
+                                raise OSError(errno.EIO, "fixture open")
+                            locked_fd = real_open(path, *args, **kwargs)
+                            return locked_fd
+                    return real_open(path, *args, **kwargs)
+
+                def read_record(fd, size):
+                    nonlocal locked_fd
+                    if fd == locked_fd:
+                        locked_fd = None
+                        raise OSError(errno.EIO, "fixture read")
+                    return real_read(fd, size)
+
+                with mock.patch("os.open", open_record), mock.patch("os.read", read_record):
+                    self.assertEqual(registry.pause_all(), [])
+                self.assertEqual(opens, 2)
+                self.assertIsNone(locked_fd)
+                self.assertEqual(registry.paused_path.read_bytes(), original)
+                self.assertEqual(kill.calls, [(VIRTUAL, signal.SIGSTOP)])
+
+                self.assertEqual([job["pid"] for job in registry.pause_all()], [VIRTUAL + 1])
+                self.assertEqual([job["pid"] for job in registry.paused()], [VIRTUAL, VIRTUAL + 1])
+                registry.resume()
+                self.assertEqual(registry.paused(), [])
+
+    def check_locked_record_read(self, operation):
+        with tempfile.TemporaryDirectory() as folder:
+            registry, kill = self.make_registry(folder)
+            self.assertEqual([job["pid"] for job in registry.pause_all()], [VIRTUAL])
+            registry.register(VIRTUAL + 1, "second")
+            path = registry.paused_path
+            original = path.read_bytes()
+            inode = path.stat().st_ino
+            opens = 0
+            locked_fd = None
+            injected = False
+            chunks = []
+            real_open, real_close, real_fstat, real_read = os.open, os.close, os.fstat, os.read
+
+            def open_record(filename, *args, **kwargs):
+                nonlocal opens, locked_fd
+                fd = real_open(filename, *args, **kwargs)
+                if filename == path:
+                    opens += 1
+                    if opens == 2:
+                        locked_fd = fd
+                return fd
+
+            def close_record(fd):
+                nonlocal locked_fd
+                if fd == locked_fd:
+                    locked_fd = None
+                real_close(fd)
+
+            def stat_record(fd):
+                nonlocal injected
+                if fd == locked_fd and operation == "fstat":
+                    injected = True
+                    raise OSError(errno.EIO, "fixture fstat")
+                return real_fstat(fd)
+
+            def read_record(fd, size):
+                nonlocal injected
+                if fd != locked_fd:
+                    return real_read(fd, size)
+                if operation == "allocation":
+                    injected = True
+                    raise MemoryError("fixture allocation")
+                if operation == "early EOF" and injected:
+                    return b""
+                if not injected:
+                    size = 1
+                    injected = True
+                chunk = real_read(fd, size)
+                chunks.append(chunk)
+                return chunk
+
+            with (
+                mock.patch("os.open", open_record),
+                mock.patch("os.close", close_record),
+                mock.patch("os.fstat", stat_record),
+                mock.patch("os.read", read_record),
+            ):
+                added = registry.pause_all()
+            self.assertEqual(opens, 2)
+            self.assertTrue(injected)
+            if operation == "multiple reads":
+                self.assertEqual(chunks[0], b"{")
+                self.assertEqual(chunks[-1], b"")
+                self.assertEqual(b"".join(chunks), original)
+            else:
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(path.stat().st_ino, inode)
+                self.assertEqual(added, [])
+                self.assertEqual(kill.calls, [(VIRTUAL, signal.SIGSTOP)])
+                added = registry.pause_all()
+            self.assertEqual([job["pid"] for job in added], [VIRTUAL + 1])
+            self.assertEqual(kill.calls, [(VIRTUAL, signal.SIGSTOP), (VIRTUAL + 1, signal.SIGSTOP)])
+            self.assertEqual([job["pid"] for job in registry.paused()], [VIRTUAL, VIRTUAL + 1])
+
+    def test_locked_fstat_failure_preserves_recovery_record(self):
+        self.check_locked_record_read("fstat")
+
+    def test_locked_record_in_multiple_reads_is_extended(self):
+        self.check_locked_record_read("multiple reads")
+
+    def test_locked_early_eof_preserves_recovery_record(self):
+        self.check_locked_record_read("early EOF")
+
+    def test_locked_allocation_failure_preserves_recovery_record(self):
+        self.check_locked_record_read("allocation")
+
+    def test_corrupt_record_allows_pausing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            registry, kill = self.make_registry(folder)
+            registry.paused_path.write_bytes(b"{")
+            self.assertEqual([job["pid"] for job in registry.pause_all()], [VIRTUAL])
+            self.assertEqual([job["pid"] for job in registry.paused()], [VIRTUAL])
+            self.assertEqual(kill.calls, [(VIRTUAL, signal.SIGSTOP)])
+
+    def test_partly_invalid_record_keeps_valid_jobs_and_allows_pausing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            registry, _ = self.make_registry(folder)
+            self.assertEqual([job["pid"] for job in registry.pause_all()], [VIRTUAL])
+            record = json.loads(registry.paused_path.read_bytes())
+            record["jobs"].append(None)
+            registry.paused_path.write_text(json.dumps(record), encoding="utf-8")
+            registry.register(VIRTUAL + 1, "second")
+            self.assertEqual([job["pid"] for job in registry.pause_all()], [VIRTUAL + 1])
+            self.assertEqual([job["pid"] for job in registry.paused()], [VIRTUAL, VIRTUAL + 1])
+
+
 class ChildCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
