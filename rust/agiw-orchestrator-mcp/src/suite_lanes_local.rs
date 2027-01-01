@@ -985,9 +985,21 @@ pub fn ollama(base: impl Into<PyStr>, now: &str, fetch: &Fetch) -> Result<Value,
     })
 }
 
-// suite_lanes_local.py: def mapped(backend)
-fn mapped(stats: &Value, backend: &str) -> Result<Option<Value>, ProbeError> {
-    let Some(data @ Value::Object(_)) = stats.get(backend) else {
+// suite_lanes_local.py: def _backend_stats(stats, backend)
+fn backend_stats<'a>(stats: &'a Value, backend: &str) -> Option<&'a Value> {
+    stats.get(backend).filter(|data| {
+        ["up", "coherent", "gen_tok_s", "requests", "p95_latency_s"]
+            .iter()
+            .any(|key| data.get(key).is_some())
+            && ["up", "coherent"]
+                .iter()
+                .all(|key| matches!(data.get(key), None | Some(Value::Bool(_))))
+    })
+}
+
+// suite_lanes_local.py: def mapped(data)
+fn mapped(data: Option<&Value>) -> Result<Option<Value>, ProbeError> {
+    let Some(data) = data else {
         return Ok(None);
     };
     if ["up", "coherent"]
@@ -1088,12 +1100,15 @@ fn collect_with_workers(
             return Err(e.clone());
         }
     }
-    let (stats, failed) = match router {
-        Ok((stats @ Value::Object(_), 200..=299)) => (stats, false),
-        _ => (Value::Null, true),
+    let stats = match router {
+        Ok((stats @ Value::Object(_), 200..=299)) => stats,
+        _ => Value::Null,
     };
-    let mac = mapped(&stats, "macpro")?;
-    let win = mapped(&stats, "winpc")?;
+    let mac_data = backend_stats(&stats, "macpro");
+    let win_data = backend_stats(&stats, "winpc");
+    let failed = mac_data.is_none() && win_data.is_none();
+    let mac = mapped(mac_data)?;
+    let win = mapped(win_data)?;
     let mac_unavailable = stats.get("macpro").is_some() && mac.is_none();
     let error = "router probe failed or timed out";
     let mac_lane = lane(

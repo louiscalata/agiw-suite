@@ -183,6 +183,10 @@ class LocalLaneTests(unittest.TestCase):
             ({"macpro": {"up": False, "gen_tok_s": 42}}, 200, "unknown"),
             (None, 501, "unknown"),
             ([], 200, "unknown"),
+            ({"error": "stats unavailable"}, 200, "unknown"),
+            ({"macpro": {}}, 200, "unknown"),
+            ({"macpro": {"up": True}, "winpc": {"up": None, "gen_tok_s": 42}}, 200, "up"),
+            ({"macpro": {"up": True}, "winpc": {"coherent": "false", "gen_tok_s": 42}}, 200, "up"),
         ):
             with self.subTest(payload=payload, status=status):
                 def fetch(url):

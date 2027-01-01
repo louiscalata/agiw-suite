@@ -542,6 +542,18 @@ fn regression_router_unusable_stats_are_unknown() {
         (r#"{"macpro":{"up":false,"gen_tok_s":42}}"#, 200, "unknown"),
         ("null", 501, "unknown"),
         ("[]", 200, "unknown"),
+        (r#"{"error":"stats unavailable"}"#, 200, "unknown"),
+        (r#"{"macpro":{}}"#, 200, "unknown"),
+        (
+            r#"{"macpro":{"up":true},"winpc":{"up":null,"gen_tok_s":42}}"#,
+            200,
+            "up",
+        ),
+        (
+            r#"{"macpro":{"up":true},"winpc":{"coherent":"false","gen_tok_s":42}}"#,
+            200,
+            "up",
+        ),
     ] {
         let stats = json::loads_with_message(body).unwrap();
         let rows = local::collect_local_lanes_with(
