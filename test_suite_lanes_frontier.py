@@ -110,6 +110,46 @@ class FrontierTests(unittest.TestCase):
             self.assertIsNone(seconds)
             self.assertIsNone(reset)
 
+    def collect_codex_windows(self, primary, secondary, elapsed=0):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({
+            "type": "session_meta",
+            "timestamp": self.now.isoformat(),
+            "rate_limits": {"primary": primary, "secondary": secondary},
+        }))
+        return lanes.collect_frontier_lanes(self.now + dt.timedelta(seconds=elapsed), self.config())
+
+    def test_codex_exhausted_window_with_unknown_reset(self):
+        rows, _, _ = self.collect_codex_windows(
+            {"used_percent": 100}, {"used_percent": 20, "resets_in_seconds": 3600}
+        )
+        rate = rows[0]["rate_limit"]
+        self.assertEqual(rows[0]["state"], "rate_limited")
+        self.assertIs(rate["limited"], True)
+        self.assertIsNone(rate["resets_at"])
+        self.assertIsNone(rate["retry_after_s"])
+
+    def test_codex_overflowing_other_reset_preserves_lane(self):
+        rows, routes, errors = self.collect_codex_windows(
+            {"used_percent": 100, "resets_at": "2026-11-30T21:00:00Z"},
+            {"used_percent": 20, "resets_in_seconds": 10**12},
+        )
+        self.assertEqual(rows[0]["state"], "rate_limited")
+        self.assertEqual(rows[0]["rate_limit"]["resets_at"], "2026-11-30T21:00:00Z")
+        self.assertEqual(rows[0]["usage"]["secondary_used_percent"], 20)
+        self.assertTrue(any(route["lane"] == "codex-cli" for route in routes))
+        self.assertFalse(errors)
+
+    def test_codex_mixed_resets_report_time_remaining(self):
+        rows, _, _ = self.collect_codex_windows(
+            {"used_percent": 100, "resets_in_seconds": 3600},
+            {"used_percent": 20, "resets_at": "2026-11-30T21:00:00Z"},
+            elapsed=1800,
+        )
+        self.assertEqual(rows[0]["state"], "rate_limited")
+        self.assertEqual(rows[0]["rate_limit"]["retry_after_s"], 1800)
+
     def test_429_without_retry_after_recovers_after_later_ok(self):
         now = dt.datetime(2026, 12, 1, 2, tzinfo=dt.timezone.utc)
         rows = [
@@ -458,6 +498,7 @@ class FrontierTests(unittest.TestCase):
         for data, expected in (
             (old + recent, 1),
             (old + recent[:-1], None),
+            (old + recent + '\n{"at":"0001-01-01T00:00:00+05:00"}', None),
             (clipped + old + recent, 1),
             (clipped + old + recent[:-1], None),
             (boundary + old + recent, None),

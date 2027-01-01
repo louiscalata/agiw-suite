@@ -341,9 +341,11 @@ def _table(data):
 
 
 def _format_retry(rate):
-    if rate.get("limited") is True and isinstance(rate.get("retry_after_s"), (int, float)):
-        seconds = max(0, int(rate["retry_after_s"]))
-        return f"429 retry {_human_duration(seconds)}"
+    if rate.get("limited") is True:
+        if isinstance(rate.get("retry_after_s"), (int, float)):
+            seconds = max(0, int(rate["retry_after_s"]))
+            return f"429 retry {_human_duration(seconds)}"
+        return "429"
     used = rate.get("used_percent")
     if isinstance(used, (int, float)):
         label = f"ok {used:g}%"

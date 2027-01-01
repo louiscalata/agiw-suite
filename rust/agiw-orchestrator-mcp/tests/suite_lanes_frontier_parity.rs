@@ -643,6 +643,77 @@ fn regression_codex_exhausted_window_uses_its_own_reset() {
 }
 
 #[test]
+fn codex_exhausted_window_with_unknown_reset() {
+    let (rows, _, _) = collect_codex_windows(
+        r#"{"used_percent":100}"#,
+        r#"{"used_percent":20,"resets_in_seconds":3600}"#,
+        0.,
+    );
+    let rate = rows[0].get("rate_limit").unwrap();
+    assert_eq!(rows[0].get("state"), Some(&s("rate_limited")));
+    assert_eq!(rate.get("limited"), Some(&Bool(true)));
+    assert_eq!(rate.get("resets_at"), Some(&Null));
+    assert_eq!(rate.get("retry_after_s"), Some(&Null));
+}
+
+#[test]
+fn codex_overflowing_other_reset_preserves_lane() {
+    let (rows, routes, errors) = collect_codex_windows(
+        r#"{"used_percent":100,"resets_at":"2025-01-01T01:00:00Z"}"#,
+        r#"{"used_percent":20,"resets_in_seconds":1000000000000}"#,
+        0.,
+    );
+    assert_eq!(rows[0].get("state"), Some(&s("rate_limited")));
+    assert_eq!(
+        rows[0].get("rate_limit").unwrap().get("resets_at"),
+        Some(&s("2025-01-01T01:00:00Z"))
+    );
+    assert_eq!(
+        rows[0].get("usage").unwrap().get("secondary_used_percent"),
+        Some(&num(20))
+    );
+    assert!(
+        routes
+            .iter()
+            .any(|row| row.get("lane") == Some(&s("codex-cli")))
+    );
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn codex_mixed_resets_report_time_remaining() {
+    let (rows, _, _) = collect_codex_windows(
+        r#"{"used_percent":100,"resets_in_seconds":3600}"#,
+        r#"{"used_percent":20,"resets_at":"2025-01-01T01:00:00Z"}"#,
+        1800.,
+    );
+    assert_eq!(rows[0].get("state"), Some(&s("rate_limited")));
+    assert_eq!(
+        rows[0].get("rate_limit").unwrap().get("retry_after_s"),
+        Some(&num(1800))
+    );
+}
+
+fn collect_codex_windows(
+    primary: &str,
+    secondary: &str,
+    elapsed: f64,
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    let data = format!(
+        r#"{{"type":"session_meta","timestamp":{NOW},"rate_limits":{{"primary":{primary},"secondary":{secondary}}}}}"#
+    );
+    ledger(
+        &oracle.home.join(".codex/sessions/current.jsonl"),
+        &[],
+        data.as_bytes(),
+        0,
+    );
+    lanes::collect_frontier_lanes(NOW + elapsed, &config).unwrap()
+}
+
+#[test]
 fn regression_damaged_ledger_record_makes_call_count_unknown() {
     let mut oracle = Oracle::new(SCRIPT);
     let config = Value::object(vec![("home", filename(&oracle.home))]);
@@ -650,6 +721,7 @@ fn regression_damaged_ledger_record_makes_call_count_unknown() {
     let old = "{\"at\":\"2024-12-30T23:00:00Z\",\"outcome\":\"ok\"}\n";
     let recent = r#"{"at":"2024-12-31T23:00:00Z","outcome":"ok"}"#;
     let damaged = &recent[..recent.len() - 1];
+    let utc_overflow = format!("{recent}\n{}", r#"{"at":"0001-01-01T00:00:00+05:00"}"#);
     let clipped = format!(
         r#"{{"at":"2024-12-30T22:00:00Z","pad":"{}"}}"#,
         "x".repeat(TAIL)
@@ -661,6 +733,7 @@ fn regression_damaged_ledger_record_makes_call_count_unknown() {
     for (prefix, last, calls) in [
         ("", recent, num(1)),
         ("", damaged, Null),
+        ("", &utc_overflow, Null),
         (&clipped, recent, num(1)),
         (&clipped, damaged, Null),
         (&boundary, recent, Null),

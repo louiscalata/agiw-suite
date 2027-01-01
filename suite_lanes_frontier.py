@@ -329,6 +329,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         primary = rl.get("primary") if isinstance(rl.get("primary"), dict) else rl
         secondary = rl.get("secondary") if isinstance(rl.get("secondary"), dict) else None
         resets, blocking = [], []
+        reset_unknown = False
         for name, item in (("primary", primary), ("secondary", secondary)):
             if item is None:
                 continue
@@ -339,18 +340,29 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             reset_dt = _iso(item.get("resets_at"))
             delay = None
             if reset_dt is None and isinstance(item.get("resets_in_seconds"), (int, float)):
-                delay = max(0, int(item["resets_in_seconds"]))
-                reset_dt = at + dt.timedelta(seconds=delay) if at else None
+                try:
+                    delay = max(0, int(item["resets_in_seconds"]))
+                    reset_dt = at + dt.timedelta(seconds=delay)
+                except (OverflowError, ValueError):
+                    pass
+            exhausted = isinstance(percent, (int, float)) and percent >= 100
             if reset_dt is not None:
                 resets.append((reset_dt, delay))
-                if isinstance(percent, (int, float)) and percent >= 100 and reset_dt > now:
+                if exhausted and reset_dt > now:
                     blocking.append((reset_dt, delay))
-        if resets:
+            elif exhausted:
+                reset_unknown = True
+        if resets and not reset_unknown:
             select = max if blocking else min
             reset_dt, delay = select(blocking or resets, key=lambda item: item[0])
             resets_at = _stamp(reset_dt)
-            retry = delay if delay is not None else max(0, int((reset_dt - now).total_seconds()))
-        limited = bool(blocking) if used is not None else None
+            # Keep the reported delay for relative-only snapshots.
+            retry = (
+                max(0, int((reset_dt - now).total_seconds()))
+                if any(delay is None for _, delay in resets)
+                else delay
+            )
+        limited = bool(blocking or reset_unknown) if used is not None else None
     if limited:
         state, reason = "rate_limited", "Rate limit observed"
     elif session_seen:
@@ -406,11 +418,11 @@ def _ledger_rows(path: Path, errors: list | None = None):
         for line in _read_tail(path, align=True).splitlines():
             try:
                 row = json.loads(line)
-            except (UnicodeError, ValueError):
-                row = None
-            if isinstance(row, dict) and _iso(row.get("at")):
-                rows.append(row)
-                continue
+                if isinstance(row, dict) and _iso(row.get("at")):
+                    rows.append(row)
+                    continue
+            except (UnicodeError, ValueError, OverflowError):
+                pass
             complete = False
             if errors is not None:
                 errors.append({"lane": "ledger", "error": "ValueError: invalid ledger row"})

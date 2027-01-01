@@ -198,6 +198,16 @@ fn retry_durations() {
 }
 
 #[test]
+fn rate_limit_without_retry_is_displayed() {
+    let rate = Value::object(vec![
+        ("limited", Bool(true)),
+        ("retry_after_s", Null),
+        ("used_percent", num(100)),
+    ]);
+    assert_eq!(suite::format_retry(&rate, NOW).unwrap(), "429");
+}
+
+#[test]
 // suite_monitor.py: def _format_retry(rate)
 fn used_percent_overflow() {
     let mut oracle = Oracle::new(SOURCE);

@@ -529,7 +529,7 @@ pub fn ledger_rows(
             .or_else(|| tail.get(1..))
             .unwrap_or_default();
         if let Some(row) = parse_row(line, 0)? {
-            if checked_iso(get(&row, "at"))?.is_some() {
+            if iso(get(&row, "at")).is_some() {
                 result.push(row);
                 continue;
             }
@@ -660,6 +660,8 @@ fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Resu
         let secondary = get(&rl, "secondary");
         let mut next_reset: Option<(i64, Option<i64>)> = None;
         let mut blocking_reset: Option<(i64, Option<i64>)> = None;
+        let mut reset_unknown = false;
+        let mut absolute_reset = false;
         for (key, item) in [
             ("primary_used_percent", primary),
             ("secondary_used_percent", secondary),
@@ -671,44 +673,48 @@ fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Resu
                     used = percent.clone();
                 }
             }
+            let exhausted = numeric(percent).is_some_and(|n| n >= 100.);
             let window_reset = if let Some(t) = checked_iso(get(item, "resets_at"))? {
-                (t, None)
+                absolute_reset = true;
+                Some((t, None))
             } else if let Some(mut n) = numeric(get(item, "resets_in_seconds")) {
                 let delay = get(item, "resets_in_seconds");
                 if matches!(delay, Value::Integer(_)) {
                     n = n.clamp(f64::MIN, f64::MAX);
                 }
-                if n.is_nan() {
-                    return Err(("ValueError", "cannot convert float NaN to integer".into()));
-                }
-                if n.is_infinite() {
-                    return Err((
-                        "OverflowError",
-                        "cannot convert float infinity to integer".into(),
-                    ));
-                }
                 let delay = n.max(0.) as i64;
-                (reset_at(at, delay)?, Some(delay))
+                if n.is_finite() {
+                    reset_at(at, delay).ok().map(|t| (t, Some(delay)))
+                } else {
+                    None
+                }
             } else {
+                None
+            };
+            let Some(window_reset @ (t, _)) = window_reset else {
+                reset_unknown |= exhausted;
                 continue;
             };
-            let (t, _) = window_reset;
             if next_reset.is_none_or(|old| t < old.0) {
                 next_reset = Some(window_reset);
             }
-            if numeric(percent).is_some_and(|n| n >= 100.)
-                && t > now
-                && blocking_reset.is_none_or(|old| t > old.0)
-            {
+            if exhausted && t > now && blocking_reset.is_none_or(|old| t > old.0) {
                 blocking_reset = Some(window_reset);
             }
         }
-        if let Some((t, delay)) = blocking_reset.or(next_reset) {
+        if let Some((t, delay)) = blocking_reset.or(next_reset).filter(|_| !reset_unknown) {
             reset = Some(t);
-            retry = Value::integer(delay.unwrap_or_else(|| ((t - now) / SECOND).max(0)) as i128);
+            // Keep the reported delay for relative-only snapshots.
+            let remaining = ((t - now) / SECOND).max(0);
+            let seconds = if absolute_reset {
+                remaining
+            } else {
+                delay.unwrap_or(remaining)
+            };
+            retry = Value::integer(i128::from(seconds));
         }
         if numeric(&used).is_some() {
-            limited = Bool(blocking_reset.is_some());
+            limited = Bool(reset_unknown || blocking_reset.is_some());
             usage.set("used_percent", used.clone());
         }
     }
