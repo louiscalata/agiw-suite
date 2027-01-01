@@ -46,7 +46,12 @@ fn export_final_rename_refuses_empty_destination() {
         V::string("publish"),
         V::string(dest.to_str().unwrap()),
     ]));
-    let error = export::publish_bundle(&staging, &dest).unwrap_err();
+    let error = export::publish_bundle(
+        &fs::File::open(&oracle.home).unwrap(),
+        staging.file_name().unwrap(),
+        &dest,
+    )
+    .unwrap_err();
     let actual = V::Array(vec![
         V::integer(1),
         V::string(""),

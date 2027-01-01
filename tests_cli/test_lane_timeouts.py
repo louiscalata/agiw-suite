@@ -211,6 +211,74 @@ class RouterTimeoutTests(unittest.TestCase):
         with self.assertRaises(rc.Refused):
             rc.job_timeout("dual-gpu-pc", 0)
 
+    def test_worker_startup_timeout(self):
+        name = "dual-gpu-pc"
+        worker = ww.Worker(
+            name, "m", ENDPOINT, ".", model_timeout_s=300, commit=lambda: None, probe=lambda: (["m"], None)
+        )
+        row = dict(url="http://127.0.0.1:9", token=b"fixture")
+        opener = mock.Mock()
+        client = rc.FleetRouterClient({name: row}, opener=opener, jev_preanalysis="off")
+        response = mock.MagicMock(status=200)
+        response.__enter__.return_value = response
+        for program, options, expected in (
+            ("tiny-arithmetic.mjs", {}, 360),
+            ("repo-patch", {}, 360),
+            ("repo-patch", {"model_timeout_s": 120}, 180),
+            ("nisi-smoke.mjs", {"job_timeout_s": 80}, 80),
+            ("nisi-smoke.mjs", {}, 90),
+        ):
+            client.workers[name] = dict(row, **options)
+            ready = worker.ready()
+            if expected == 90:
+                ready.pop("model_timeout_s", None)
+            response.read.return_value = json.dumps(ready).encode()
+            opener.open.side_effect = [response, TimeoutError]
+            client.run("job", program, payload={"timeout_seconds": 1})
+            self.assertEqual(opener.open.call_args.kwargs["timeout"], expected)
+
+    def test_post_wait_covers_worker_deadline(self):
+        name = "dual-gpu-pc"
+        patch = ww.fleet_repo_patch.PROGRAM
+        for worker, program, payload, options, wait in (
+            (name, patch, {}, {}, 660),
+            (name, patch, {"timeout_seconds": 900}, {}, 960),
+            (name, patch, {"timeout_seconds": 1}, {}, 90),
+            (name, patch, {}, {"model_timeout_s": 160}, 220),
+            (name, patch, {}, {"job_timeout_s": 90}, 90),
+            (name, "nisi-smoke.mjs", {}, {"model_timeout_s": 120}, 180),
+            ("monterey-mac-pro", patch, {"timeout_seconds": 900}, {}, 900),
+            ("monterey-mac-pro", patch, {}, {"model_timeout_s": 30}, 900),
+        ):
+            with self.subTest(worker=worker, program=program, options=options, wait=wait):
+                config = {"workers": {worker: dict(url="http://127.0.0.1:9", token_file="fixture", **options)}}
+                with (
+                    mock.patch.object(rc.Path, "read_bytes", return_value=json.dumps(config).encode()),
+                    mock.patch.object(ww, "load_token", return_value=b"fixture"),
+                ):
+                    workers, _ = rc.load_workers("fixture")
+                opener = mock.Mock()
+                opener.open.side_effect = TimeoutError
+                client = rc.FleetRouterClient(workers, opener=opener, now_fn=lambda: 100, jev_preanalysis="off")
+                evidence = rc.routing.WorkerEvidence(100, True, True, True, False)
+                client.probe = mock.Mock(return_value=({worker: evidence}, 100))
+                if program == patch:
+                    payload = dict(
+                        payload,
+                        repo="https://github.com/example-owner/example-repo",
+                        commit="a" * 40,
+                        task="Update README",
+                        allowlist=["README.md"],
+                        max_diff_bytes=1024,
+                    )
+                client.run("job", program, payload=payload)
+                job = json.loads(opener.open.call_args.args[0].data)
+                target = ww.Worker(worker, "m", ENDPOINT, ".", commit=lambda: None)
+                target.validate_job(job)
+                if "job_timeout_s" not in options:
+                    self.assertGreaterEqual(wait, target._job_timeout_s(job) + 60)
+                self.assertEqual(opener.open.call_args.kwargs["timeout"], wait)
+
     def test_router_forwards_validated_response_format(self):
         import os
         from pathlib import Path

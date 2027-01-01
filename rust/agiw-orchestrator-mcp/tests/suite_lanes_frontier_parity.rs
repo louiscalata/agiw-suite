@@ -636,6 +636,24 @@ fn codex_discovery_and_activity() {
     ];
     ledger(&session, &rows, b"", 0);
     check_frontier_files(&mut oracle, "old start, event at cutoff");
+    fs::write(
+        &session,
+        b"{\"timestamp\":\"2020-01-01T00:00:00Z\"}\n{\"type\":",
+    )
+    .unwrap();
+    let (lane, _) =
+        lanes::codex_from_files(std::slice::from_ref(&session), false, MICROS, &mut vec![])
+            .unwrap();
+    assert_eq!(lane.get("state"), Some(&s("unknown")));
+    check_frontier_files(&mut oracle, "old start, damaged tail");
+    for event in [
+        r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+        r#"{"type":"session_meta","timestamp":"bad"}"#,
+    ] {
+        let undated = json::loads_with_message(event).unwrap();
+        ledger(&session, &[rows[0].clone(), undated], b"", 0);
+        check_frontier_files(&mut oracle, event);
+    }
     for delay in [0, 86_401] {
         ledger(&session, &[], b"{}\n", delay);
         check_frontier_files(&mut oracle, &format!("undated record, delay {delay}"));
@@ -799,6 +817,21 @@ fn incomplete_counts_preserve_rate_limits() {
         ("rate_limits", rate),
     ]);
     check_shared_tail(&mut oracle, &[row], &cut_prefix(), 0);
+    let conflict = Value::object(vec![
+        ("at", Float(NOW)),
+        ("status", s("error")),
+        ("http_status", num(429)),
+        ("outcome", s("ok")),
+    ]);
+    check_shared_tail(&mut oracle, &[conflict], b"", 0);
+    for key in ["status", "http_status", "status_code"] {
+        let row = Value::object(vec![
+            ("at", Float(NOW)),
+            (key, num(429)),
+            ("retry_after_s", num(60)),
+        ]);
+        check_shared_tail(&mut oracle, &[row], b"", 0);
+    }
 }
 
 #[test]
@@ -1315,4 +1348,38 @@ fn mixed_ledger_times_are_newest_first() {
     let case = Value::object(vec![("ledger_recent", Array(rows))]);
     let actual = Array(vec![Array(vec![s("ok"), recent]), s(""), s("")]);
     assert_eq!(actual, oracle.ask(&case));
+}
+
+#[test]
+fn truncated_session_regression() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let file = oracle.home.join(".codex/sessions/current.jsonl");
+    let row = Value::object(vec![
+        ("timestamp", Float(NOW)),
+        ("type", s("task_started")),
+        ("pad", s("x".repeat(TAIL))),
+    ]);
+    ledger(&file, &[row], b"", 0);
+    let (lane, _) = lanes::codex_from_files(&[file], false, MICROS, &mut vec![]).unwrap();
+    assert_eq!(lane.get("state"), Some(&s("unknown")));
+    assert_eq!(
+        lane.get("usage").unwrap().get("runs_started_24h"),
+        Some(&Null)
+    );
+    check_frontier_files(&mut oracle, "truncated session");
+}
+
+#[test]
+fn missing_sessions_regression() {
+    let oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    let (codex, _) = lanes::codex(&config, MICROS, &mut vec![]).unwrap();
+    let claude = lanes::claude(&config, MICROS, &mut vec![]).unwrap();
+    assert_eq!(
+        (
+            codex.get("usage").unwrap().get("runs_started_24h"),
+            claude.get("usage").unwrap().get("active_sessions")
+        ),
+        (Some(&Null), Some(&Null))
+    );
 }

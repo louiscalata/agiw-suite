@@ -29,10 +29,13 @@ from agiw.free_pool_lane import (
     PoolRefused,
     _check_text,
     _child_env,
+    _child_env_with_key_fd,
     _cleanup,
+    _close_key_fd,
     _contains_secret,
     _json_object,
     _map_exit,
+    _prepare_key_fd,
     _script_fields,
     _unique_object,
     _write_prompt,
@@ -291,8 +294,8 @@ class Orchestrator:
                         {
                             "worker": name,
                             "reachable": item is not None,
-                            "model_ready": bool(getattr(item, "local_model_ready", False)),
-                            "busy": bool(getattr(item, "busy", False)),
+                            "model_ready": getattr(item, "local_model_ready", None),
+                            "busy": getattr(item, "busy", None),
                         }
                     )
             except Exception as exc:  # noqa: BLE001 - report a code, never a URL, token or traceback
@@ -318,12 +321,12 @@ class Orchestrator:
                 continue
             conclusion = str(item.get("conclusion") or "").upper()
             state = str(item.get("status") or item.get("state") or "").upper()
-            # A StatusContext row has no "status"; a failed one reports it in "state".
-            if conclusion in failures or (not item.get("status") and state in {"FAILURE", "ERROR"}):
+            context = not item.get("status")
+            if conclusion in failures or (context and state in {"FAILURE", "ERROR"}):
                 return "failure"
-            if state in {"PENDING", "EXPECTED"} or (state and state != "COMPLETED"):
+            if state and state != "COMPLETED" and not (context and state == "SUCCESS"):
                 pending = True
-            if conclusion and conclusion not in success:
+            if (state == "COMPLETED" or conclusion) and conclusion not in success:
                 pending = True
         return "pending" if pending else "success"
 
@@ -517,15 +520,22 @@ class Orchestrator:
                 "--max-output",
                 str(MAX_OUTPUT),
             ]
-            completed = subprocess.run(
-                command,
-                cwd=str(workdir),
-                env=_child_env(workdir=str(workdir)),
-                capture_output=True,
-                text=True,
-                timeout=150,
-                check=False,
-            )
+            read_fd = None
+            try:
+                read_fd = _prepare_key_fd()
+                run_kw = {
+                    "cwd": str(workdir),
+                    "env": _child_env_with_key_fd(_child_env(workdir=str(workdir)), read_fd),
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 150,
+                    "check": False,
+                }
+                if read_fd is not None:
+                    run_kw["pass_fds"] = (read_fd,)
+                completed = subprocess.run(command, **run_kw)
+            finally:
+                _close_key_fd(read_fd)
             self._require_guard_success(completed.returncode)
             data = _json_object(completed.stdout)
             if data is None:
@@ -610,12 +620,20 @@ class Orchestrator:
             "note": "Queued only. agiw-orchestrator never executes tasks.",
         }
         path = self.inbox / (identifier + ".json")
+        fd, tmp = tempfile.mkstemp(prefix=".queue-", dir=self.inbox)
         try:
-            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(record, handle, separators=(",", ":"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(tmp, path)
         except FileExistsError as exc:
             raise PoolRefused("QUEUE_COLLISION") from exc
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return {"id": identifier, "path": str(path)}
 
     def _safe_result_path(self, identifier: str, suffix: str) -> Path | None:

@@ -842,14 +842,22 @@ class AutoUnloader:
         threshold = min(config["tightIdleMinutes"] * 60, normal) if self._tight_held(memory, mono) else normal
         self._threshold = threshold
         problem = feed_problem(snapshot, wall)
-        if problem is None:
-            self._route_pair = resident_route_pair(snapshot["models"])
-            self._route_pair_uncertain = self._route_pair is None
-            self._candidates = [] if self._route_pair_uncertain else self._observe(snapshot, mono, threshold, normal)
-        else:
-            self._route_pair = None
-            self._route_pair_uncertain = True
+        self._route_pair = resident_route_pair(snapshot["models"]) if problem is None else None
+        self._route_pair_uncertain = self._route_pair is None
+        if self._route_pair_uncertain:
+            # Partial readings can interrupt idle time but cannot extend observation.
+            rows = snapshot.get("models") if isinstance(snapshot, dict) else None
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict) or row.get("host") != "mac" or row.get("source") != "lms-ps":
+                    continue
+                instance = row.get("id")
+                if isinstance(instance, str) and instance in self._tracks:
+                    track = self._tracks[instance]
+                    if not self._known_idle(row) or track["modelKey"] != row.get("modelKey"):
+                        track["lastActive"] = max(track["lastActive"], mono)
             self._candidates = []
+        else:
+            self._candidates = self._observe(snapshot, mono, threshold, normal)
         blocked = (
             f"config invalid: {self._config_error}"
             if self._config_error is not None
@@ -929,6 +937,17 @@ class AutoUnloader:
                     ttl.setdefault((key, item["id"]), value if type(value) is int and value >= 0 else None)
         return lists, ttl, embedding
 
+    @staticmethod
+    def _known_idle(row: dict) -> bool:
+        age, queued = row.get("ageSeconds"), row.get("queued")
+        return (
+            _finite(age)
+            and 0 <= age <= FRESH_SECONDS
+            and row.get("state") == "idle"
+            and type(queued) is int
+            and queued == 0
+        )
+
     def _observe(self, snapshot: dict, mono: float, threshold: int, normal: int) -> list:
         """Update idle clocks from one fresh sample; return the unprotected candidates."""
         rows = snapshot["models"]
@@ -951,16 +970,13 @@ class AutoUnloader:
             seen.add(instance)
             key = row.get("modelKey")
             key_ok = isinstance(key, str) and MODEL_ID.fullmatch(key) is not None
-            age = row.get("ageSeconds")
             state = row.get("state")
             queued = row.get("queued")
-            known_idle = (
-                _finite(age) and 0 <= age <= FRESH_SECONDS and state == "idle" and type(queued) is int and queued == 0
-            )
+            known_idle = self._known_idle(row)
             track = self._tracks.get(instance)
-            if track is None:
-                # Startup and newly loaded instances: active now, never unloaded on sight.
-                track = {"lastActive": mono, "lastSeen": mono, "ttl": None}
+            if track is None or track["modelKey"] != key:
+                # An alias can be reused for another model.
+                track = {"modelKey": key, "lastActive": mono, "lastSeen": mono, "ttl": None}
                 self._tracks[instance] = track
             # A request resets LM Studio's idle TTL: evidence of use the 1 Hz sampler can miss.
             ttl = ttls.get((key, instance)) if key_ok else None

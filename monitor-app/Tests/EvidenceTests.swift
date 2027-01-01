@@ -38,9 +38,16 @@ struct EvidenceTests {
         expect(aged.fullFresh && aged.badge.text == "2/4", "local expiry independent of registry lanes")
         expect(aged.lanes.first?.state == "stale" && aged.lanes.first?.ageSeconds == 3.5, "original fact age")
         expect(aged.lanes.dropFirst().first?.state == "endpoint answering", "six-second lane still fresh")
-        expect(Evidence(snapshot: snapshot, now: now + 3).fullFresh, "inclusive full sample boundary")
+        let boundary = Evidence(snapshot: snapshot, now: now + 3)
+        expect(boundary.fullFresh, "inclusive full sample boundary")
+        expect(boundary.lanes.first?.displayWord == "Stale", "local fact expires first")
+        expect(boundary.lanes.first { $0.id == "registry:pc:fast" }?.displayWord == "Answering", "PC at boundary")
+        expect(boundary.machines.last?.displayWord == "Reported", "current peer report")
         let expired = Evidence(snapshot: snapshot, now: now + 3.01)
         expect(expired.badge.text == "stale" && !expired.inventoryKnown, "stale full sample")
+        let pc = expired.lanes.first { $0.id == "registry:pc:fast" }
+        expect(pc?.state == "endpoint answering" && pc?.displayWord == "Stale", "full sample expires before PC fact")
+        expect(expired.machines.last?.displayWord == "Stale", "full sample expires before peer report")
         expect(expired.memoryFresh && expired.busy == nil, "memory clock independent of full sample")
         expect(Evidence(snapshot: snapshot, now: now + 9).memoryLevel == "ok", "memory at ten seconds")
         expect(Evidence(snapshot: snapshot, now: now + 9.01).memoryLevel == nil, "memory older than ten seconds")
@@ -52,7 +59,10 @@ struct EvidenceTests {
         changed["fullSampledAt"] = now - 4
         expect(try sample(changed).badge.text == "stale", "overlay cannot renew full sample")
         changed.removeValue(forKey: "fullSampledAt")
-        expect(try sample(changed).freshness == .unknown, "missing full sample clock")
+        let undated = try sample(changed)
+        expect(undated.freshness == .unknown, "missing full sample clock")
+        expect(undated.lanes.allSatisfy { $0.displayWord == "Unknown" }, "undated lane readings")
+        expect(undated.machines.last?.displayWord == "Unknown", "undated peer report")
         changed = object
         changed["memory"] = ["level": "tight", "sampledAt": now - 10]
         expect(try sample(changed).badge.text == "3/4 tight", "ten-second memory boundary")
@@ -98,8 +108,30 @@ struct EvidenceTests {
         ] {
             expect((try? Snapshot.decode(Data(malformed.utf8))) == nil, "malformed snapshot")
         }
+        changed = object
+        changed["clients"] = []
+        changed["sources"] = sources + [["id": "client-metadata", "state": "error"]]
+        let failed = try sample(changed)
+        expect(failed.clientMetadataFailed && failed.recordedClients == nil, "collector failure is not zero clients")
+        changed["sources"] = sources
+        expect(try sample(changed).recordedClients?.isEmpty == true, "preserve recorded empty list")
         try coverage(object)
+        try peerClocks(object)
         try workloads(object, evidence)
+        var jobs: Object = ["sampledAt": now, "liveAvailable": true, "complete": true, "inFlight": []]
+        changed = object
+        changed["sources"] = sources + [["id": "windows-jobs", "state": "recorded", "ageSeconds": 0]]
+        for unsettled in [nil, 1, 0] as [Int?] {
+            jobs["unsettled"] = unsettled
+            changed["windowsJobs"] = jobs
+            expect(try sample(changed).inFlightJobCount == (unsettled == 0 ? 0 : nil), "require all waiters for zero")
+        }
+        jobs["unsettled"] = 1
+        jobs["inFlight"] = [["id": "pc", "ageSeconds": 30.5, "timeoutSeconds": 1]]
+        changed["windowsJobs"] = jobs
+        expect(try sample(changed, after: 0.5).inFlightJobCount == 1, "inclusive job deadline")
+        let late = try sample(changed, after: 1)
+        expect(late.inFlightJobCount == nil && late.workloads.last?.state == "unknown", "expired job is unresolved")
     }
 
     static func coverage(_ object: Object) throws {
@@ -107,10 +139,15 @@ struct EvidenceTests {
         var lane: Object = ["id": "mac:lmstudio", "scope": "lane", "state": "endpoint unavailable",
                             "completeness": "complete", "observedAt": "2026-11-12T11:59:59.123456Z",
                             "expiresAt": "2026-11-12T12:00:02+00:00"]
+        lane["evidence"] = ["contextUsed": 512, "contextLimit": 8192, "contextTokens": 4096]
         var contract: Object = ["schemaVersion": 1, "facts": [lane]]
         changed["fleetState"] = contract
         let complete = try sample(changed)
+        let details = complete.lanes.first?.fact.evidence
+        expect(details?.measuredContext == "512 of 8192 tokens" && details?.contextTokens == 4096,
+               "measured context separate from configured size")
         expect(complete.complete && complete.answering == 0 && complete.badge.text == "0/1", "complete zero")
+        expect(complete.lanes.first?.displayWord == "Unavailable", "current unavailable endpoint")
         contract["registry"] = ["reason": "registry_invalid", "completeness": "unknown"]
         changed["fleetState"] = contract
         let partial = try sample(changed)
@@ -122,7 +159,7 @@ struct EvidenceTests {
         expect(try sample(changed).answering == 0, "complete registry")
         expect(try sample(changed, after: 1.5).answering == nil, "registry expires before lane")
         contract.removeValue(forKey: "registry")
-        for stamp in ["bad", "2026-11-12T12:00:01Z", "2026-11-12T11:59:58"] {
+        for stamp in ["bad", "2026-11-12T11:59:59ZjunkZ", "2026-11-12T12:00:01Z", "2026-11-12T11:59:58"] {
             lane["observedAt"] = stamp
             contract["facts"] = [lane]
             changed["fleetState"] = contract
@@ -138,14 +175,50 @@ struct EvidenceTests {
         expect(try sample(changed).badge.text == "unknown", "no lane observations")
     }
 
+    static func peerClocks(_ object: Object) throws {
+        var changed = object
+        var fact: Object = ["scope": "machine", "source": "peer report", "state": "reported",
+                            "reason": "observed", "expiresAt": "2026-11-12T12:00:02.500Z"]
+        func reading(_ stamp: String, after seconds: Double = 0) throws -> Evidence.Reading {
+            fact["observedAt"] = "2026-11-12T12:00:\(stamp)Z"
+            changed["fleetState"] = ["schemaVersion": 1, "facts": [fact]] as Object
+            return try sample(changed, after: seconds).machines[0]
+        }
+        for platform in ["windows", "mac"] {
+            fact["id"] = "peer:\(platform)"
+            fact["evidence"] = ["platform": platform, "state": "up", "trust": "authenticated"]
+            for stamp in ["00.500", "02"] {
+                let peer = try reading(stamp)
+                expect(peer.displayWord == "Reported" && peer.reason == "observed" && peer.ageSeconds == 0,
+                       "\(platform) peer within clock tolerance")
+            }
+            let ahead = try reading("02.001")
+            expect(ahead.state == "unknown" && ahead.reason == "clock_skew" && ahead.ageSeconds == nil,
+                   "excessive peer clock lead")
+            let boundary = try reading("02", after: 2.5)
+            expect(boundary.state == "reported" && boundary.ageSeconds == 0.5, "original peer deadline")
+            expect(try reading("02", after: 2.501).state == "stale", "clock tolerance cannot extend expiry")
+        }
+        fact["expiresAt"] = "2026-11-12T12:00:01Z"
+        expect(try reading("02").state == "unknown", "expiry must follow the original observation")
+        fact["id"] = "mac"
+        fact["source"] = "local report"
+        fact["evidence"] = ["platform": "mac", "state": "up", "trust": "local"]
+        let local = try reading("00.500")
+        expect(local.state == "unknown" && local.reason == "clock_skew" && local.ageSeconds == nil,
+               "local machine clock stays strict")
+    }
+
     static func workloads(_ object: Object, _ evidence: Evidence) throws {
         guard let run = evidence.snapshot.activity?.runs.first,
               let item = evidence.workloads.first else { throw CocoaError(.fileReadCorruptFile) }
         expect(evidence.currentRunCount == 1 && evidence.isCurrent(run), "lock observed separately from checkpoint")
+        expect(item.state == "running", "current run matches live route")
         expect(item.id == "route:mac:run-0" && item.attemptId == "attempt-0", "stable session and attempt")
         expect(item.calls.first?.totalTokens == 5, "bound call usage")
         let aged = Evidence(snapshot: evidence.snapshot, now: now + 2.5)
         expect(!aged.isCurrent(run) && aged.currentRunCount == nil, "expired liveness")
+        expect(aged.workloads.first?.state == "unknown", "pipeline cannot renew expired run")
         var changed = object
         guard var activity = object["activity"] as? Object else { throw CocoaError(.fileReadCorruptFile) }
         activity["currentEvidence"] = ["complete": true, "count": 1, "queued": 0, "running": 1,
@@ -156,14 +229,31 @@ struct EvidenceTests {
                                        "observedAt": now, "expiresAt": now + 3]
         changed["activity"] = activity
         expect(try sample(changed).currentRunCount == nil, "active row contradicts zero")
+        guard var row = (activity["runs"] as? [Object])?.first else { throw CocoaError(.fileReadCorruptFile) }
+        row["calls"] = []
+        row["usageCoverage"] = ["complete": false, "expectedCallCount": NSNull()] as Object
+        activity["runs"] = [row]
+        changed["activity"] = activity
+        expect(try sample(changed).workloads.first?.run?.callsComplete == false, "unknown call coverage")
+        row["usageCoverage"] = ["complete": true, "expectedCallCount": 0] as Object
+        activity["runs"] = [row]
+        changed["activity"] = activity
+        expect(try sample(changed).workloads.first?.run?.callsComplete == true, "verified zero calls")
         activity["currentKeys"] = []
         activity["runs"] = []
         changed["activity"] = activity
         expect(try sample(changed).currentRunCount == 0, "current inventory proves zero")
+        for truncated in [true, false] {
+            activity["historyBound"] = ["truncated": truncated]
+            changed["activity"] = activity
+            let keys = try sample(changed).snapshot.activity?.completeHistoryKeys
+            expect(keys == (truncated ? nil : []), "history count requires complete coverage")
+        }
         changed = object
         changed["pipeline"] = ["pipelines": [["runId": "run-0", "host": "mac", "layout": "per-run",
                                               "live": true, "status": "running", "attemptId": "retry"]]]
         let retry = try sample(changed).workloads.first
+        expect(retry?.state == "unknown", "a different attempt cannot prove this route is running")
         expect(retry?.id == item.id && retry?.calls.isEmpty == true, "attempt change detaches old calls")
         changed["activity"] = ["runs": [["runId": "run-0", "attemptId": "retry", "calls": [
             ["parentRunId": "run-0", "attemptId": "attempt-0", "servedModel": "served"]

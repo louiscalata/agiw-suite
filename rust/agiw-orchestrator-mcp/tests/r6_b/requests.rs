@@ -6,7 +6,14 @@ const GOOD: &str = "GET / HTTP/1.1\r\nConnection: close\r\n\r\n";
 fn wire(link: &PeerLink, data: &str) -> String {
     let input: Vec<_> = data.chars().map(|c| u8::try_from(c).unwrap()).collect();
     let mut output = vec![];
-    assert!(process_request_thread(link, input.as_slice(), &mut output, LOCAL).is_ok());
+    assert!(process_request_thread(
+        link,
+        input.as_slice(),
+        &mut output,
+        LOCAL,
+        ([127, 0, 0, 1], 0).into()
+    )
+    .is_ok());
     output.into_iter().map(char::from).collect()
 }
 

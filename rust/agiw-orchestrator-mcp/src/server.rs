@@ -23,6 +23,7 @@ pub use peer::*;
 pub mod sample;
 pub use sample::sample;
 mod store;
+pub(crate) use store::expire_models;
 pub use store::SnapshotStore;
 
 pub const FULL_SAMPLE_MAX_AGE: f64 = 3.0;
@@ -264,7 +265,15 @@ pub fn host_liveness(machines: &[Value]) -> Outcome<Value> {
         let Some((_, limit)) = FRESH_SECONDS.into_iter().find(|(p, _)| *p == platform) else {
             continue;
         };
-        entry.set("freshForSeconds", Float(limit));
+        let limit = machine
+            .get("freshForSeconds")
+            .filter(|value| {
+                string(machine, "trust") != Some("local")
+                    && number(Some(value)).is_some_and(|n| n.is_finite() && n > 0.)
+            })
+            .cloned()
+            .unwrap_or(Float(limit));
+        entry.set("freshForSeconds", limit);
         table.set(PyStr::from(platform) + ":" + host, entry.clone());
         table.set(
             host,
@@ -309,6 +318,10 @@ pub fn host_liveness(machines: &[Value]) -> Outcome<Value> {
 
 // server.py: def row_is_live(row, liveness)
 pub fn row_is_live(row: &Value, liveness: &Value) -> Outcome<bool> {
+    row_is_live_after(row, liveness, 0.)
+}
+
+fn row_is_live_after(row: &Value, liveness: &Value, elapsed: f64) -> Outcome<bool> {
     let entry = if get(row, "platform").truthy() {
         get(
             liveness,
@@ -322,7 +335,9 @@ pub fn row_is_live(row: &Value, liveness: &Value) -> Outcome<bool> {
     };
     Ok(string(entry, "inventoryScope") != Some("configured-lanes")
         && number(entry.get("freshForSeconds")).is_some_and(|limit| {
-            limit.is_finite() && observation_is_current(get(row, "ageSeconds"), limit)
+            limit.is_finite()
+                && number(row.get("ageSeconds"))
+                    .is_some_and(|age| age >= 0. && age + elapsed <= limit)
         })
         && entry.get("state").is_none_or(|v| text(v) == Some("up")))
 }

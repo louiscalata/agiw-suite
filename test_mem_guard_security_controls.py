@@ -206,7 +206,7 @@ MUTATIONS = (
     ),
     (
         "eval_and_xargs_operands_are_classified",
-        "        return _match_simple(nested, depth + 1)",
+        "        return _match_simple(nested, depth + 1, expand)",
         "        return None",
         "test_eval_and_xargs_operands_are_classified_as_nested_commands",
     ),

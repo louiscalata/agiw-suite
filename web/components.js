@@ -49,6 +49,7 @@ async function refresh(){
     $('runtime').textContent='Unknown · observer unavailable';
     $('result').textContent='The local observer is unavailable. Reopen Components from the running app.';
     $('check').disabled=true;
+    timer=setTimeout(refresh,10000);
   }
 }
 async function requestNisiCheck(identity){

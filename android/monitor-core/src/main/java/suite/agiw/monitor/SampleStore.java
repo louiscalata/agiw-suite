@@ -14,14 +14,16 @@ public final class SampleStore {
     public static void write(Path file, Board board, long nowMillis) throws IOException {
         String[] keys = {"process", "lane", "attachment", "runId", "detail", "connect", "observed"};
         String[] values = {board.process, board.lane, board.attachment, board.runId, board.detail, board.connect, board.observed};
-        // Version 2 means the values are escaped. A sample that needs no escape
-        // stays version 1, byte for byte what was written before.
+        // Version 2 means the values are escaped.
         boolean escaped = false;
         for (String value : values) escaped |= needsEscape(value);
         StringBuilder text = new StringBuilder()
                 .append("version=").append(escaped ? "2" : "1").append('\n')
                 .append("savedAt=").append(nowMillis).append('\n');
         for (int i = 0; i < keys.length; i++) text.append(line(keys[i], values[i], escaped));
+        if (board.freshForMillis != Board.SAMPLE_MILLIS) {
+            text.append("freshForMillis=").append(board.freshForMillis).append('\n');
+        }
         Files.write(file, text.toString().getBytes(StandardCharsets.UTF_8));
     }
 
@@ -35,8 +37,10 @@ public final class SampleStore {
         String version = fields.get("version");
         if (!"1".equals(version) && !"2".equals(version)) return Board.none("No sample yet");
         long savedAt;
+        long freshFor;
         try {
             savedAt = Long.parseLong(fields.getOrDefault("savedAt", ""));
+            freshFor = Long.parseLong(fields.getOrDefault("freshForMillis", Long.toString(Board.SAMPLE_MILLIS)));
         } catch (NumberFormatException ex) {
             return Board.none("No sample yet");
         }
@@ -47,7 +51,7 @@ public final class SampleStore {
                 fields.getOrDefault("runId", "not reported"),
                 fields.getOrDefault("detail", ""),
                 fields.getOrDefault("connect", "NONE"),
-                fields.getOrDefault("observed", "not reported"));
+                fields.getOrDefault("observed", "not reported"), freshFor);
         return present(stored, savedAt, nowMillis);
     }
 

@@ -2,12 +2,134 @@ use crate::json::PyStr;
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+// Reserve capacity before spawning. A stuck child holds its slot until reaped.
+const CHILD_LIMIT: usize = 32;
+static CHILDREN: AtomicUsize = AtomicUsize::new(0);
+struct Slot;
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        CHILDREN.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct Pending {
+    child: Child,
+    _slot: Slot,
+}
+
+impl Pending {
+    fn reaped(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(status) => status.is_some(),
+            Err(error) => error.raw_os_error() == Some(10), // ECHILD on Darwin and Linux
+        }
+    }
+}
+
+static REAPER: LazyLock<std::io::Result<mpsc::Sender<Pending>>> = LazyLock::new(|| {
+    let (send, receive) = mpsc::channel::<Pending>();
+    std::thread::Builder::new()
+        .name("child-reaper".into())
+        .spawn(move || {
+            while let Ok(first) = receive.recv() {
+                let mut pending = vec![first];
+                while !pending.is_empty() {
+                    pending.extend(receive.try_iter());
+                    pending.retain_mut(|child| !child.reaped());
+                    if !pending.is_empty() {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            }
+        })?;
+    Ok(send)
+});
+
+pub struct BoundedChild {
+    pending: Option<Pending>,
+    reaper: &'static mpsc::Sender<Pending>,
+}
+
+impl BoundedChild {
+    pub fn spawn(start: impl FnOnce() -> std::io::Result<Child>) -> std::io::Result<Self> {
+        let reaper = REAPER
+            .as_ref()
+            .map_err(|e| std::io::Error::from(e.kind()))?;
+        let occupied = CHILDREN.fetch_add(1, Ordering::Relaxed);
+        let slot = Slot;
+        if occupied >= CHILD_LIMIT {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let child = start()?;
+        Ok(Self {
+            pending: Some(Pending { child, _slot: slot }),
+            reaper,
+        })
+    }
+
+    pub fn reap_after_kill(mut self) {
+        self.finish(Duration::from_millis(100));
+    }
+
+    pub(crate) fn defer(mut self) {
+        self.finish(Duration::ZERO);
+    }
+
+    fn finish(&mut self, grace: Duration) {
+        let mut pending = self.pending.take().expect("child owned");
+        let deadline = Instant::now() + grace;
+        while !pending.reaped() {
+            if Instant::now() >= deadline {
+                pending.child.stdin.take();
+                pending.child.stdout.take();
+                pending.child.stderr.take();
+                self.reaper.send(pending).expect("static child reaper");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl std::ops::Deref for BoundedChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.pending.as_ref().expect("child owned").child
+    }
+}
+
+impl std::ops::DerefMut for BoundedChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.pending.as_mut().expect("child owned").child
+    }
+}
+
+impl Drop for BoundedChild {
+    fn drop(&mut self) {
+        if self.pending.is_some() {
+            drop(self.kill());
+            self.finish(Duration::from_millis(100));
+        }
+    }
+}
+
 pub struct ChildGuard(pub Child);
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Inherited,
+    Interruptible,
+    Analyzer,
+}
 
 impl Drop for ChildGuard {
     // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -50,8 +172,19 @@ fn remaining(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
 
+fn stop_analyzer(child: &Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        if group > 1 {
+            drop(agiw_posix_sys::kill(-group, agiw_posix_sys::SIGKILL));
+        }
+    }
+}
+
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs) TimeoutExpired branch
-fn expire<T: Default>(child: &mut Child, interrupted: bool) -> Output<T> {
+fn expire<T: Default>(child: &mut Child, mode: Mode, interrupted: bool) -> Output<T> {
+    if matches!(mode, Mode::Analyzer) {
+        stop_analyzer(child);
+    }
     if let Err(error) = child.kill() {
         return Output::NotStarted(error.kind());
     }
@@ -74,7 +207,7 @@ pub fn run(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), &mut None, decode)
+    capture(cmd, timeout, Mode::Inherited, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -85,7 +218,7 @@ pub fn run_os(
     timeout: Duration,
 ) -> Outcome {
     let cmd = command_os(argv, cwd, env);
-    capture(cmd, timeout, false, Some(env), &mut None, decode)
+    capture(cmd, timeout, Mode::Inherited, Some(env), &mut None, decode)
 }
 
 // CPython 3.13, Lib/subprocess.py: def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs)
@@ -107,7 +240,7 @@ pub(crate) fn run_inherited_bytes_with_error(
     capture(
         command,
         timeout,
-        false,
+        Mode::Inherited,
         None::<&[(&str, &str)]>,
         spawn_error,
         |bytes| Some(bytes.to_vec()),
@@ -122,10 +255,15 @@ pub fn run_surrogateescape(
     timeout: Duration,
 ) -> SurrogateOutcome {
     let mut cmd = command_os(argv, cwd, env);
-    cmd.stdin(Stdio::null());
-    capture(cmd, timeout, false, Some(env), &mut None, |bytes| {
-        Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines())
-    })
+    cmd.stdin(Stdio::null()).process_group(0);
+    capture(
+        cmd,
+        timeout,
+        Mode::Analyzer,
+        Some(env),
+        &mut None,
+        |bytes| Some(crate::python_str::fsdecode(OsStr::from_bytes(bytes)).universal_newlines()),
+    )
 }
 
 // CPython 3.13, Lib/subprocess.py: def _execute_child(self, args, executable, preexec_fn, close_fds, pass_fds, cwd, env, *args)
@@ -155,7 +293,14 @@ pub fn run_interruptible(
     if let Some(pairs) = env {
         command.env_clear().envs(pairs.iter().copied());
     }
-    capture(command, timeout, true, env, &mut None, decode)
+    capture(
+        command,
+        timeout,
+        Mode::Interruptible,
+        env,
+        &mut None,
+        decode,
+    )
 }
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
@@ -191,7 +336,7 @@ pub(crate) fn executable_list(command: &Command, inherit_env: bool) -> Vec<PathB
 fn capture<T: Default, E: AsRef<OsStr>>(
     mut command: Command,
     timeout: Duration,
-    interruptible: bool,
+    mode: Mode,
     env: Option<&[(E, E)]>,
     spawn_error: &mut Option<std::io::Error>,
     decode: impl Fn(&[u8]) -> Option<T>,
@@ -201,12 +346,15 @@ fn capture<T: Default, E: AsRef<OsStr>>(
     };
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let paths = executable_list(&command, env.is_none());
-    let child = match env {
-        Some(pairs) => agiw_posix_sys::subprocess::spawn_ordered(command, &paths, pairs),
+    let keep = env.and_then(crate::free_pool_lane::key_fd_from_env);
+    let child = BoundedChild::spawn(|| match env {
+        Some(pairs) => {
+            agiw_posix_sys::subprocess::spawn_ordered_keeping(command, &paths, pairs, keep)
+        }
         None => agiw_posix_sys::subprocess::spawn(command, &paths, true),
-    };
+    });
     match child {
-        Ok(child) => capture_child(ChildGuard(child), deadline, interruptible, decode),
+        Ok(child) => capture_child(child, deadline, mode, decode),
         Err(error) => {
             let kind = error.kind();
             *spawn_error = Some(error);
@@ -217,12 +365,14 @@ fn capture<T: Default, E: AsRef<OsStr>>(
 
 // CPython 3.13, Lib/subprocess.py: def _communicate(self, input, endtime, orig_timeout)
 fn capture_child<T: Default>(
-    mut guard: ChildGuard,
+    mut guard: BoundedChild,
     deadline: Instant,
-    interruptible: bool,
+    mode: Mode,
     decode: impl Fn(&[u8]) -> Option<T>,
 ) -> Output<T> {
-    let child = &mut guard.0;
+    let child = &mut *guard;
+    let mut analyzer =
+        matches!(mode, Mode::Analyzer).then(|| agiw_posix_sys::AnalyzerGroup::track(child));
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Output::NotStarted(ErrorKind::BrokenPipe);
     };
@@ -237,13 +387,13 @@ fn capture_child<T: Default>(
             return Output::NotStarted(error.kind());
         }
     }
-    let cancelled = || interruptible && agiw_posix_sys::interrupted();
+    let cancelled = || matches!(mode, Mode::Interruptible) && agiw_posix_sys::interrupted();
     let (mut bytes, mut errors) = (Vec::new(), Vec::new());
     let (mut out_done, mut err_done) = (false, false);
     let mut buffer = vec![0; 65536];
     while !out_done || !err_done {
         if remaining(deadline).is_zero() || cancelled() {
-            return expire(child, cancelled());
+            return expire(child, mode, cancelled());
         }
         let mut progress = false;
         for (pipe, data, done) in [
@@ -267,7 +417,19 @@ fn capture_child<T: Default>(
         }
     }
     loop {
-        let status = match child.try_wait() {
+        let poll = if analyzer.is_some() {
+            agiw_posix_sys::peek_exit_code(child).and_then(|code| {
+                let Some(code) = code else { return Ok(None) };
+                if code != 0 {
+                    stop_analyzer(child);
+                }
+                drop(analyzer.take());
+                child.try_wait()
+            })
+        } else {
+            child.try_wait()
+        };
+        let status = match poll {
             Ok(status) => status,
             Err(error) => return Output::NotStarted(error.kind()),
         };
@@ -282,7 +444,7 @@ fn capture_child<T: Default>(
             };
         }
         if remaining(deadline).is_zero() || cancelled() {
-            return expire(child, cancelled());
+            return expire(child, mode, cancelled());
         }
         std::thread::sleep(Duration::from_millis(5).min(remaining(deadline)));
     }
@@ -337,7 +499,12 @@ mod tests {
             .spawn()
             .unwrap();
         child.stdout = Some(OwnedFd::from(read).into());
-        let result = capture_child(ChildGuard(child), Instant::now(), false, decode);
+        let result = capture_child(
+            BoundedChild::spawn(|| Ok(child)).unwrap(),
+            Instant::now(),
+            Mode::Inherited,
+            decode,
+        );
         assert_eq!(result, Outcome::TimedOut);
         let observed = match write.write_all(b"x") {
             Ok(()) => "written",

@@ -75,7 +75,14 @@ struct ControlTests {
         try lostReplies(snapshot)
         try ownerActions(snapshot)
         try components(snapshot)
+        try jevUnreadablePolls(snapshot)
+        try longReadableOwnerPolls(snapshot)
         try automatic(snapshot)
+        let short = input.replacingOccurrences(of: "7200", with: "2")
+        let leased = try Snapshot.decode(Data(short.utf8))
+        expect(ControlAction.headlessAction(snapshot: leased, now: 101.5) == .headless(false), "unexpired lease")
+        expect(ControlAction.headlessAction(snapshot: leased, now: 102) == .headless(true), "expired lease")
+        try unconfirmed(snapshot)
     }
 
     private static func inventory(_ input: String, _ snapshot: Snapshot) throws {
@@ -150,6 +157,28 @@ struct ControlTests {
         expect(scenario.controls.message?.contains("unknown") == true, "never claim another operation")
     }
 
+    private static func unconfirmed(_ snapshot: Snapshot) throws {
+        var scenario = Scenario(snapshot: snapshot)
+        let post = try scenario.post(load, idle, route: .model, json: loadBody)
+        var next = scenario.receive(post, model("running", "pending", status: 202))
+        let failed = model("failed", "unconfirmed")
+        for _ in 0..<150 {
+            guard let poll = next else { break }
+            next = scenario.receive(poll, failed)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "stop polling without claiming settlement")
+        let check = try require(scenario.controls.begin(load, snapshot: snapshot, generation: 1, now: 100), "recheck")
+        expect(scenario.receive(check, failed) == nil && scenario.controls.review == nil, "model still locked")
+        _ = try scenario.review(.autoUnload(true), status: autoOff)
+        scenario.controls.cancel()
+        let second = try scenario.post(load, idle, route: .model, json: loadBody)
+        let poll = try require(scenario.receive(second, model("running", "pending", status: 202)), "accepted")
+        let stuck = reply(#"{"operationId":"op-1","action":"load","modelId":"publisher/model","status":"failed","settlement":"unconfirmed","workerActive":false,"cleanupConfirmed":false}"#)
+        expect(scenario.receive(poll, stuck) == nil && !scenario.controls.busy, "failed cleanup releases controls")
+        expect(scenario.controls.message?.contains("unknown") == true, "failed cleanup has unknown outcome")
+    }
+
     private static func lostReplies(_ snapshot: Snapshot) throws {
         var scenario = Scenario(snapshot: snapshot)
         for lost in [nil, reply("{", status: 202), reply("{}", status: 503)] {
@@ -163,7 +192,7 @@ struct ControlTests {
         let poll = try require(scenario.receive(read, model("running", "pending")), "recovered identity")
         expect(poll.body == nil && scenario.receive(poll, model("succeeded", "confirmed")) == nil, "settled via GET")
         for code in [403, 409, 501] {
-            let unloadBody = #"{"action":"unload","modelId":"alias-1"}"#
+            let unloadBody = #"{"action":"unload","modelId":"alias-1","modelKey":"vendor/model-q4"}"#
             let request = try scenario.post(unload, idle, route: .model, json: unloadBody)
             expect(scenario.receive(request, reply("{}", status: code)) == nil && !scenario.controls.busy, "refused \(code)")
         }
@@ -217,6 +246,64 @@ struct ControlTests {
             expect(read.route == .jev && read.body == nil && scenario.receive(read, connected) == nil, "Jev settled")
             expect(scenario.controls.message?.contains(known ? "Connected" : "unknown") == true, "Jev attribution")
         }
+    }
+
+    private static func jevUnreadablePolls(_ snapshot: Snapshot) throws {
+        var scenario = Scenario(snapshot: snapshot)
+        let configured = reply(#"{"configured":true,"state":"idle","message":"Ready"}"#)
+        let check = try scenario.post(.jevCheck, configured, route: .jevCheck, json: #"{"action":"connection-check"}"#)
+        var next = scenario.receive(check, reply(#"{"configured":true,"state":"checking","message":"Checking"}"#, status: 202))
+        for _ in 0..<300 {
+            guard let poll = next else { break }
+            expect(poll.body == nil && poll.route == .jev, "status GET only")
+            next = scenario.receive(poll, nil)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "unreadable Jev polls stop without replaying the check")
+        let again = try require(scenario.controls.begin(.jevCheck, snapshot: snapshot, generation: 1, now: 100), "later control")
+        expect(again.body == nil && scenario.controls.busy, "controls accept a later review")
+        scenario.controls.cancel()
+    }
+
+    private static func longReadableOwnerPolls(_ snapshot: Snapshot) throws {
+        var scenario = Scenario(snapshot: snapshot)
+        let repair = try scenario.post(.repair(.local), owner, route: .repair, json: #"{"reviewed":true,"scope":"local"}"#)
+        let repairing = #"{"status":"running","message":"Repairing","action":"fix-local","operationId":1}"#
+        var next = scenario.receive(repair, reply(repairing, status: 202))
+        for _ in 0..<300 {
+            let poll = try require(next, "repair still waiting")
+            expect(poll.body == nil && poll.route == .repair, "repair status GET only")
+            next = scenario.receive(poll, reply(repairing))
+        }
+        expect(next != nil && scenario.controls.busy, "300 readable repair replies keep waiting")
+        for _ in 0..<150 {
+            let poll = try require(next, "unreadable repair poll")
+            expect(poll.body == nil && poll.route == .repair, "no repair action resent")
+            next = scenario.receive(poll, nil)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "150 unreadable repair polls finish as unknown")
+
+        let configured = reply(#"{"configured":true,"state":"idle","message":"Ready"}"#)
+        let check = try scenario.post(.jevCheck, configured, route: .jevCheck, json: #"{"action":"connection-check"}"#)
+        let checking = #"{"configured":true,"state":"checking","message":"Checking"}"#
+        next = scenario.receive(check, reply(checking, status: 202))
+        for _ in 0..<300 {
+            let poll = try require(next, "Jev still waiting")
+            expect(poll.body == nil && poll.route == .jev, "Jev status GET only")
+            next = scenario.receive(poll, reply(checking))
+        }
+        expect(next != nil && scenario.controls.busy, "300 readable Jev replies keep waiting")
+        for _ in 0..<150 {
+            let poll = try require(next, "unreadable Jev poll")
+            expect(poll.body == nil && poll.route == .jev, "no Jev action resent")
+            next = scenario.receive(poll, nil)
+        }
+        expect(next == nil && !scenario.controls.busy && scenario.controls.message?.contains("unknown") == true,
+               "150 unreadable Jev polls finish as unknown")
+        let again = try require(scenario.controls.begin(.jevCheck, snapshot: snapshot, generation: 1, now: 100), "later control")
+        expect(again.body == nil && scenario.controls.busy, "controls accept a later review")
+        scenario.controls.cancel()
     }
 
     private static func automatic(_ snapshot: Snapshot) throws {

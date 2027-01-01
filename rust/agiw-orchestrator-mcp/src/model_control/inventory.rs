@@ -35,22 +35,27 @@ fn field<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
     }
 }
 
-// model_control.py: def _target(snapshot, action, model_id)
-fn finite(row: &Value, key: &str) -> Outcome<Option<f64>> {
-    let value = row.get(key);
-    let parsed = number(value);
-    if matches!(value, Some(Value::Integer(_))) && parsed.is_some_and(f64::is_infinite) {
-        return Err(ControlError::exception(
-            "OverflowError",
-            "int too large to convert to float",
-        ));
+pub(super) fn inventory_stamp(snapshot: &Value) -> &Value {
+    if snapshot.contains_key("fullSampledAt") || snapshot.contains_key("liveGroups") {
+        get(snapshot, "fullSampledAt")
+    } else {
+        get(snapshot, "sampledAt")
     }
-    Ok(parsed.filter(|n| n.is_finite()))
 }
 
-// model_control.py: def _target(snapshot, action, model_id)
-fn fresh(row: &Value) -> Outcome<bool> {
-    Ok(finite(row, "ageSeconds")?.is_some_and(|age| (0.0..=MAX_SNAPSHOT_AGE).contains(&age)))
+fn inventory_time(snapshot: &Value) -> Option<f64> {
+    let published = number(snapshot.get("sampledAt"))?;
+    let sampled = number(Some(inventory_stamp(snapshot)))?;
+    (published.is_finite() && sampled.is_finite() && sampled <= published).then_some(sampled)
+}
+
+fn fresh_elapsed(snapshot: &Value, sampled: f64, now: f64) -> Option<f64> {
+    let elapsed = now - number(snapshot.get("sampledAt"))?;
+    (elapsed >= -0.5 && now - sampled <= MAX_SNAPSHOT_AGE).then_some(elapsed.max(0.0))
+}
+
+fn fresh(row: &Value, elapsed: f64) -> bool {
+    number(row.get("ageSeconds")).is_some_and(|age| age >= 0.0 && age + elapsed <= MAX_SNAPSHOT_AGE)
 }
 
 // model_control.py: def _target(snapshot, action, model_id)
@@ -98,14 +103,11 @@ pub fn target<'a>(
             "Model inventory is not available yet.",
         ));
     }
-    let sampled = finite(snapshot, "sampledAt")?
+    let sampled = inventory_time(snapshot)
         .ok_or_else(|| ControlError::new(503, "Model inventory has no valid sample time."))?;
-    if !(-0.5..=MAX_SNAPSHOT_AGE).contains(&(now - sampled)) {
-        return Err(ControlError::new(
-            503,
-            "Model inventory is stale. Wait for a fresh sample.",
-        ));
-    }
+    let elapsed = fresh_elapsed(snapshot, sampled, now).ok_or_else(|| {
+        ControlError::new(503, "Model inventory is stale. Wait for a fresh sample.")
+    })?;
     let Value::Array(rows) = get(snapshot, "models") else {
         return Err(ControlError::new(503, "Model inventory is unavailable."));
     };
@@ -113,7 +115,7 @@ pub fn target<'a>(
         only(rows.iter().filter(|r| mac(r) && get(r, "id") == model_id)).ok_or_else(|| {
             ControlError::new(404, "Selected model is not in the current Mac inventory.")
         })?;
-    if !fresh(row)? {
+    if !fresh(row, elapsed) {
         return Err(ControlError::new(
             503,
             "Selected model observation is stale.",
@@ -335,7 +337,7 @@ pub fn observed(
     model_key: &str,
     after: f64,
 ) -> Outcome<bool> {
-    if number(snapshot.get("sampledAt")).is_none_or(|sampled| sampled <= after) {
+    if inventory_time(snapshot).is_none_or(|sampled| sampled <= after) {
         return Ok(false);
     }
     let rows = match snapshot.get("models") {
@@ -399,11 +401,13 @@ pub fn positive_settlement(
     after: f64,
     now: f64,
 ) -> Outcome<bool> {
-    let Some(sampled) = finite(snapshot, "sampledAt")? else {
+    let Some(sampled) = inventory_time(snapshot) else {
+        return Ok(false);
+    };
+    let Some(elapsed) = fresh_elapsed(snapshot, sampled, now) else {
         return Ok(false);
     };
     if sampled <= after
-        || !(-0.5..=MAX_SNAPSHOT_AGE).contains(&(now - sampled))
         || !source_live(snapshot, "lmstudio-api")?
         || !source_live(snapshot, "lms-ps")?
     {
@@ -412,7 +416,7 @@ pub fn positive_settlement(
     let Value::Array(rows) = get(snapshot, "models") else {
         return Ok(false);
     };
-    if !fresh_rows(rows, model_key)? {
+    if !fresh_rows(rows, model_key, elapsed) {
         return Ok(false);
     }
     match action {
@@ -424,18 +428,18 @@ pub fn positive_settlement(
 }
 
 // model_control.py: def reconcile(self, operation_id)
-fn fresh_rows(rows: &[Value], model_key: &str) -> Outcome<bool> {
+fn fresh_rows(rows: &[Value], model_key: &str, elapsed: f64) -> bool {
     let mut found = false;
     for row in rows
         .iter()
         .filter(|row| mac(row) && field(row, "modelKey") == Some(model_key))
     {
         found = true;
-        if !fresh(row)? {
-            return Ok(false);
+        if !fresh(row, elapsed) {
+            return false;
         }
     }
-    Ok(found)
+    found
 }
 
 // model_control.py: def reconcile(self, operation_id)
@@ -445,6 +449,10 @@ pub(super) fn reconcile_evidence(
     after: f64,
     now: f64,
 ) -> Outcome<bool> {
+    let Some(elapsed) = inventory_time(snapshot).and_then(|t| fresh_elapsed(snapshot, t, now))
+    else {
+        return Ok(false);
+    };
     let rows = match get(snapshot, "models") {
         Value::Array(rows) => rows,
         Value::String(_) | Value::Object(_) => return Ok(false),
@@ -456,12 +464,7 @@ pub(super) fn reconcile_evidence(
         }
         _ => return Ok(false),
     };
-    let fresh = fresh_rows(rows, id.model_key)?;
-    let Some(sampled) = finite(snapshot, "sampledAt")? else {
-        return Ok(false);
-    };
-    Ok((-0.5..=MAX_SNAPSHOT_AGE).contains(&(now - sampled))
-        && fresh
+    Ok(fresh_rows(rows, id.model_key, elapsed)
         && (id.action != "load" || exact_loaded_instance(rows, id.model_id, id.model_key))
         && source_live(snapshot, "lmstudio-api")?
         && source_live(snapshot, "lms-ps")?

@@ -61,8 +61,8 @@ struct MachinesScreen: View {
     }
     private var answerTitle: String {
         guard evidence.freshness == .current, evidence.snapshot.fleetState != nil else { return "Unknown" }
-        if let id = selection, let lane = evidence.lanes.first(where: { $0.id == id }) { return displayWord(lane.state) }
-        if let id = selection, let machine = evidence.machines.first(where: { $0.id == id }) { return displayWord(machine.state) }
+        if let id = selection, let lane = evidence.lanes.first(where: { $0.id == id }) { return lane.displayWord }
+        if let id = selection, let machine = evidence.machines.first(where: { $0.id == id }) { return machine.displayWord }
         if selection != nil { return "Unknown" }
         if verifiedEmpty { return "Empty" }
         guard evidence.complete else { return evidence.coverageReason() == "Partial coverage." ? "Partial" : "Unknown" }
@@ -81,7 +81,7 @@ struct MachinesScreen: View {
         }
         let body = groups.map { group -> String in
             let name = group.machine?.label ?? "No host report"
-            let state = group.machine.map { word($0.state).lowercased() } ?? "unknown"
+            let state = group.machine.map { $0.displayWord.lowercased() } ?? "unknown"
             return "\(name) host is \(state). Probes: \(probeSummary(group.lanes))."
         }.joined(separator: " ")
         return body + suffix
@@ -104,7 +104,7 @@ struct MachinesScreen: View {
         guard !term.isEmpty else { return true }
         let details = reading.fact.evidence
         var fields: [String?] = [
-            reading.id, reading.label, reading.state, displayWord(reading.state), reading.reason, reading.parentId,
+            reading.id, reading.label, reading.displayState, reading.displayWord, reading.reason, reading.parentId,
             reading.fact.source ?? "Unknown", details?.host, details?.modelId, details?.endpoint,
             "Endpoint identity", "Producer clock", clockWord(reading), "Age", seconds(reading.ageSeconds) ?? "Not measured",
             "Selected", "Presentation", "Muted", "Mute \(reading.label)", "Unmute \(reading.label)"
@@ -127,7 +127,8 @@ struct MachinesScreen: View {
                 "Generation", rate(live?.generationTokensPerSecond) ?? "Not measured",
                 "Prompt", rate(live?.promptTokensPerSecond) ?? "Not measured",
                 "Queue depth", count(live?.queueDepth, "requests") ?? "Not measured",
-                "Context size", count(live?.contextTokens, "tokens") ?? "Not measured",
+                "Measured context", live?.measuredContext ?? "Not measured",
+                "Configured context", count(live?.contextTokens, "tokens") ?? "Not measured",
                 "Slots busy", count(live?.slotsBusy, "slots") ?? "Not measured",
                 "Slots total", count(live?.slotsTotal, "slots") ?? "Not measured"
             ]
@@ -137,11 +138,11 @@ struct MachinesScreen: View {
     private func sentence(_ id: String) -> String {
         if let lane = evidence.lanes.first(where: { $0.id == id }) {
             let host = evidence.machines.first { $0.id == lane.parentId }
-            let hostText = host.map { "\($0.label) host is \(word($0.state).lowercased())" } ?? "no host report"
-            return "\(lane.label) probe is \(word(lane.state).lowercased()). \(hostText). \(connection(lane) ?? "Connection unknown")."
+            let hostText = host.map { "\($0.label) host is \($0.displayWord.lowercased())" } ?? "no host report"
+            return "\(lane.label) probe is \(lane.displayWord.lowercased()). \(hostText). \(connection(lane) ?? "Connection unknown")."
         }
         if let machine = evidence.machines.first(where: { $0.id == id }) {
-            return "\(machine.label) host is \(word(machine.state).lowercased()). Probes: \(probeSummary(evidence.lanes.filter { $0.parentId == machine.id }))."
+            return "\(machine.label) host is \(machine.displayWord.lowercased()). Probes: \(probeSummary(evidence.lanes.filter { $0.parentId == machine.id }))."
         }
         return "This observation is absent from the current sample."
     }
@@ -149,16 +150,16 @@ struct MachinesScreen: View {
         guard !lanes.isEmpty else {
             return evidence.coverageReason() == nil ? "none grouped" : "probe observations are unknown"
         }
-        return lanes.map { "\($0.label) \(word($0.state).lowercased())" }.joined(separator: ", ")
+        return lanes.map { "\($0.label) \($0.displayWord.lowercased())" }.joined(separator: ", ")
     }
     private func hostRow(_ machine: Evidence.Reading) -> some View {
         let report = reported(machine) ? machine.fact.evidence : nil
         return VStack(alignment: .leading, spacing: Jaryo.gap) {
             labeled(machine) {
-                StatusLabel(title: machine.label, detail: displayWord(machine.state))
+                StatusLabel(title: machine.label, detail: machine.displayWord)
                 if selection == machine.id { Text("Selected") }
                 LedgerRow(label: "Endpoint identity", value: machine.id)
-                LedgerRow(label: "Host report", value: displayWord(machine.state))
+                LedgerRow(label: "Host report", value: machine.displayWord)
                 LedgerRow(label: "Reason", value: reasonText(machine.reason))
                 LedgerRow(label: "Host source", value: machine.fact.source ?? "Unknown")
                 LedgerRow(label: "Producer clock", value: clockWord(machine))
@@ -178,7 +179,7 @@ struct MachinesScreen: View {
     private func probeRow(_ lane: Evidence.Reading) -> some View {
         VStack(alignment: .leading, spacing: Jaryo.gap) {
             labeled(lane) {
-                StatusLabel(title: lane.label, detail: displayWord(lane.state))
+                StatusLabel(title: lane.label, detail: lane.displayWord)
                 if selection == lane.id { Text("Selected") }
                 LedgerRow(label: "Endpoint identity", value: lane.id)
                 LedgerRow(label: "Endpoint", value: soleNode(lane.id)?.endpoint ?? lane.fact.evidence?.endpoint ?? lane.fact.evidence?.configuredEndpoint)
@@ -195,7 +196,8 @@ struct MachinesScreen: View {
                     LedgerRow(label: "Generation", value: probeLive(lane) ? rate(lane.fact.evidence?.generationTokensPerSecond) : nil)
                     LedgerRow(label: "Prompt", value: probeLive(lane) ? rate(lane.fact.evidence?.promptTokensPerSecond) : nil)
                     LedgerRow(label: "Queue depth", value: probeLive(lane) ? count(lane.fact.evidence?.queueDepth, "requests") : nil)
-                    LedgerRow(label: "Context size", value: probeLive(lane) ? count(lane.fact.evidence?.contextTokens, "tokens") : nil)
+                    LedgerRow(label: "Measured context", value: probeLive(lane) ? lane.fact.evidence?.measuredContext : nil)
+                    LedgerRow(label: "Configured context", value: probeLive(lane) ? count(lane.fact.evidence?.contextTokens, "tokens") : nil)
                     LedgerRow(label: "Slots busy", value: probeLive(lane) ? count(lane.fact.evidence?.slotsBusy, "slots") : nil)
                     LedgerRow(label: "Slots total", value: probeLive(lane) ? count(lane.fact.evidence?.slotsTotal, "slots") : nil)
                 }
@@ -229,7 +231,7 @@ struct MachinesScreen: View {
         let worker = evidence.workerFresh ? evidence.snapshot.windowsWorker : nil
         StatusLabel(title: "Worker", detail: worker?.state ?? "Unknown")
         LedgerRow(label: "Worker age", value: seconds(worker?.ageSeconds))
-        LedgerRow(label: "Headless", value: worker?.headless?.state ?? "Unknown")
+        LedgerRow(label: "Headless", value: evidence.headlessOn.map { $0 ? "on" : "off" } ?? "Unknown")
         if let gpus = worker?.gpus, !gpus.isEmpty {
             ForEach(gpus, id: \.index) { gpu in
                 LedgerRow(label: "Worker GPU \(gpu.index) utilization", value: finite(gpu.utilizationPercent, "%"))
@@ -295,15 +297,8 @@ struct MachinesScreen: View {
     private func probeLive(_ lane: Evidence.Reading) -> Bool {
         evidence.fullFresh && (lane.state == "endpoint answering" || lane.state == "endpoint unavailable")
     }
-    private func word(_ state: String) -> String {
-        ["endpoint answering": "Answering", "endpoint unavailable": "Unavailable", "reported": "Reported", "stale": "Stale"][state] ?? "Unknown"
-    }
-    private func displayWord(_ state: String) -> String {
-        evidence.freshness == .current ? word(state) : (evidence.freshness == .stale ? "Stale" : "Unknown")
-    }
     private func clockWord(_ reading: Evidence.Reading) -> String {
-        guard evidence.freshness == .current else { return evidence.freshness == .stale ? "Stale" : "Unknown" }
-        return reading.state == "stale" || reading.state == "unknown" ? word(reading.state) : "Current"
+        reading.displayState == "stale" || reading.displayState == "unknown" ? reading.displayWord : "Current"
     }
     private func reasonText(_ reason: String?) -> String {
         guard let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Unknown" }

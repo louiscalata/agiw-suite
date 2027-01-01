@@ -127,6 +127,29 @@ def redigest(record):
     return record
 
 
+class SlotEvidenceTests(unittest.TestCase):
+    def test_missing_slot_id_does_not_hide_a_busy_slot(self):
+        for busy, reason in ((True, "lane is busy"), (False, "slot IDs")):
+            slots = [{"is_processing": False}, {"id": 1, "is_processing": busy}]
+            with self.subTest(busy=busy), LoadedLane(props=served_props(total_slots=2), slots=slots) as lane:
+                client = adapter.OpenAIAdapter(lane.url, MODEL_ID)
+                client.discover()
+                with self.assertRaisesRegex(adapter.ResponseError, reason):
+                    client.loaded_evidence()
+
+    def test_idle_slots_cover_each_advertised_id_once(self):
+        for ids in ((1, 0), (0, 0), (0, 2), (-1, 0), (0, True), (0, 1.0), (0, "1"), (0, None)):
+            slots = [dict(id=i, is_processing=False) for i in ids]
+            with self.subTest(ids=ids), LoadedLane(props=served_props(total_slots=2), slots=slots) as lane:
+                client = adapter.OpenAIAdapter(lane.url, MODEL_ID)
+                client.discover()
+                if ids == (1, 0):
+                    self.assertTrue(client.loaded_evidence()["slots_idle"])
+                else:
+                    with self.assertRaisesRegex(adapter.ResponseError, "slot ID"):
+                        client.loaded_evidence()
+
+
 class AlreadyLoadedTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(dir=ROOT.parent)

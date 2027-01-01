@@ -11,6 +11,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.Window;
@@ -48,6 +50,7 @@ public final class MonitorActivity extends Activity {
     private static final String KEY_DETAIL = "detail";
     private static final String KEY_ACCEPT = "accept";
     private static final String KEY_OBSERVED = "observed";
+    private static final String KEY_FRESH_FOR = "freshForMillis";
     private static final String KEY_RECEIPTS = "receiptsOpen";
 
     private final ObserverClient client = new ObserverClient();
@@ -160,7 +163,8 @@ public final class MonitorActivity extends Activity {
                     state.getString(KEY_RUN, "not reported"),
                     state.getString(KEY_DETAIL, ""),
                     state.getString(KEY_CONNECT, "NONE"),
-                    state.getString(KEY_OBSERVED, "not reported"));
+                    state.getString(KEY_OBSERVED, "not reported"),
+                    state.getLong(KEY_FRESH_FOR, Board.SAMPLE_MILLIS));
             addressText = state.getString(KEY_ADDRESS, "");
             receiptsOpen = state.getBoolean(KEY_RECEIPTS, false);
             EditText address = findViewById(R.id.address);
@@ -180,6 +184,18 @@ public final class MonitorActivity extends Activity {
             address.setOnEditorActionListener((view, actionId, event) -> {
                 readOnce();
                 return true;
+            });
+            address.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                    onAddressEdited(s == null ? "" : s.toString());
+                }
             });
         }
         Button receiptsToggle = findViewById(R.id.receiptsToggle);
@@ -219,12 +235,27 @@ public final class MonitorActivity extends Activity {
         outState.putString(KEY_DETAIL, shown.detail);
         outState.putString(KEY_ACCEPT, shown.acceptance);
         outState.putString(KEY_OBSERVED, shown.observed);
+        outState.putLong(KEY_FRESH_FOR, shown.freshForMillis);
         outState.putBoolean(KEY_RECEIPTS, receiptsOpen);
+    }
+
+    private void onAddressEdited(String raw) {
+        String next = raw == null ? "" : raw.trim();
+        if (!ReadGate.changed(addressText, next)) return;
+        addressText = next;
+        gate.addressChanged(next);
+        client.cancel();
+        inflight = 0;
+        showReadButton(false);
+        Board cleared = gate.cleared();
+        show(cleared);
+        remember(cleared);
     }
 
     private void readOnce() {
         if (inflight != 0) {
             gate.cancel();
+            client.cancel();
             inflight = 0;
             showReadButton(false);
             show(Board.none("Read cancelled"));
@@ -245,19 +276,22 @@ public final class MonitorActivity extends Activity {
             show(Board.refused("Address was not read"));
             return;
         }
-        int token = gate.begin();
+        int token = gate.begin(raw);
+        var read = client.prepareSnapshot(uri, 4000);
         inflight = token;
         showReadButton(true);
         new Thread(() -> {
             Board board;
             try {
-                board = Board.from(client.getSnapshot(uri, 4000), Instant.now());
+                board = Board.from(read.get(), Instant.now());
             } catch (RuntimeException ex) {
                 board = Board.disconnected("Observer did not answer");
             }
             Board shown = board;
             runOnUiThread(() -> {
-                if (isDestroyed() || !gate.accepts(token)) return;
+                EditText field = findViewById(R.id.address);
+                String current = field != null ? field.getText().toString() : addressText;
+                if (isDestroyed() || !gate.accepts(token, current)) return;
                 inflight = 0;
                 show(shown);
                 remember(shown);

@@ -140,6 +140,7 @@ fn location(bytes: &mut Vec<u8>, base: &str) -> Result<String, Failure> {
 fn pool_prefix(stream: impl Read) -> Option<(Reply, bool)> {
     let mut reader = BufReader::new(stream);
     let mut headers = reader.by_ref().take(LOCATION_LIMIT as u64);
+    let mut interim = 0;
     let mut line = Vec::new();
     let status = loop {
         line.clear();
@@ -161,8 +162,12 @@ fn pool_prefix(stream: impl Read) -> Option<(Reply, bool)> {
                 break;
             }
         }
-        if code != 100 {
+        if !matches!(code, 100 | 102 | 103) {
             break code;
+        }
+        interim += 1;
+        if interim == crate::http_client::MAX_INTERIM_RESPONSES {
+            return None;
         }
     };
     let ok = (200..=299).contains(&status);

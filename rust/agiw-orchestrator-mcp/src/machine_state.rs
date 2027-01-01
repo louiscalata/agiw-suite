@@ -400,7 +400,16 @@ fn displayed_age(age: Option<&Value>) -> Value {
 }
 
 // machine_state.py: def machine_summary(host, platform, report=None, *, now, trust="unverified", reason=None, fresh_seconds=None)
-fn model_counts(report: &Value, row: &mut Value) {
+pub(crate) fn slot_current(row: &Value, now: f64) -> bool {
+    let Some(stamp) = row.get("slotObservedUnix") else {
+        return true;
+    };
+    // Windows activity window plus one publication interval.
+    number(Some(stamp))
+        .is_some_and(|at| at >= 0. && at - PEER_FUTURE_SKEW <= now && now <= at + 15.)
+}
+
+fn model_counts(report: &Value, row: &mut Value, now: f64) {
     let Value::Array(models) = field(report, "models") else {
         return;
     };
@@ -409,11 +418,19 @@ fn model_counts(report: &Value, row: &mut Value) {
     }
     let mut loaded = 0;
     let mut busy = Some(0);
+    let mut oldest = None;
     for model in models {
         match text(field(model, "loadedState")) {
             Some("inactive") => continue,
             Some("loaded") => loaded += 1,
             _ => return,
+        }
+        if !slot_current(model, now) {
+            busy = None;
+        } else if let Some(at) = model.get("slotObservedUnix") {
+            if oldest.is_none() || number(Some(at)) < number(oldest) {
+                oldest = Some(at);
+            }
         }
         match text(field(model, "activity")) {
             Some("busy" | "generating") => busy = busy.map(|n| n + 1),
@@ -423,6 +440,9 @@ fn model_counts(report: &Value, row: &mut Value) {
     }
     row.set("modelsComplete", Value::Bool(true));
     row.set("loadedCount", Value::integer(loaded));
+    if let (Some(_), Some(at)) = (busy, oldest) {
+        row.set("slotObservedUnix", at.clone());
+    }
     row.set("busyCount", busy.map_or(Value::Null, Value::integer));
 }
 
@@ -481,6 +501,7 @@ pub fn machine_summary(
             Some("ok") => "observed",
             Some("degraded") => "reported_degraded",
             Some("down") => "reported_down",
+            Some("unknown") if platform == Some("windows") => "not_observed",
             _ => "schema_invalid",
         }
     };
@@ -494,7 +515,7 @@ pub fn machine_summary(
                     row.set(key, value.clone());
                 }
             }
-            model_counts(report, &mut row);
+            model_counts(report, &mut row, numeric(now)?);
         }
         "reported_down" => row.set("state", Value::string("down")),
         _ => return Ok(row),
@@ -800,7 +821,7 @@ pub fn machines_summary(snapshot: &Value, peers: &Value) -> Outcome<Value> {
             now,
             field(source, "trust"),
             reason,
-            &Value::Null,
+            &Value::Float(crate::peer_feed::FRESH_SECONDS),
         )?;
         row.set("id", identity.clone());
         for name in [
@@ -859,6 +880,9 @@ pub fn expire_machines<'a>(rows: &'a mut Value, now: &Value) -> Outcome<&'a mut 
                         row.set(name, Value::Null);
                     }
                 }
+            }
+            if !slot_current(row, number(Some(now)).unwrap_or(f64::NAN)) {
+                row.set("busyCount", Value::Null);
             }
             row.set("ageSeconds", displayed_age(age.as_ref()));
         }

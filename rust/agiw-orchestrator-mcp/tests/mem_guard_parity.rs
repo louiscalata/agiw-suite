@@ -1824,3 +1824,200 @@ fn hook_corpus_matches_python() {
     }
     cases.compare();
 }
+
+#[test]
+fn existing_matches_regression() {
+    for command in [
+        "npm ci",
+        "env -u FOO npm ci",
+        "env -S ignored npm ci",
+        "env --split-string ignored npm ci",
+        "cat <<< text npm ci",
+        "<<< 'two words' npm ci",
+        "nice -n 1 0<<<text npm ci",
+        "echo > `npm ci`",
+        "echo > >(npm ci)",
+        "echo '>' ; npm ci",
+        "> npm ci",
+        "cat <<EOF\nbody\nEOF\nnpm ci",
+        "bash -c 'npm ci'",
+        "npm ci > build.log",
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn strongest_match_survives_both_parses() {
+    for command in [
+        "env -S ignored lms load model",
+        "lms load model > out npm ci",
+        "env -S \"'\" lms load model",
+        "npm ci; env -S 'lms load model'",
+        r"env -S 'lms load \_--help'",
+        r"env -S 'lms load\_model'",
+        r"npm ci; env -S 'lms\_load\_model'",
+        "npm ci; cat <<EOF\n$(lms load model)\nEOF",
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some(("lms load".into(), "model"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn split_string_regression() {
+    for command in [
+        r#"env -S '"npm\_ci"'"#,
+        "echo '$(npm ci)'",
+        r#"echo "\$(npm ci)""#,
+    ] {
+        assert_eq!(hooks::match_command(command, 0), Ok(None), "{command}");
+    }
+    for command in [
+        "env --split-string npm ci",
+        "env -S npm ci",
+        "env -S 'npm ci'",
+        "env --split-string='npm ci'",
+        "env -Snpm ci",
+        r"env -S 'npm\_ci'",
+        r"env -S 'npm\_ci'; echo `docker run --bad`",
+        r"env -S 'npm ci\cignored'",
+        "env -S 'npm ci # --help'",
+        r#"env -S 'sh -c "npm\_ci"'"#,
+        r#"echo "$(npm ci)""#,
+        "env -u X -S 'npm' ci",
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn heredoc_expansion_regression() {
+    for delimiter in ["'EOF'", "\"EOF\"", "\\EOF", "E'OF'"] {
+        let command = format!("cat <<{delimiter}\n$(npm ci)\nEOF");
+        assert_eq!(hooks::match_command(&command, 0), Ok(None));
+    }
+    assert_eq!(
+        hooks::match_command("cat <<EOF\n\\$(npm ci)\nEOF", 0),
+        Ok(None)
+    );
+    assert_eq!(
+        hooks::match_command("cat <<EOF\n$(npm ci)\nEOF", 0),
+        Ok(Some(("npm ci".into(), "build")))
+    );
+}
+
+#[test]
+fn here_string_newline_regression() {
+    assert_eq!(
+        hooks::match_command("cat <<< foo\nnpm ci", 0),
+        Ok(Some(("npm ci".into(), "build")))
+    );
+}
+
+#[test]
+fn leading_redirection_regression() {
+    for command in [
+        "> out npm ci",
+        "2>> 'build log' npm ci",
+        "< in > out npm ci",
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn here_string_substitution_regression() {
+    assert_eq!(hooks::match_command("cat <<< '$(npm ci)'", 0), Ok(None));
+    assert_eq!(
+        hooks::match_command("cat <<< \"$(npm ci)\"", 0),
+        Ok(Some(("npm ci".into(), "build")))
+    );
+}
+
+#[test]
+fn reading_backtick_substitutions() {
+    for command in [
+        "echo `npm ci`",
+        r#"echo "`npm ci`""#,
+        r"echo `echo \`npm ci\``",
+        r#"echo "`echo \`npm ci\``""#,
+        r#"echo "$(echo `npm ci`)""#,
+        "echo `npm ci` `unfinished",
+        "echo $(echo `npm ci`)",
+        "echo `echo $(npm ci)`",
+        "cat <<EOF\n`npm ci`\nEOF",
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some(("npm ci".into(), "build"))),
+            "{command}"
+        );
+    }
+    for command in [
+        "echo '`npm ci`'",
+        r"echo \`npm ci\`",
+        "echo `npm ci",
+        r"echo `echo '\`npm ci\`'`",
+        "cat <<'EOF'\n`npm ci`\nEOF",
+    ] {
+        assert_eq!(hooks::match_command(command, 0), Ok(None), "{command}");
+    }
+    assert_eq!(
+        hooks::match_command("npm ci; echo `lms load m`", 0),
+        Ok(Some(("lms load".into(), "model")))
+    );
+    assert_eq!(
+        hooks::match_command("npm ci; echo `unfinished", 0),
+        Ok(Some(("npm ci".into(), "build")))
+    );
+}
+
+#[test]
+fn printed_command_substitutions() {
+    for (command, label, category) in [
+        ("bash -c '$(echo npm ci)'", "npm ci", "build"),
+        ("bash -c \"$(echo npm ci)\"", "npm ci", "build"),
+        ("eval \"$(echo npm ci)\"", "npm ci", "build"),
+        ("bash -c 'eval \"$(echo npm ci)\"'", "npm ci", "build"),
+        ("`echo npm ci`", "npm ci", "build"),
+        ("$(echo 'lms load m')", "lms load", "model"),
+        ("`printf '%s %s' ollama 'run x'`", "ollama run", "model"),
+        (r"true && $(printf 'npm ci\n')", "npm ci", "build"),
+        ("$(echo npm) ci", "npm ci", "build"),
+    ] {
+        assert_eq!(
+            hooks::match_command(command, 0),
+            Ok(Some((label.into(), category))),
+            "{command}"
+        );
+    }
+    for command in [
+        "echo hello",
+        "echo npm ci",
+        "printf '%s\\n' hello",
+        "bash -c 'echo $(echo npm ci)'",
+        r#"git commit -m "$(echo npm ci)""#,
+        "echo `echo npm ci`",
+        "echo $(printf 'npm ci')",
+        "'$(echo npm ci)'",
+        "$(echo $cmd ci)",
+    ] {
+        assert_eq!(hooks::match_command(command, 0), Ok(None), "{command}");
+    }
+}

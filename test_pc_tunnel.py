@@ -3,6 +3,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pc_tunnel
 
@@ -31,6 +32,35 @@ class _Proc:
 
 
 class TunnelTests(unittest.TestCase):
+    def test_user_cannot_start_with_a_dash(self):
+        config = {
+            "user": "-Fevil",
+            "host": "pc.example",
+            "identityFile": "/fixture",
+            "forwards": list(FIXTURE_FORWARDS),
+        }
+        with self.assertRaises(ValueError):
+            pc_tunnel._apply({}, config)
+        self.assertEqual(pc_tunnel.load_config(environ={"AGIW_PC_SSH_USER": "-Fevil"})["error"], "config_invalid")
+        with self.assertRaises(ValueError):
+            pc_tunnel.ssh_command(config)
+
+    def test_duplicate_forward_bindings_and_labels_are_rejected(self):
+        first, second = FIXTURE_FORWARDS[:2]
+        for duplicate in (first, {**second, "localPort": first["localPort"]}, {**second, "name": first["name"]}):
+            with self.subTest(duplicate=duplicate), self.assertRaises(ValueError):
+                pc_tunnel._forwards([first, duplicate])
+
+    def test_retry_delay_is_capped_and_resets_after_stable_connection(self):
+        config = {"user": "pc", "host": "pc.example", "identityFile": "/fixture", "forwards": list(FIXTURE_FORWARDS)}
+        stop = mock.Mock()
+        stop.is_set.side_effect = lambda: stop.wait.call_count >= 9
+        proc = mock.Mock()
+        proc.poll.return_value = 255
+        with mock.patch("time.monotonic", side_effect=[0, 0] * 7 + [0, 61, 61, 61]):
+            pc_tunnel.supervise(config, stop, spawn=lambda argv: proc)
+        self.assertEqual(stop.wait.call_args_list, [mock.call(s) for s in (2, 4, 8, 16, 32, 60, 60, 2, 4)])
+
     def test_missing_host_is_down_and_does_not_build_a_command(self):
         config = pc_tunnel.load_config(environ={})
         status, rows = pc_tunnel.targets(config, lambda _port: False)
@@ -212,6 +242,20 @@ class TunnelTests(unittest.TestCase):
         self.assertEqual(result["reason"], "supervisor_stopped")
         self.assertEqual(len(started), 1)
         self.assertTrue(started[0][-1].endswith("@pc.example"))
+
+    def test_supervisor_reaps_after_forced_stop(self):
+        config = dict(user="pc", host="pc.example", identityFile="/fixture", forwards=list(FIXTURE_FORWARDS))
+        stop = threading.Event()
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [pc_tunnel.subprocess.TimeoutExpired("ssh", 2), -9]
+
+        def spawn(argv):
+            stop.set()
+            return proc
+
+        pc_tunnel.supervise(config, stop, spawn=spawn)
+        proc.assert_has_calls([mock.call.wait(timeout=2), mock.call.kill(), mock.call.wait()])
 
 
 if __name__ == "__main__":

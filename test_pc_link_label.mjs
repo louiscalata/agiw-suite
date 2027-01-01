@@ -16,7 +16,7 @@ const start = app.indexOf('function pcLiveRows(');
 const end = app.indexOf('\nfunction headlessView(', start);
 assert.ok(start >= 0 && end > start && app.slice(start, end).includes('function pcLinkLabel('), 'helper source boundaries exist');
 const formatters = ['ageText', 'capital'].map(name => app.match(new RegExp(`^const ${name}=.*;$`, 'm'))[0]).join('\n');
-const pcLinkLabel = new Function('pcAdaptersView', `${formatters}\n${app.slice(start, end)}\nreturn pcLinkLabel;`)(pcAdaptersView);
+const pcLinkLabel = new Function('pcAdaptersView', 'slotCurrent', `${formatters}\n${app.slice(start, end)}\nreturn pcLinkLabel;`)(pcAdaptersView, fleet.slotCurrent);
 
 const live = (over = {}) => ({via: 'lan', host: 'winpc01', ageSeconds: 4, modelsComplete: true,
   models: [{id: 'gpt-oss-20b', loadedState: 'loaded', activity: 'idle', slotsBusy: 0, slotsTotal: 2}], ...over});

@@ -259,6 +259,10 @@ mod ffi {
         pub fn tzset();
         // POSIX.1-2017, time.h: struct tm *localtime_r(const time_t *restrict timer, struct tm *restrict result)
         pub fn localtime_r(timer: *const i64, result: *mut super::Tm) -> *mut super::Tm;
+        // POSIX.1-2017, unistd.h: ssize_t read(int fildes, void *buf, size_t nbyte)
+        pub fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
+        // POSIX.1-2017, unistd.h: int close(int fildes)
+        pub fn close(fd: i32) -> i32;
         // POSIX.1-2017, unistd.h: void _exit(int status)
         pub fn _exit(status: i32) -> !;
         // POSIX.1-2017, string.h: char *strerror(int errnum)
@@ -322,9 +326,14 @@ pub fn kill(pid: i32, sig: i32) -> std::io::Result<()> {
 
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 pub fn peek_exit_code(child: &std::process::Child) -> std::io::Result<Option<i32>> {
+    peek_pid_exit_code(child.id())
+}
+
+/// Inspect one child without consuming its exit status.
+pub fn peek_pid_exit_code(pid: u32) -> std::io::Result<Option<i32>> {
     let mut info = ChildInfo::default();
     let flags = WEXITED | WNOHANG | WNOWAIT;
-    let result = unsafe { ffi::waitid(P_PID, child.id(), &mut info, flags) };
+    let result = unsafe { ffi::waitid(P_PID, pid, &mut info, flags) };
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -501,6 +510,38 @@ where
     replace_descriptor_flags(fd, descriptor_flags(fd)? & !FD_CLOEXEC)
 }
 
+// CPython 3.13, Modules/_posixsubprocess.c: child_exec pass_fds
+pub fn keep_inheritable(fd: i32) -> std::io::Result<()> {
+    replace_descriptor_flags(fd, descriptor_flags(fd)? & !FD_CLOEXEC)
+}
+
+pub fn fd_is_open(fd: i32) -> bool {
+    descriptor_flags(fd).is_ok()
+}
+
+// free_pool_call.py: def _read_inherited_key()
+pub fn read_and_close(fd: i32, limit: usize) -> std::io::Result<Vec<u8>> {
+    let result = (|| {
+        let mut data = Vec::new();
+        let mut buf = [0_u8; 512];
+        loop {
+            let count = unsafe { ffi::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if count < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if count == 0 {
+                return Ok(data);
+            }
+            data.extend_from_slice(&buf[..count as usize]);
+            if data.len() > limit {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+            }
+        }
+    })();
+    let _ = unsafe { ffi::close(fd) };
+    result
+}
+
 #[cfg(target_os = "linux")]
 // telemetry.py: def _bounded_command(arguments, *, limit=8192, timeout=0.5, cancel=None, ok_codes=(0,), merge_stderr=False, env=None)
 fn open_descriptor_limit() -> i64 {
@@ -670,8 +711,32 @@ pub fn utc_offset(epoch: i64) -> Option<i64> {
     (!filled.is_null()).then_some(result.tm_gmtoff)
 }
 
+// The fleet worker runs one analyzer at a time, outside its foreground group.
+static ANALYZER_GROUP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub struct AnalyzerGroup(i32);
+
+impl AnalyzerGroup {
+    pub fn track(child: &std::process::Child) -> Self {
+        let group = i32::try_from(child.id()).expect("child pid");
+        ANALYZER_GROUP.store(group, std::sync::atomic::Ordering::Relaxed);
+        Self(group)
+    }
+}
+
+impl Drop for AnalyzerGroup {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _ = ANALYZER_GROUP.compare_exchange(self.0, 0, Relaxed, Relaxed);
+    }
+}
+
 // POSIX.1-2017, unistd.h: void _exit(int status)
 extern "C" fn exit_zero(_sig: i32) {
+    let group = ANALYZER_GROUP.load(std::sync::atomic::Ordering::Relaxed);
+    if group > 1 {
+        unsafe { ffi::kill(-group, SIGINT) };
+    }
     unsafe { ffi::_exit(0) }
 }
 

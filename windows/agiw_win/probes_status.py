@@ -174,7 +174,10 @@ def _snapshot_machine_evidence(data, known, inventory, unknown_lanes, activity):
         # mac-status.json is host "mac", not the hosts.json name. Publish the report the collector chose.
         want = short_host(mac.get("configuredName") or mac.get("name"))
         matching = chosen_mac_report(data.get("peers") or [], want)
-        if not matching or matching.get("modelsComplete") is not True or matching.get("fresh") is not True:
+        loaded_known = matching is not None and (
+            matching.get("modelsComplete") is True or matching.get("loadedListComplete") is True
+        )
+        if not matching or not loaded_known or matching.get("fresh") is not True:
             mac.update(loadedCount=None, models=[], detail="Mac model inventory unavailable or incomplete")
     if not known("agiw-peers"):
         if isinstance(data.get("macPeer"), dict):
@@ -267,6 +270,17 @@ def _pc_status_components(raw_components):
     return components
 
 
+def _slot_time(lane, sampled):
+    if lane.get("status") not in ("idle", "busy"):
+        return {}
+    if "slotObservedUnix" in lane:
+        return {"slotObservedUnix": _number(lane["slotObservedUnix"], low=0)}
+    age = _number(lane.get("ageSeconds"), low=0)
+    if age is not None and _number(sampled, low=age) is not None:
+        return {"slotObservedUnix": sampled - age}
+    return {}
+
+
 def pc_status(snapshot: dict[str, Any]) -> dict[str, Any]:
     """llm-lab/status/windows-status.json for the Mac's status reader (schema 1, host windows), built from one
     snapshot. ``id`` is the inventory name the reader expects; the lane alias and served name ride along as
@@ -291,6 +305,7 @@ def pc_status(snapshot: dict[str, Any]) -> dict[str, Any]:
             "slotsBusy": lane.get("slotsBusy"),
             "slotsTotal": lane.get("slotsTotal"),
             "liveTokensPerSecond": lane.get("liveTokensPerSecond"),
+            **_slot_time(lane, snapshot.get("sampledAt")),
         }
         for lane in lanes
         if lane.get("status") != "undeclared"
@@ -363,7 +378,8 @@ def pc_status(snapshot: dict[str, Any]) -> dict[str, Any]:
         "health": health,
         "tasks": [],
         "models": models,
-        "modelsComplete": len(models) == len(lanes),
+        "modelsComplete": len(models) == len(lanes)
+        and len({model["id"] for model in models}) == len({lane.get("expectedModel") for lane in lanes}),
         "gpus": gpus,
         "adapters": [a.get("name") for a in snapshot.get("pcAdapters") or []],
         "memory": {"level": memory.get("level"), "availablePercent": memory.get("availablePercent")},

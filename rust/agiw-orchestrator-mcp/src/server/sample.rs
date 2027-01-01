@@ -206,7 +206,9 @@ fn full(
         data = Object(vec![]);
     }
     let (memory, source) = memory_sample(&data, runtime.time(), |gpu, models, pair, live| {
-        runtime.guard_sample(gpu, models, pair, live)
+        // A watchdog panic may interrupt a pause or resume operation.
+        crate::catch_panic(|| runtime.guard_sample(gpu, models, pair, live))
+            .unwrap_or_else(|_| std::process::exit(1))
     });
     let vram = pending?;
     data.set("memory", memory);
@@ -328,22 +330,37 @@ pub fn sample(
         None => &mut default_feed,
     };
     let mut callers = LocalCallers::default();
-    runtime.ensure_guard(false);
+    let mut initialized = false;
     let mut next_full = 0.;
     while !runtime.is_set() {
-        let started = runtime.monotonic();
-        let mut stage = "stream_overlay";
-        let result = if started < next_full {
-            partial(store, runtime, feed)
-        } else {
-            next_full = started + full_interval;
-            stage = "collect_snapshot";
-            full(store, runtime, &mut callers, feed, &mut stage)
-        };
-        if let Err(error) = result {
-            store.publish_error(stage, error.code)?;
+        let step = crate::catch_panic(|| -> Outcome<()> {
+            if !initialized {
+                runtime.ensure_guard(false);
+                initialized = true;
+            }
+            let started = runtime.monotonic();
+            let mut stage = "stream_overlay";
+            let result = if started < next_full {
+                partial(store, runtime, feed)
+            } else {
+                next_full = started + full_interval;
+                stage = "collect_snapshot";
+                full(store, runtime, &mut callers, feed, &mut stage)
+            };
+            if let Err(error) = result {
+                store.publish_error(stage, error.code)?;
+            }
+            Ok(())
+        });
+        if let Ok(Err(error)) = step {
+            return Err(error);
         }
-        runtime.wait(tick.min(next_full - runtime.monotonic()).max(0.02));
+        let delay = crate::catch_panic(|| tick.min(next_full - runtime.monotonic()).max(0.02));
+        if step.is_err() || delay.is_err() {
+            store.invalidate();
+            callers = LocalCallers::default();
+        }
+        runtime.wait(delay.unwrap_or(tick.max(0.02)));
     }
     Ok(())
 }

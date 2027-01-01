@@ -32,7 +32,7 @@ pub struct Probes {
     pub wall: Box<dyn Fn() -> f64 + Send>,
     pub alive: Box<dyn Fn(Option<i32>) -> bool + Send>,
     pub runner: Box<dyn FnMut(&CommandSpec) -> CommandOutcome + Send>,
-    pub reader_blocked: Box<dyn FnMut() -> bool + Send>,
+    pub reader_blocked: Box<dyn FnMut(Duration) -> bool + Send>,
 }
 
 impl Probes {
@@ -50,8 +50,8 @@ impl Probes {
             }),
             alive: Box::new(pid_alive),
             runner: Box::new(system_run),
-            reader_blocked: Box::new(move || {
-                let count = online_code_repair::windows_worker_stuck_readers_at(&home, uid);
+            reader_blocked: Box::new(move |budget| {
+                let count = online_code_repair::windows_worker_stuck_readers_at(&home, uid, budget);
                 crate::telemetry_windows_worker_live::reader_blocked(count)
             }),
         }
@@ -63,9 +63,17 @@ impl Probes {
             .arguments
             .first()
             .is_some_and(|program| program.ends_with("/lsof"))
-            && (self.reader_blocked)()
         {
-            return CommandOutcome::NotStarted(TelemetryError("BLOCKINGIOERROR"));
+            let start = Instant::now();
+            if (self.reader_blocked)(request.timeout) {
+                return CommandOutcome::NotStarted(TelemetryError("BLOCKINGIOERROR"));
+            }
+            let mut lookup = request.clone();
+            lookup.timeout = request.timeout.saturating_sub(start.elapsed());
+            if lookup.timeout.is_zero() {
+                return CommandOutcome::TimedOut;
+            }
+            return (self.runner)(&lookup);
         }
         (self.runner)(request)
     }

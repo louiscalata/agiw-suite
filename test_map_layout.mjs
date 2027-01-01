@@ -453,6 +453,15 @@ test('windowsLaneView draws one edge per client and lane, preferring a live job'
   assert.deepEqual(onlyFast.edges, [{ client: 'claude', lane: 'fast', live: true }]);
 });
 
+test('headless lease starts at snapshot time, independently of heartbeat age', () => {
+  const worker = laneWorker({ ageSeconds: 30, headless: { state: 'on', expiresInSeconds: 20 } });
+  const lease = snapshotAge => windowsLaneView(worker, null, { feedFresh: true, snapshotAge }).headless;
+  assert.equal(lease(0).on, true);
+  assert.equal(headlessSwitchView(lease(19.5), { feedFresh: true }).checked, true);
+  assert.equal(lease(20).label, 'Headless off');
+  assert.equal(lease(31).label, 'Headless unknown');
+});
+
 test('windowsLaneView headless label counts down only from a fresh heartbeat and never claims on from stale or expired state', () => {
   assert.deepEqual(windowsLaneView(laneWorker(), null, { feedFresh: true }).headless, { on: true, label: 'Headless on · 3h 25m left' });
   assert.deepEqual(windowsLaneView(laneWorker(), null, { feedFresh: true, snapshotAge: 30 }).headless, { on: true, label: 'Headless on · 3h 25m left' });
@@ -1712,6 +1721,17 @@ test('pcReportView: a fresh report says what the PC reports, through the inspect
     [REPORT({ ageSeconds: '4' }), REPORT_FRESH], [REPORT({ ageSeconds: null }), REPORT_FRESH], [REPORT({ models: null }), REPORT_FRESH],
     [REPORT({ models: {} }), REPORT_FRESH], [null, REPORT_FRESH], [undefined, REPORT_FRESH], ['live', REPORT_FRESH], [REPORT(), undefined]])
     assert.deepEqual(pcReportView(live, options), { known: false }, JSON.stringify([live, options]));
+});
+
+test('pcReportView expires slot evidence independently of the report', () => {
+  const model = REPORT_MODEL({slotObservedUnix: 996});
+  const live = REPORT({observedAt: new Date(1000000).toISOString(), ageSeconds: 10, models: [model]});
+  const view = now => pcReportView(live, {feedFresh: true, snapshotAge: now-1010, now});
+  assert.equal(view(1011).words, 'Reports 1 loaded · idle');
+  assert.equal(view(1012).words, 'Reports 1 loaded · activity unknown');
+  assert.equal(view(1012).busy, null);
+  model.slotsBusy = 1;
+  assert.equal(view(1012).tiny, 'Reports activity unknown');
 });
 
 test('pcReportView: busy, unknown, down, degraded and empty reports, never live', () => {

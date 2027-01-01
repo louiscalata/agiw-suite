@@ -5,24 +5,65 @@ const numeric = value => typeof value === 'number' && Number.isFinite(value);
 const stamp = value => typeof value === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) / 1000 : null;
 const list = value => Array.isArray(value) ? value : [];
 
-export function fleetState(input, {now = Date.now() / 1000} = {}) {
+// Peer slots last five seconds plus one ten-second publication interval.
+export function slotCurrent(row, now) {
+  if (!row || !Object.hasOwn(row, 'slotObservedUnix')) return true;
+  const at = row.slotObservedUnix;
+  return numeric(at) && at >= 0 && numeric(now) && at - 2 <= now && now <= at + 15;
+}
+
+// A local Windows machine report can outlive its slot observations.
+export function localBusyCount(snapshot, machine, now = Date.now() / 1000) {
+  if (snapshot?.host !== 'windows') return machine?.busyCount;
+  if (snapshot.activityKnown !== true || !numeric(snapshot.sampledAt) || !Array.isArray(snapshot.models)) return null;
+  const elapsed = Math.max(0, now - snapshot.sampledAt);
+  const inventory = snapshot.laneFreshSeconds, activity = snapshot.laneActivityFreshSeconds;
+  const limit = Math.min(numeric(inventory) && inventory > 0 && inventory <= 60 ? inventory : 3,
+    numeric(activity) && activity > 0 ? Math.min(5, activity) : 5);
+  if (snapshot.inventoryComplete === false || snapshot.models.some(row => typeof row?.host !== 'string' || !row.host.trim() ||
+      (row.host === snapshot.host && row.inventoryComplete === false))) return null;
+  const rows = snapshot.models.filter(row => row?.host === snapshot.host && row.representedByInstances !== true);
+  const loaded = rows.filter(row => row.loaded === true);
+  if (loaded.length !== machine?.loadedCount || rows.some(row => typeof row.loaded !== 'boolean') ||
+      !loaded.every(row => numeric(row.ageSeconds) && row.ageSeconds >= 0 && row.ageSeconds + elapsed <= limit &&
+        ['idle', 'busy', 'generating'].includes(row.state))) return null;
+  return loaded.filter(row => row.state !== 'idle').length === machine.busyCount ? machine.busyCount : null;
+}
+
+export function fleetState(input, {now = Date.now() / 1000, fresh = true} = {}) {
   const contract = input?.fleetState ?? (input?.schemaVersion === 1 && Array.isArray(input?.facts) ? input : null);
   if (!contract || contract.schemaVersion !== 1) return null;
   const seen = new Set();
+  let busyExpired = false;
   const facts = list(contract.facts).filter(fact => fact && typeof fact.id === 'string' && fact.id &&
     ['machine', 'lane'].includes(fact.scope) && !seen.has(fact.id) && seen.add(fact.id)).map(fact => {
     const at = stamp(fact.observedAt), expiry = stamp(fact.expiresAt);
     const ageSeconds = at !== null && numeric(now) && now >= at - 2 ? Math.max(0, now - at) : null;
-    const stale = at !== null && expiry !== null && expiry >= at && numeric(now) && now >= at - 2 && now > expiry;
     const unavailable = at === null || expiry === null || expiry < at || ageSeconds === null;
+    const endpoint = fact.state === 'endpoint answering' || fact.state === 'endpoint unavailable';
+    const laneReport = fact.scope === 'lane' && fact.state === 'reported';
+    const stale = !unavailable && (now > expiry || (!fresh && (endpoint || laneReport)));
+    const historical = !fresh && !unavailable && !stale && fact.scope === 'machine' && fact.state === 'reported';
     const evidence = fact.evidence && typeof fact.evidence === 'object' ? {...fact.evidence} : {};
-    if (stale || unavailable) delete evidence.endpointAnswered;
-    return {...fact, evidence, ageSeconds,
+    if (fact.scope === 'machine' && evidence.busyCount != null) {
+      if (!slotCurrent(evidence, now)) evidence.busyCount = null;
+      else if (evidence.trust === 'local' || fact.id === input.host) evidence.busyCount = localBusyCount(input, evidence, now);
+      if (evidence.busyCount === null) busyExpired = true;
+    }
+    if (!fresh || stale || unavailable) delete evidence.endpointAnswered;
+    return {...fact, evidence, ageSeconds, ...(historical ? {lastKnown: true} : {}),
       state: stale ? 'stale' : unavailable || !STATES.has(fact.state) ? 'unknown' : fact.state,
       completeness: stale || unavailable ? 'unknown' : fact.completeness,
       reason: stale ? 'stale' : unavailable ? (at !== null && numeric(now) && now < at - 2 ? 'clock_skew' : fact.reason || 'observation_missing') : fact.reason};
   });
-  return {...contract, facts};
+  const view = {...contract, facts};
+  if (busyExpired && view.counts) view.counts = {...view.counts, busy: null};
+  if (!fresh) {
+    delete view.counts;
+    delete view.summary;
+    view.completeness = 'partial';
+  }
+  return view;
 }
 /** A host is up only on an actual host report. Registry rows carry endpoint reachability and identity only,
  *  so a "reported up" fact whose evidence is such a row (for example from an older producer) is not host liveness. */
@@ -36,6 +77,7 @@ export function fleetMachines(input, options) { return fleetFacts(input, options
 export function fleetLanes(input, options) { return fleetFacts(input, options).filter(fact => fact.scope === 'lane'); }
 export function fleetAge(fact) { return numeric(fact?.ageSeconds) ? `${Math.round(fact.ageSeconds)} s ago` : 'Age unknown'; }
 export function fleetWord(fact) { return fact?.state === 'stale' ? `stale · ${fleetAge(fact)}` :
+  fact?.lastKnown && fact.state === 'reported' ? 'reported · last known' :
   fact?.state === 'unknown' && fact.evidence?.endpointAnswered === true ? 'unknown · answered, identity unknown' :
   STATES.has(fact?.state) ? fact.state : 'unknown'; }
 export function fleetSummary(input, options) {
@@ -53,7 +95,7 @@ export function fleetSummary(input, options) {
     unavailable: lanes.filter(fact => fact.state === 'endpoint unavailable').length,
     stale: lanes.filter(fact => fact.state === 'stale').length,
     unknown: lanes.filter(fact => fact.state === 'unknown').length, loaded: null, busy: null};
-  if (state && !registryPartial && machines.length && machines.every(fact => fleetHostUp(fact) && fact.completeness === 'complete' && fact.evidence.modelsComplete === true)) {
+  if (state && !registryPartial && machines.length && machines.every(fact => !fact.lastKnown && fleetHostUp(fact) && fact.completeness === 'complete' && fact.evidence.modelsComplete === true)) {
     for (const [key, field] of [['loaded', 'loadedCount'], ['busy', 'busyCount']]) {
       if (machines.every(fact => Number.isSafeInteger(fact.evidence[field]) && fact.evidence[field] >= 0))
         {const total = machines.reduce((sum, fact) => sum + fact.evidence[field], 0); counts[key] = Number.isSafeInteger(total) ? total : null;}
@@ -83,12 +125,11 @@ export function fleetMachineCoverage(fact, lanes = []) {
   const observed = children.some(lane => lane.state !== 'unknown' || numeric(lane.ageSeconds));
   // Every lane lands in exactly one of these; "pending" takes the rest, including reported and state-less lanes.
   const pending = counts.lanes - counts.answering - counts.unavailable - counts.stale - answeredUnknown;
-  // Name the counts the headline does not lead with. One leftover pending lane is implied by "X of N".
+  // Name every lane count the headline does not lead with, including one leftover pending lane.
   const withRest = (lead, shown) => {
     const rest = [['unavailable', counts.unavailable, 'endpoint unavailable'], ['stale', counts.stale, 'evidence stale'],
       ['answered', answeredUnknown, 'answered · identity unknown'], ['pending', pending, 'pending']]
       .filter(([key, count]) => key !== shown && count);
-    if (rest.length === 1 && rest[0][0] === 'pending' && pending === 1) return lead;
     return [lead, ...rest.map(([, count, label]) => `${plural(count, 'lane')} ${label}`)].join(' · ');
   };
   let text = 'UNKNOWN', state = 'unknown', glyph = '?', tone = 'muted';
@@ -113,9 +154,14 @@ export function fleetMachineCoverage(fact, lanes = []) {
   } else if (fact?.state === 'stale') {
     text = 'peer report stale'; state = 'stale'; glyph = '~';
   }
+  if (fact?.lastKnown && fact.state === 'reported') text += ' · last known';
+  const unobserved = counts.unknown - answeredUnknown;
+  const reported = children.filter(lane => lane.state === 'reported').length;
+  const unnamed = pending - unobserved - reported;
   const details = ['Host health not measured.'];
   for (const [count, label] of [[counts.unavailable, 'endpoint unavailable'], [counts.stale, 'stale'],
-    [answeredUnknown, 'answered, identity unknown'], [counts.unknown - answeredUnknown, 'unobserved']])
+    [answeredUnknown, 'answered, identity unknown'], [unobserved, 'unobserved'],
+    [reported, 'reported'], [unnamed, 'pending']])
     if (count) details.push(`${plural(count, 'lane')} ${label}.`);
   return {text, word: text, state, glyph, tone, detail: details.join(' '), counts};
 }

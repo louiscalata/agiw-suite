@@ -14,8 +14,8 @@ pub const DEFAULT_MAX_TOKENS: i128 = 16384;
 pub const MIN_MAX_TOKENS: i128 = 8192;
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const PROTECTED_PORTS: &[u16] = &[8081, 1234, 1235, 8080, 11434, 18082, 8768, 8769];
-pub const SCORER_ID: &str = "fast-check-screening-final-v3";
-pub const PARSE_VERSION: &str = "fast-check-parse-v3";
+pub const SCORER_ID: &str = "fast-check-screening-final-v4";
+pub const PARSE_VERSION: &str = "fast-check-parse-v4";
 pub const PROMPT_ID: &str = "fast-check-question-choices-v2";
 pub const TEMPLATE_VERSION: &str = "fast-check-template-v2";
 pub const SYSTEM_MESSAGE: &str = "Reason as needed, then give the final answer in the requested format. Do not put an explanation in the final answer.";
@@ -422,6 +422,28 @@ pub fn numeric_final(value: impl Into<PyStr>) -> Option<(PyStr, &'static str)> {
 }
 
 const CURRENCIES: [char; 4] = ['$', '£', '€', '¥'];
+
+pub(super) fn canonical_unit(unit: &str) -> &str {
+    if unit == "inches" {
+        return "inch";
+    }
+    match unit.strip_suffix('s').unwrap_or(unit) {
+        "dollar" | "usd" => "$",
+        "euro" | "eur" => "€",
+        "pound" | "gbp" => "£",
+        "yen" => "¥",
+        "percent" => "%",
+        "kilometer" => "km",
+        "meter" | "metre" => "m",
+        "centimeter" | "centimetre" => "cm",
+        "feet" => "foot",
+        "kilogram" => "kg",
+        "gram" => "g",
+        "liter" | "litre" => "l",
+        "people" => "person",
+        other => other,
+    }
+}
 
 // eci_fast_check_adapter.py: def number_parts(text)
 fn unit_allowed(value: &str) -> bool {
@@ -924,7 +946,8 @@ pub fn parse_answer(
         };
         let cents = |v: &Value| matches!(v, Value::String(v) if matches!(v.as_str(),Some("cent")|Some("cents")));
         if value == Value::Null
-            || unit != reference_unit && (cents(&unit) || cents(&reference_unit))
+            || unit == Value::Null && cents(&reference_unit)
+            || reference_unit == Value::Null && cents(&unit)
         {
             return Ok(missing);
         }

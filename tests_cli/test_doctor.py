@@ -72,6 +72,16 @@ class Doctor(unittest.TestCase):
             self.assertNotIn(leak, text)
         return text
 
+    def test_unreadable_trust_folder_has_unknown_count(self):
+        with mock.patch.object(doctor.os, "listdir", side_effect=PermissionError):
+            self.assertIsNone(doctor.paired_count(self.state))
+            self.run_doctor()
+        text = self.assert_clean()
+        self.assertIn("paired machine count unknown", text)
+        self.assertNotIn("0 paired machine", text)
+        (self.state / "trusted").mkdir()
+        self.assertEqual(doctor.paired_count(self.state), 0)
+
     def test_busy_ports_report_occupancy_without_claiming_peer_identity(self):
         code = self.run_doctor(probe=lambda port, proto: "in use")
         text = self.assert_clean()

@@ -5,7 +5,7 @@
     "fleet_state.py": "af208a566b53812eec46139d014f081e4e2fb8521385a24fe81a73031132f5d5",
     "machine_state.py": "58062f8da85f1a851d137da00615a53a10e15a5150edbcf3ac5d058abcdcfdf3"
   },
-  "description": "Recorded unmodified fleet projection, escaping errors, helper call order and input ownership.",
+  "description": "Recorded fleet projection, escaping errors, helper call order and input ownership. Expected loaded and busy counts are null for stale or invalid machine clocks.",
   "cases": [
     {
       "name": "now_invalid_false",
@@ -78963,8 +78963,8 @@
                   "host": "mac",
                   "state": "up",
                   "modelsComplete": true,
-                  "loadedCount": 1,
-                  "busyCount": 0,
+                  "loadedCount": null,
+                  "busyCount": null,
                   "observedAt": "1970-01-01T00:16:40Z",
                   "reasonCode": "stale",
                   "endpointCounts": {
@@ -81057,8 +81057,8 @@
                   "host": "peer",
                   "state": "up",
                   "modelsComplete": true,
-                  "loadedCount": 1,
-                  "busyCount": 0,
+                  "loadedCount": null,
+                  "busyCount": null,
                   "observedAt": "1970-01-01T00:16:40Z",
                   "endpointCounts": {
                     "lanes": 0,
@@ -81371,8 +81371,8 @@
                   "host": "mac",
                   "state": "up",
                   "modelsComplete": true,
-                  "loadedCount": 1,
-                  "busyCount": 0,
+                  "loadedCount": null,
+                  "busyCount": null,
                   "observedAt": "1970-01-01T00:16:40Z",
                   "endpointCounts": {
                     "lanes": 0,
@@ -81619,8 +81619,8 @@
                   "host": "mac",
                   "state": "up",
                   "modelsComplete": true,
-                  "loadedCount": 1,
-                  "busyCount": 0,
+                  "loadedCount": null,
+                  "busyCount": null,
                   "observedAt": null,
                   "endpointCounts": {
                     "lanes": 0,
@@ -81849,8 +81849,8 @@
                   "host": "mac",
                   "state": "up",
                   "modelsComplete": true,
-                  "loadedCount": 1,
-                  "busyCount": 0,
+                  "loadedCount": null,
+                  "busyCount": null,
                   "observedAt": "1970-01-01T00:16:43Z",
                   "endpointCounts": {
                     "lanes": 0,
@@ -82098,8 +82098,8 @@
                   "host": "mac",
                   "state": "up",
                   "modelsComplete": true,
-                  "loadedCount": 1,
-                  "busyCount": 0,
+                  "loadedCount": null,
+                  "busyCount": null,
                   "observedAt": "1970-01-01T00:16:40Z",
                   "expiresAt": "1970-01-01T00:16:39Z",
                   "endpointCounts": {

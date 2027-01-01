@@ -298,6 +298,7 @@ fn router_overlay_refreshes_inventory_and_preserves_activity() {
     let overlay = LiveFeed::from_home(&temp.0)
         .overlay(&base, &["router".into()], Some(&now), &mut readers)
         .unwrap();
+    assert_eq!(overlay.get("fullSampledAt"), base.get("sampledAt"));
     let result = Array(vec![readers.activity, overlay, Array(readers.trace)]);
     let actual = Array(vec![result, s(""), s("")]);
     assert_eq!(json::dumps(&actual, json::DUMPS_COMPACT) + "\n", line);

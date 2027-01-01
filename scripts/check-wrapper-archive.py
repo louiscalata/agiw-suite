@@ -54,14 +54,29 @@ def names_of(archive: Path) -> tuple[set[str], list[str]]:
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
         found = set()
         unsafe = []
+        remaining = 1 << 20  # Bound expanded diagnostics from shared PAX paths.
         for member in tar.getmembers():
             relative = relative_member(member.name)
             if relative is None:
                 if member.name:
+                    remaining -= len("unsafe member name ") + len(member.name)
+                    if remaining < 0:
+                        raise tarfile.ReadError("too many unsafe member names")
                     unsafe.append(member.name)
                 continue
             found.add(relative)
         return found, unsafe
+
+
+def regular_files_of(archive: Path) -> set[str]:
+    raw = archive.read_bytes()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tar:
+        files = set()
+        for member in tar.getmembers():
+            relative = relative_member(member.name)
+            if relative is not None and member.isfile():
+                files.add(relative)
+        return files
 
 
 def text_of(archive: Path, suffix: str) -> str:
@@ -80,8 +95,9 @@ def check(archive: Path) -> list[str]:
         return [f"missing archive {archive}"]
     problems = []
     found, unsafe = names_of(archive)
+    files = regular_files_of(archive)
     for path in REQUIRED:
-        if path not in found:
+        if path not in files:
             problems.append(f"missing {path}")
     for path in FORBIDDEN:
         if path in found:

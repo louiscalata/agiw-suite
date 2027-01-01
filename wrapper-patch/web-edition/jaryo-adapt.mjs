@@ -6,26 +6,21 @@ import { splitJs } from './engine.mjs';
 
 export const PINS = {
   'app.js': {
-    'function:renderList': '3df24fe44d98a4985be06c6344fe062bb0910efe3b8d64253c541c3d10395f72',
-    'function:renderInspector': '4c6d1e941ed41fd2f248b45ec0662ed538ed672120f460a76c7e6d0270f4791a',
-    'function:inspectorBody': 'f318fa462cb970331526246f335aab2eae82ac1b5abf0d70044e4b460a72bc1c',
-    'function:renderVitals': '41f8987af023d7fecd860c342d7941727fca9516c97ac0f7856aec19bed7fa7c',
+    'function:renderList': 'b912f611e8c39de8c5db3807d80a4b4b34c9fb3198347faf1ae81520d3a38f2a',
+    'function:renderInspector': '50c564dee8ecdcd342b1e6daedcfca72e3ec98454f34a33ebb76239100059fee',
+    'function:inspectorBody': '063eadd12d961d84e4cae5a67ef1021da8f1c472c0a29f39c26af26d075ccbf3',
+    'function:renderVitals': '0044304d29b5ea42f7e5f0b3dea21caa1516c2859e8050e6dc7aaab5dcfeaee8',
     'const:INSPECTOR_EYEBROW': 'e0d88566ac70bd0420289911192fb369018c65fe16262a65f8ba45b6c0a614fc',
-    'function:openStream': '637edf71ec0a32021c05e1504d9999d29b7b42f46ab688aeb9f974b0dd28590f',
-    'function:streamFailed': '464acda79b0754d358154db24271e2d59fc5caafdd84fc8b5bc22f405de78c2f',
-    'function:startPolling': '8cca05d4b49f8d2ca93d5b316b4ef2d75957c67f6205dd5dc7f20a3071cb57f1',
-    'function:stopPolling': '3ce064dabc4e7aaf494f4b813e29e2af1d42e8ae34f54dd06be28e3b0a66b137',
-    'function:poll': '409f7cebf7cd54498789025071594c71739c6a8d0eaaed09ec54d2aa2a83cdb0',
-    'function:vitalsInput': '74659ef908059005abab3e38301e0754f3ddb0e985f8b5db2f9d90383b40327f',
+    'function:openStream': '836c16aa24e4cf795303a2adf303534eacc8e4dcbdcb13f6829132d7f265d893',
+    'function:vitalsInput': '0736c28d18d9b73ab5df3f309823798dde4692089f1543fc9d2c09ccded0bde7',
   },
   'map-layout.mjs': {
-    'function:vitalsView': '13c85414ef029644b765f4b29e22597c737e497901ae401608a1a980aa6972e3',
+    'function:vitalsView': '73788b19ed87177b2be8ad042a6df061b8153a5f74a6df47111ce4f7b98d09ec',
   },
 };
 
 const TRANSPORT = [
   'var feedStopped=false,streamLastSnapshotAt=typeof streamLastSnapshotAt==="number"?streamLastSnapshotAt:0,streamNewestSampledAt=typeof streamNewestSampledAt==="number"?streamNewestSampledAt:-1,pollController=pollController||null;',
-  'var modelControlEpoch=0;',
   'function acceptSnapshot(data){if(Boolean(snapshot?.demo)!==Boolean(data?.demo)){modelControlError="";modelControlStatus=null;modelControlEpoch++;}snapshot=data;}',
   'function checkStreamHealth(){if(feedStopped||document.hidden||!feedStream)return;if(performance.now()-streamLastSnapshotAt<10000)return;streamFailed();}',
   'setInterval(checkStreamHealth,1000);',
@@ -33,6 +28,18 @@ const TRANSPORT = [
   "window.addEventListener('pageshow',()=>{if(!feedStopped)return;feedStopped=false;openStream();});",
   'window.agiwFeed=Object.freeze({snapshot:()=>snapshot,fresh:()=>fresh()});',
   "document.documentElement.dataset.svReady='1';",
+].join('\n');
+
+// Upstream now owns the stream in the monitor store, so the edition still supplies
+// the reviewed EventSource helpers that its openStream replacement calls.
+const TRANSPORT_HELPERS = [
+  'const validSnapshot=data=>Boolean(data)&&data.schemaVersion===1&&Array.isArray(data.models)&&Array.isArray(data.sources)&&Number.isFinite(data.sampledAt);',
+  'const streamBackoff=attempt=>Math.min(30000,5000*2**Math.min(3,Math.max(0,Math.floor(Number(attempt))||0)));',
+  'let streamRetry=null,streamAttempt=0,pollActive=false,pollGeneration=0,pollTimer=null;',
+  "function streamFailed(){if(feedStopped)return;const source=feedStream;feedStream=null;source?.close();startPolling();if(streamRetry===null)streamRetry=setTimeout(openStream,streamBackoff(streamAttempt++));}",
+  'function startPolling(){if(feedStopped||pollActive)return;pollActive=true;poll(++pollGeneration);}',
+  'function stopPolling(){pollActive=false;pollGeneration++;clearTimeout(pollTimer);pollTimer=null;pollController?.abort();pollController=null;}',
+  "async function poll(generation=pollGeneration){if(feedStopped||generation!==pollGeneration||!pollActive)return;const started=performance.now(),c=new AbortController(),timer=setTimeout(()=>c.abort(),1800);pollController=c;try{const r=await fetch('/api/snapshot',{cache:'no-store',signal:c.signal});if(!r.ok)throw new Error('Unavailable');const data=await r.json();if(feedStopped||generation!==pollGeneration)return;if(!validSnapshot(data))throw new Error('Invalid snapshot');connected=true;if(!paused){acceptSnapshot(data);render();}}catch(_){if(!feedStopped&&generation===pollGeneration)connected=false;}finally{clearTimeout(timer);if(pollController===c)pollController=null;if(!feedStopped&&generation===pollGeneration&&pollActive){updateFreshness();pollTimer=setTimeout(()=>poll(generation),Math.max(100,1000-(performance.now()-started)));}}}",
 ].join('\n');
 
 const FACTORY = [
@@ -187,7 +194,8 @@ function paintEditionComponents(){
   const local=sources.find(item=>item&&(item.id==='lmstudio-api'||item.id==='lms-ps'));
   server.textContent=!local?'No local server is in this snapshot.':!fresh?'The last local server sample is stale.':\`\${local.label||'Local server'} · \${local.state||'unknown'}\`;
   const rows=Array.isArray(snap.models)?snap.models.filter(item=>item&&item.host!=='linux'):[];
-  models.textContent=\`\${rows.length} models in this snapshot · \${rows.filter(item=>item.loaded===true).length} loaded.\`;
+  const counts=fresh&&typeof localModelCounts==='function'?localModelCounts(snap):null;
+  models.textContent=counts?\`\${counts.installed} models in this snapshot · \${counts.loaded} loaded.\`:\`\${rows.length} models in this snapshot · loaded count unknown.\`;
 }
 {
   const nav=document.querySelector('.j-nav');
@@ -315,7 +323,7 @@ function ensureEdit(spec, map, key, from, to, expected = 1) {
 export function adaptEdition(rules, upstream) {
   installFreshRules(rules);
   const maps = new Map();
-  for (const name of ['app.js', 'map-layout.mjs', 'model-control-view.mjs', 'usage-format.mjs']) {
+  for (const name of ['app.js', 'map-layout.mjs', 'model-control-view.mjs', 'usage-format.mjs', 'monitor-store.mjs', 'fleet-state.mjs']) {
     maps.set(name, statementMap(upstream.get(name)));
   }
   for (const [file, pins] of Object.entries(PINS)) {
@@ -347,42 +355,85 @@ export function adaptEdition(rules, upstream) {
   ensureEdit(app, appMap, 'import:/map-layout.mjs', 'import {constellationLayout,', 'import {factoryLayout,constellationLayout,');
   ensureEdit(app, appMap, 'new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();pollOnlineCodeAction();', '');
   ensureEdit(app, appMap, 'new:ResizeObserver', 'setInterval(pollOnlineCodeAction,1000);bindMonitorTabs();renderMonitorTabs();pollOnlineCodeAction();', '');
+  // The replacement openStream reads streamRetry, which the helpers below declare.
+  ensureEdit(app, appMap, 'new:ResizeObserver', 'openStream();', '');
+  ensureEdit(app, appMap, 'let:feedStream', 'feedStream=false', 'feedStream=null');
+  ensureEdit(app, appMap, 'import:/monitor-store.mjs', "import {getMonitorStore} from '/monitor-store.mjs';",
+    "import {getMonitorStore,localModelCounts} from '/monitor-store.mjs';");
   ensureEdit(app, appMap, 'function:localRuntimeCounts', "...(host==='windows'?['lane-inventory']:[])", '');
   ensureEdit(app, appMap, 'function:renderGraph', 'const web=renderWeb();\n', 'const web=null;\n');
   ensureEdit(app, appMap, 'function:renderGraph', "const windowsMatches=snapshot?.host==='windows'&&view==='runtime'&&query?new Set(windowsMapListEntries(graph.nodes,{host:'windows',query,hostname:snapshot.hostId}).flatMap(entry=>entry.clientId?[entry.key,`client:${entry.clientId}`]:[entry.key])):null;\n", '');
   ensureEdit(app, appMap, 'function:renderGraph', 'windowsMatches?.has(n.id)||', '');
   ensureEdit(app, appMap, 'function:renderGraph', 'edgeCurvePath(geometry)', "'M '+geometry.sx+' '+geometry.sy+' L '+geometry.ex+' '+geometry.ey");
-  ensureEdit(app, appMap, 'function:visibleMapArea', 'Math.max(74,heading.bottom-box.top+16,bannerBottom,tableBottom)', 'Math.max(74,heading.bottom-box.top+16,tableBottom)');
+  ensureEdit(app, appMap, 'function:visibleMapArea', 'Math.max(74,heading.bottom-box.top+16,bannerBottom,tableBottom)', 'Math.max(74,heading.bottom-box.top+16)');
   for (const key of [
     'const:currentPipeline', 'function:windowsLaneLiveRows', 'function:jobEvidence',
     'function:windowsJobsSource', 'function:windowsJobsCurrent', 'const:CHIPS_WINDOWS', 'function:traceGraph',
     'function:activityHistoryComplete', 'function:pcLiveRows', 'function:pcLinkLabel',
+    'const:REPAIR_SCOPES', 'function:renderRecordedChecks', 'let:recordedChecksRead',
+    'function:loadRecordedChecks', 'function:reviewOnlineCodeAction', 'let:cachedReadinessPolling',
+    'function:showCachedReadiness', 'function:readCachedReadiness', 'const:LANE_COLORS',
+    'function:fleetView', 'function:registryViews', 'function:registryPc', 'function:registryOverviewMachines',
+    'function:registryGraph', 'function:renderRegistryTable', 'function:positionRegistryTable',
+    'function:renderFleetAttention', 'function:renderFleetMap', 'function:legacyRuntimeGraph',
+    'function:lanePcProcessText', 'const:DIAG_UNAVAILABLE', 'const:diagTime', 'const:diagCode',
+    'function:diagnosticsView', 'let:diagnosticsRenderKey', 'function:renderDiagnostics',
+    'function:activityPanelRows', 'function:appendRunEvidence', 'function:updateActivityCoverage',
+    'function:renderRegistryChips', 'stmt:loadRecordedChecks();setInterval(loadRec',
   ]) ensureDrop(app, appMap, key);
+  ensureEdit(app, appMap, 'function:models', ".filter(m=>!(snapshot?.host==='mac'&&registryPc()&&m.host==='windows'))", '');
+  ensureReplace(app, appMap, 'function:hasRegistry', '2108e87747d6c76192736db43cca5ce444f6cf7aac7d4a3cb9663d52dc103cea',
+    'function hasRegistry(){return false;}');
+  ensureReplace(app, appMap, 'function:canonicalNodeId', '9b0d9059eebf3677485640a2241a5d2cf29ca3e7e4f6db15d6929f712cd5c23c',
+    'function canonicalNodeId(id){return id;}');
+  ensureEdit(app, appMap, 'function:requestModelAction', "${snapshot?.host==='windows'?'This PC':'This Mac'}", "'This Mac'");
+  ensureEdit(app, appMap, 'function:updateFreshness', 'if(!snapshot)renderFleetAttention();', '');
+  ensureEdit(app, appMap, 'function:fitMap', 'hasRegistry()?1:1.7', '1.7');
+  ensureEdit(app, appMap, 'function:fitMap', 'hasRegistry()?.8:.08', '.08');
+  ensureEdit(app, appMap, 'function:closeDrawer', "if(invoker?.classList?.contains('fleet-map-node')&&focusEvidenceTarget([...$('fleetMapList').querySelectorAll('button')].find(item=>item.dataset.node===invoker.dataset.node)))return;const map=$('fleetMap');if((!map||map.open)&&focusEvidenceTarget(nodeElements.get(previous)))return;", 'if(focusEvidenceTarget(nodeElements.get(previous)))return;');
+  ensureEdit(app, appMap, 'function:closeDrawer', "if(!focusEvidenceTarget($('sidebarToggle')))focusEvidenceTarget($('fleetOverview'));", '');
+  ensureEdit(app, appMap, 'function:evidenceTargetVisible', "const map=$('fleetMap');if(map&&!map.open&&map.contains(target))return false;", '');
+  ensureEdit(app, appMap, 'function:visibleMapArea', "  const machineTable=$('machineLanes'),tableBottom=machineTable&&!machineTable.hidden?machineTable.getBoundingClientRect().bottom-box.top+18:0;\n", '');
   ensureReplace(app, appMap, 'function:modelFreshness', '9b4b1ec296870ff0003643afb1ca8355687678516966f4ed43948af52e8c12ed',
     "function modelFreshness(m,elapsed=snapshot?Math.max(0,Date.now()/1000-snapshot.sampledAt):0){const age=Number.isFinite(m.ageSeconds)?m.ageSeconds+elapsed:NaN;const expired=!fresh()||!Number.isFinite(age)||age<0||age>3;return{expired,current:!expired&&Number.isFinite(age),activityExpired:false};}");
   ensureReplace(app, appMap, 'function:localActivityKnown', '45fb4a3fbcb79cd7ee26a760cea5526d7c3a6eef01d73a9e8d4c05174d2cc852',
     "function localActivityKnown(rows){return snapshot?.activityKnown===true&&rows.every(m=>typeof m.loaded==='boolean');}");
   ensureReplace(app, appMap, 'function:setView', '62bfbd16e73b95a93ea5132d254407ff8c9c72257eab5a4d681ebee79f5d0b1d',
     "function setView(value){view=value;selected=null;runId=null;userCamera=false;$('drawer').hidden=true;document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));render();}");
-  ensureReplace(app, appMap, 'const:CAPTIONED', '138a5abca15488ed9dd0745536e99a1dfdbcad7af81a78598a6c8193afb652eb',
+  ensureReplace(app, appMap, 'const:CAPTIONED', '78605e9fdefe44ceb706ac3bb5ac6c151fc4ecb11a7b708e3844c1d84273a0e4',
     "const CAPTIONED=new Set(['runtime']);");
   ensureReplace(app, appMap, 'function:placeMacModelCaptions', 'ce79de5fa05c7a0e78acb37a81b9730de6f6bc84000afbc2e993d9fa10a5acd7',
     'function placeMacModelCaptions(){}');
-  ensureReplace(app, appMap, 'function:activityComplete', '739fdcc6a631f75ccb330727e84e28e2cd93784158c35e3df63d5dd3450b66dc',
+  ensureReplace(app, appMap, 'function:activityComplete', '345738dc605085513f246f033b994eab0f46178090e08b497910981f548b631f',
     "function activityComplete(){const sampled=snapshot?.activity?.sampledAt,age=sampled===undefined?0:Date.now()/1000-sampled;return fresh()&&Number.isFinite(age)&&age>=-1&&age<=3&&snapshot?.activity?.complete===true;}");
-  ensureReplace(app, appMap, 'function:runtimeGraph', '1fb459944f9501996b777bfbb3e6924b931ecb83b94826f9526ba72d08390a9d',
+  ensureReplace(app, appMap, 'function:runtimeGraph', 'e77373f85b3dd60c9f67ee3bbfed5f4e609283f57182db88d1ade73e82bb72a7',
     "function runtimeGraph(){const rows=models().filter(m=>m.host!=='linux');const region=$('graphRegion');const layout=factoryLayout(rows.length,[],{viewportWidth:region.clientWidth||820,viewportHeight:region.clientHeight||640,sample:snapshot?.demo===true});layout.labels.forEach(addLabel);const root=addNode('runtime',snapshot?.demo===true?'Sample Mac':'This Mac',layout.runtime.x,layout.runtime.y,{root:true,hub:true,r:18,color:'#d7d7d7',subtitle:snapshot?.demo===true?'SAMPLE HUB':'LOCAL HUB',kind:'runtime',factory:true});rows.forEach((m,i)=>{const pos=layout.runtimeModels[i];if(!pos)return;const activity=modelActivity(m);const visual=modelStarSize(m);const subtitle=paused&&ACTIVE.has(m.state)?`At pause: ${STATE[m.state]}`:STATE[m.state]||'Unknown';const n=addNode(`model:${m.host}:${m.id}`,shortName(m.id),pos.x,pos.y,{color:visual.color,r:visual.radius,subtitle,kind:'model',model:m,visual,active:activity.active===true,auraPeriodMs:activity.periodMs,unknown:['unloaded','unknown','stale','loaded'].includes(m.state),factory:true});edge(root.id,n.id,n.color,n.unknown,(i%2?1:-1)*22);});}");
-  ensureReplace(app, appMap, 'function:pollModelControl', '8c14f658c12c34bab4c60416f90654bca5daf4f8665ae9c6156f066c68e9589e',
-    "async function pollModelControl(){const epoch=modelControlEpoch;try{const response=await fetch('/api/models/control',{cache:'no-store'});if(epoch!==modelControlEpoch||snapshot?.demo===true){if(snapshot?.demo===true){modelControlStatus=null;modelControlError='';}return;}if(!response.ok)throw new Error('Control status unavailable');const result=await response.json();if(epoch!==modelControlEpoch||snapshot?.demo===true){modelControlStatus=null;modelControlError='';return;}if(result&&typeof result.status==='string')modelControlStatus=result;}catch(_){if(epoch===modelControlEpoch&&snapshot?.demo!==true)modelControlStatus=null;}renderModelAction();}");
-  ensureReplace(app, appMap, 'function:renderSummary', 'ecb3ac4762b0c79402fc424dbfd29bf0d15b0d904b56289b4c9f248d8cfae30a',
-    "function renderSummary(){const counts=localRuntimeCounts(),known=counts.busyCount!==null,active=counts.busyCount,loadedCount=counts.loadedCount;$('activeCount').textContent=active??(counts.observedBusy?`at least ${counts.observedBusy}`:'—');$('loadedCount').textContent=loadedCount??'—';$('queuedCount').textContent='—';const copy=paused?{lead:'Local runtime',em:'view paused.',sub:'Resume to verify current activity.'}:clockMismatch()?{lead:'Local runtime',em:'clock mismatch.',sub:'Observer timestamp is ahead of this Mac clock.'}:runtimeCopy(fresh(),known,active,counts.inventoryLive,loadedCount,null);$('headline').replaceChildren(document.createTextNode(copy.lead),el('br'),el('em',null,copy.em));$('subline').textContent=copy.sub;if(!liveNow())$('subline').textContent+=` ${captureText()}.`;if(!snapshot?.sources)return;const sourcesLive=liveNow();$('sources').replaceChildren();snapshot.sources.forEach(s=>{const row=el('div','source');row.append(el('strong',null,s.label),el('span',null,s.state),el('small',null,s.detail||''));$('sources').append(row);});const liveSources=snapshot.sources.filter(s=>s.state==='live').length;$('sourceCount').textContent=snapshot?.demo===true?`${snapshot.sources.filter(s=>s.state==='live').length} illustrative live · ${snapshot.sources.filter(s=>s.state==='recorded').length} illustrative recorded`:sourcesLive?`${liveSources} live`:'live unknown';}");
+  const poll = appMap.get('function:pollModelControl');
+  if (poll) ensureReplace(app, appMap, poll.key, '826bba82a9612d11a31cbb5eeff9277c70c263b5b6965c9652738399dd5f8b61',
+    poll.text.replace('if(modelControlPosting)', 'if(snapshot?.demo===true||modelControlPosting)'));
+  ensureReplace(app, appMap, 'function:renderSummary', '4c164e7168de9e156d52acdd963c935b7580a27052122be34f8c34c00525bd4f',
+    "function renderSummary(){const counts=localRuntimeCounts(),inventory=liveNow()?localModelCounts(snapshot):null,known=!!inventory&&counts.busyCount!==null,active=known?counts.busyCount:null,loadedCount=inventory?.loaded??null;$('activeCount').textContent=active??'—';$('loadedCount').textContent=loadedCount??'—';$('queuedCount').textContent='—';const copy=paused?{lead:'Local runtime',em:'view paused.',sub:'Resume to verify current activity.'}:clockMismatch()?{lead:'Local runtime',em:'clock mismatch.',sub:'Observer timestamp is ahead of this Mac clock.'}:runtimeCopy(fresh(),known,active,!!inventory,loadedCount,null);$('headline').replaceChildren(document.createTextNode(copy.lead),el('br'),el('em',null,copy.em));$('subline').textContent=copy.sub;if(!liveNow())$('subline').textContent+=` ${captureText()}.`;const sourcesLive=liveNow();$('feedFreshness').textContent=paused?'View paused':sourcesLive?'Feed fresh':'Feed stale';if(!snapshot?.sources)return;$('sources').replaceChildren();snapshot.sources.forEach(s=>{const row=el('div','source'),stale=!sourcesLive&&!['error','unavailable'].includes(s.state);row.append(el('strong',null,s.label),el('span',null,stale?'stale':s.state),el('small',null,stale?'Current state unknown':s.detail||''));$('sources').append(row);});const liveSources=snapshot.sources.filter(s=>s.state==='live').length;$('sourceCount').textContent=snapshot?.demo===true?`${snapshot.sources.filter(s=>s.state==='live').length} illustrative live · ${snapshot.sources.filter(s=>s.state==='recorded').length} illustrative recorded`:sourcesLive?`${liveSources} live`:'live unknown';}");
+  if (!rules.js['monitor-store.mjs']) {
+    rules.js['monitor-store.mjs'] = {
+      stripComments: true,
+      edit: { 'import:./fleet-state.mjs': [["from './fleet-state.mjs'", "from '/fleet-state.mjs'"]] },
+    };
+  }
+  if (!rules.js['fleet-state.mjs']) rules.js['fleet-state.mjs'] = { stripComments: true, replace: {} };
+  ensureReplace(rules.js['fleet-state.mjs'], maps.get('fleet-state.mjs'), 'function:localBusyCount',
+    '450d06167c62f3723cbb10f36fa00717eaad96597c5e8c0a3089b021aae6368a',
+    'export function localBusyCount(snapshot, machine) { return machine?.busyCount; }');
   const layout = rules.js['map-layout.mjs'];
   const layoutMap = maps.get('map-layout.mjs');
   for (const key of [
-    'function:windowsJobsEvidence', 'function:windowsLaneActivitySummary', 'function:windowsMacCaptionShift',
+    'import:./fleet-state.mjs', 'function:windowsJobsEvidence', 'function:windowsLaneActivitySummary', 'function:windowsMacCaptionShift',
     'function:windowsMapListEntries', 'function:windowsMacListEntries', 'function:windowsSharePublishRow',
     'function:routeReviewCounts', 'function:constellationLayout', 'const:focusedLaneLayout',
     'function:activitySummaryAt', 'function:pcAdaptersView',
+    'function:pcReportView', 'function:macReportView', 'function:macPeerView',
+    'function:newestRunsFirst', 'function:registryMachineRows', 'function:registryMachineView',
+    'function:registryModelName', 'function:registryMapLayout', 'function:machineStatusView',
+    'function:agiwPeersRows', 'function:linuxPeerView',
   ]) ensureDrop(layout, layoutMap, key);
   ensureEdit(layout, layoutMap, 'function:machineStatusView', '{mac: 3, windows: 30, linux: 30}', '{mac: 3, linux: 30}');
   ensureEdit(layout, layoutMap, 'function:machineStatusView', "'share_unmounted', ", '');
@@ -391,13 +442,20 @@ export function adaptEdition(rules, upstream) {
   if (!(app.append || []).some(line => String(line).includes('function checkStreamHealth()'))) {
     app.append = [...(app.append || []), TRANSPORT];
   }
+  if (!(app.append || []).some(line => String(line).includes('function streamFailed()'))) {
+    app.append = [...(app.append || []), TRANSPORT_HELPERS];
+  }
+  if (!(app.append || []).some(line => String(line).trim() === 'openStream();')) {
+    app.append = [...(app.append || []), 'openStream();'];
+  }
   if (!(layout.append || []).some(line => String(line).includes('export function factoryLayout'))) {
     layout.append = [...(layout.append || []), FACTORY];
   }
   const html = rules.html['index.html'];
   const index = upstream.get('index.html') || '';
   html.removeIds = html.removeIds.filter(id => occurrences(index, `id="${id}"`) === 1);
-  for (const id of ['jaryoDemo', 'monitorTabHint', 'monitorTabs', 'monitorBoard']) {
+  for (const id of ['jaryoDemo', 'monitorTabHint', 'monitorTabs', 'monitorBoard',
+    'recordedChecks', 'machineLanes', 'needsAttention']) {
     if (occurrences(index, `id="${id}"`) === 1 && !html.removeIds.includes(id)) html.removeIds.push(id);
   }
   html.removeElements = (html.removeElements || []).filter(start => occurrences(index, start) === 1);
@@ -413,9 +471,21 @@ export function adaptEdition(rules, upstream) {
     }
   }
   const additions = [
+    ['aria-label="Fleet ledger"', 'aria-label="Local runtime"'],
+    ['Endpoint coverage unknown', 'Local runtime unknown'],
+    ['Waiting for lane evidence.', 'Waiting for local model observations.'],
+    ['aria-label="Lane counts"', 'role="group" aria-label="Local model counts"'],
+    ['<span>lanes answering</span>', '<span>busy models</span>'],
+    ['<span>configured lanes</span>', '<span>loaded models</span>'],
+    ['<span>unknown / stale lanes</span>', '<span>queued requests</span>'],
     ['<link rel="icon" href="/jaryo/marks/favicon.svg" type="image/svg+xml">\n', ''],
     ['<link rel="stylesheet" href="/jaryo.css">\n', ''],
     ['<script src="/jaryo.mjs" type="module"></script>\n', ''],
+    ['<a href="/eci-tuning">Model evaluation</a>\n', ''],
+    ['<details id="fleetMap"><summary>Show map</summary>\n', ''],
+    ['<div id="fleetMapList" role="region" aria-label="Machine and lane map" tabindex="0"></div>\n', ''],
+    ['</section>\n</details>\n', '</section>\n'],
+    ['Lane evidence above · Show map for machine and lane details', 'This Mac · local runtime'],
   ];
   for (const edit of additions) {
     if (occurrences(index, edit[0]) === 1 && !html.edit.some(item => item[0] === edit[0])) html.edit.push(edit);

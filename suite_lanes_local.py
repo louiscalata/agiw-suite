@@ -79,15 +79,27 @@ def _get(url, timeout=TIMEOUT):
         response = connection.getresponse()
         if response.status == 501:
             return None, 501
-        if response.status < 200 or response.status >= 300:
-            raise OSError("http_error")
-        raw = response.read(1024 * 1024 + 1)
+        raw = response.read(1024 * 1024 + 1) if 200 <= response.status < 300 else None
+    except UnicodeEncodeError as exc:
+        raise OSError(str(exc)) from exc
     except http.client.HTTPException as exc:
+        if expired.is_set() and (
+            isinstance(exc, http.client.IncompleteRead)
+            or isinstance(exc, http.client.BadStatusLine)
+            and not exc.line.endswith("\n")
+        ):
+            raise TimeoutError("probe_timeout") from exc
         raise OSError("bad_response") from exc
+    except OSError as exc:
+        if expired.is_set():
+            raise TimeoutError("probe_timeout") from exc
+        raise
     finally:
         if timer is not None:
             timer.cancel()
         connection.close()
+    if raw is None:
+        raise OSError("http_error")
     if expired.is_set():
         raise TimeoutError("probe_timeout")
     if len(raw) > 1024 * 1024:
@@ -129,6 +141,37 @@ def _lane(lane_id, now, state="unknown", reason="not observed", model=None, metr
     }
 
 
+def _slot_counts(slots):
+    unknown = None, None
+    if isinstance(slots, dict):
+        if slots.get("complete") is False or slots.get("truncated") is True:
+            return unknown
+        busy, total = slots.get("busy"), slots.get("total")
+        if type(busy) is not int or type(total) is not int or not (0 <= busy <= total and total > 0):
+            return unknown
+        if "slots" not in slots:
+            return busy, total
+        rows = slots["slots"]
+    else:
+        rows = slots
+    if not isinstance(rows, list) or not rows:
+        return unknown
+    seen = set()
+    active = 0
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("is_processing")) is not bool:
+            return unknown
+        if "id" in row:
+            key = row["id"]
+            if type(key) not in (int, str) or key in seen:
+                return unknown
+            seen.add(key)
+        active += row["is_processing"]
+    if isinstance(slots, dict) and (busy, total) != (active, len(rows)):
+        return unknown
+    return active, len(rows)
+
+
 def _llama(lane_id, base, now, model):
     metrics = {
         "tok_s": None,
@@ -142,25 +185,20 @@ def _llama(lane_id, base, now, model):
         "latency_ms": None,
     }
     try:
-        health, _ = _get(base + "/health")
+        _, health_code = _get(base + "/health")
         props, _ = _get(base + "/props")
         slots, code = _get(base + "/slots")
         try:
             raw_metrics, metrics_code = _get(base + "/metrics")
         except (OSError, ValueError):
             raw_metrics, metrics_code = None, 0
-        busy = total = None
-        if code == 200 and isinstance(slots, list):
-            total = len(slots)
-            busy = sum(1 for row in slots if isinstance(row, dict) and row.get("is_processing") is True)
-        elif code == 200 and isinstance(slots, dict):
-            busy, total = _number(slots.get("busy")), _number(slots.get("total"))
+        busy, total = _slot_counts(slots) if code == 200 else (None, None)
         metrics["slots_busy"], metrics["slots_total"] = busy, total
         if isinstance(raw_metrics, str):
             predicted = generation_seconds = None
             for line in raw_metrics.splitlines():
                 match = re.match(
-                    r"^(llamacpp:tokens_predicted_total|llamacpp:tokens_predicted_seconds_total|llamacpp:requests_processing|llamacpp:n_busy_slots)\s+([0-9.eE+-]+)",
+                    r"^(llamacpp:tokens_predicted_total|llamacpp:tokens_predicted_seconds_total|llamacpp:requests_deferred|llamacpp:n_busy_slots)\s+([0-9.eE+-]+)",
                     line,
                 )
                 if match:
@@ -169,16 +207,14 @@ def _llama(lane_id, base, now, model):
                         predicted = value
                     if match.group(1) == "llamacpp:tokens_predicted_seconds_total":
                         generation_seconds = value
-                    if match.group(1) == "llamacpp:requests_processing" and metrics["queue"] is None:
+                    if match.group(1) == "llamacpp:requests_deferred" and metrics["queue"] is None:
                         metrics["queue"] = value
             if predicted is not None and generation_seconds:
                 metrics["tok_s"] = predicted / generation_seconds
-        if metrics["tok_s"] is None and metrics_code != 200 and code == 200:
-            rows = slots if isinstance(slots, list) else slots.get("slots", []) if isinstance(slots, dict) else []
+        if metrics["tok_s"] is None and metrics_code != 200 and total is not None:
+            rows = slots if isinstance(slots, list) else slots.get("slots", [])
             rates = []
             for row in rows:
-                if not isinstance(row, dict):
-                    continue
                 direct = _number(row.get("predicted_per_second"))
                 if direct is not None:
                     rates.append(direct)
@@ -193,6 +229,9 @@ def _llama(lane_id, base, now, model):
             metrics["tok_s"] = None
         actual = props.get("model_alias") or props.get("model") if isinstance(props, dict) else None
         actual = _clean(actual) if isinstance(actual, str) else model
+        if health_code != 200:
+            metrics["slots_busy"], metrics["slots_total"] = None, None
+            return _lane(lane_id, now, "unknown", "health unavailable", actual, metrics)
         return _lane(
             lane_id,
             now,
@@ -212,7 +251,16 @@ def _ollama(base, now):
         models = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(models, list):
             return _lane("mini-ollama", now, reason="loaded models unavailable")
-        names = [row.get("name") for row in models if isinstance(row, dict) and isinstance(row.get("name"), str)]
+        names = []
+        for row in models:
+            if isinstance(row, dict):
+                for key in ("name", "model"):
+                    name = row.get(key)
+                    if isinstance(name, str) and name.strip():
+                        names.append(name)
+                        break
+        if models and not names:
+            return _lane("mini-ollama", now, reason="loaded models unavailable")
         return _lane(
             "mini-ollama",
             now,

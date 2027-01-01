@@ -136,6 +136,120 @@ test('a consequence review shows target, effects and honest duration before any 
 });
 
 
+test('Load and Unload stay unavailable until a successful control-status read', async () => {
+  const app = readFileSync(new URL('./web/app.js', import.meta.url), 'utf8');
+  const extract = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const snapshot = {host: 'mac', modelControl: {supported: true}, models: [
+    {id: 'm', host: 'mac', source: 'lmstudio-api', modelKey: 'm', loadedInstanceIds: ['alias1']},
+    {id: 'alias1', name: 'm', host: 'mac', source: 'lms-ps', state: 'idle', queued: 0, loaded: true, modelKey: 'm', instanceId: 'alias1'},
+  ]};
+  const model = snapshot.models[1];
+  const elements = {modelActionDock: {hidden: true}, modelActionTitle: {}, modelActionStatus: {},
+    modelAction: {dataset: {}, setAttribute() {}}};
+  const context = {
+    $: id => elements[id], view: 'runtime', selected: 'model:mac:alias1',
+    inspectorNodeFor: () => ({kind: 'model', model}), snapshot, modelControlStatus: null,
+    modelControlView, modelControlError: '', modelControlPosting: false, fresh: () => true,
+    fetch: async () => ({ok: true, json: async () => ({status: 'idle'})}), paused: false, name: value => value,
+  };
+  const api = vm.runInNewContext(extract('function modelActionState', 'function validAutoUnloadState')
+    + ';({renderModelAction, pollModelControl, modelControlPollWanted})', context);
+  api.renderModelAction();
+  assert.equal(elements.modelActionDock.hidden, false);
+  assert.equal(api.modelControlPollWanted(), true);
+  assert.equal(elements.modelAction.disabled, true);
+  assert.equal(elements.modelAction.dataset.action, '');
+  await api.pollModelControl();
+  assert.equal(elements.modelAction.disabled, false);
+  assert.equal(elements.modelAction.dataset.action, 'unload');
+  context.modelControlPosting = true;
+  api.renderModelAction();
+  assert.equal(elements.modelAction.disabled, true);
+  assert.match(elements.modelActionStatus.textContent, /Submitting request/);
+});
+
+test('an unknown model-control outcome keeps the unknown message after the request settles', async () => {
+  const app = readFileSync(new URL('./web/app.js', import.meta.url), 'utf8');
+  const extract = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const {MODEL_CONTROL_UNKNOWN, submitModelControl} = await import('./web/model-control-view.mjs');
+  const snapshot = {host: 'mac', modelControl: {supported: true}, models: [
+    {id: 'm', host: 'mac', source: 'lmstudio-api', modelKey: 'm', loadedInstanceIds: ['alias1']},
+    {id: 'alias1', name: 'm', host: 'mac', source: 'lms-ps', state: 'idle', queued: 0, loaded: true, modelKey: 'm', instanceId: 'alias1'},
+  ]};
+  const model = snapshot.models[1];
+  const elements = {modelActionDock: {hidden: true}, modelActionTitle: {}, modelActionStatus: {},
+    modelAction: {dataset: {}, setAttribute() {}}};
+  const api = vm.runInNewContext(extract('function modelActionState', 'function validAutoUnloadState')
+    + extract('async function requestModelAction', 'function headlessText')
+    + ';({renderModelAction, requestModelAction, get error(){return modelControlError;}, get posting(){return modelControlPosting;}})', {
+    $: id => elements[id], view: 'runtime', selected: 'model:mac:alias1',
+    inspectorNodeFor: () => ({kind: 'model', model}), snapshot,
+    modelControlStatus: {status: 'idle'}, modelControlView, submitModelControl, MODEL_CONTROL_UNKNOWN,
+    modelControlError: '', modelControlPosting: false, fresh: () => true, name: value => value,
+    openActionReview() {}, fetch: async () => { throw new Error('lost'); },
+    pollModelControl: async () => {},
+  });
+  api.renderModelAction();
+  assert.equal(elements.modelAction.disabled, false);
+  await api.requestModelAction({reviewedModelId: 'alias1', reviewedAction: 'unload', reviewedKey: 'm'});
+  assert.equal(api.posting, false);
+  assert.equal(api.error, MODEL_CONTROL_UNKNOWN);
+  assert.equal(elements.modelActionStatus.textContent, MODEL_CONTROL_UNKNOWN);
+});
+
+test('a failed model-control status read keeps Unload unavailable after an unconfirmed operation', async () => {
+  const app = readFileSync(new URL('./web/app.js', import.meta.url), 'utf8');
+  const extract = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const snapshot = {host: 'mac', modelControl: {supported: true}, models: [
+    {id: 'm', host: 'mac', source: 'lmstudio-api', modelKey: 'm', loadedInstanceIds: ['alias1']},
+    {id: 'alias1', name: 'm', host: 'mac', source: 'lms-ps', state: 'idle', queued: 0, loaded: true, modelKey: 'm', instanceId: 'alias1'},
+  ]};
+  const model = snapshot.models[1];
+  const elements = {modelActionDock: {hidden: true}, modelActionTitle: {}, modelActionStatus: {},
+    modelAction: {dataset: {}, setAttribute() {}}};
+  const api = vm.runInNewContext(extract('function modelActionState', 'function validAutoUnloadState')
+    + ';({renderModelAction, pollModelControl})', {
+    $: id => elements[id], view: 'runtime', selected: 'model:mac:alias1',
+    inspectorNodeFor: () => ({kind: 'model', model}), snapshot, modelControlStatus: {status: 'failed', settlement: 'unconfirmed'},
+    modelControlView, modelControlError: '', modelControlPosting: false, fresh: () => true,
+    fetch: async () => { throw new Error('status unavailable'); }, paused: false, name: value => value,
+  });
+  api.renderModelAction();
+  assert.equal(elements.modelAction.disabled, true);
+  await api.pollModelControl();
+  assert.equal(elements.modelAction.disabled, true);
+  assert.notEqual(elements.modelAction.disabled, false);
+});
+
+test('confirming a headless change rechecks freshness, lease state and the intended action', async () => {
+  const app = readFileSync(new URL('./web/app.js', import.meta.url), 'utf8');
+  const extract = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  const sent = [];
+  let fresh = true, review;
+  const snapshot = {host: 'mac', sampledAt: Date.now() / 1000,
+    windowsWorker: {ageSeconds: 0, state: 'advertised', headless: {state: 'off'}}};
+  const api = vm.runInNewContext(
+    extract('const FIX_ACTIONS=', 'const REPAIR_SCOPES=')
+    + extract('const REPAIR_SCOPES=', '\n')
+    + extract('function reviewOnlineCodeAction', 'let cachedReadinessPolling')
+    + extract('function headlessView', 'function headlessAction')
+    + extract('async function requestOnlineCodeAction', '// The activity path')
+    + ';({reviewOnlineCodeAction, get status(){return onlineCodeActionStatus;}})', {
+      snapshot, onlineCodeActionStatus: null, onlineCodeActionPosting: false, onlineCodeActionRevision: 0,
+      onlineCodeSubmittingAction: null, onlineActionName: value => value,
+      openActionReview: (_, callback) => { review = callback; },
+      fresh: () => fresh, updateOnlineCodeMode() {}, pollOnlineCodeAction() {},
+      fetch: async (path, options) => { sent.push(JSON.parse(options.body).action); throw new Error('mock'); },
+      windowsLaneView: (await import('./web/map-layout.mjs')).windowsLaneView,
+      sampleAge: () => 0, AbortController, setTimeout: () => 1, clearTimeout() {},
+    });
+  api.reviewOnlineCodeAction('headless-on');
+  fresh = false;
+  await review();
+  assert.deepEqual(sent, []);
+  assert.equal(api.status?.message, 'PC state changed or is unknown, nothing was sent.');
+});
+
 test('an open review retains its scope and only the first confirmation dispatches', async () => {
   const {api, sent, document} = reviewedRepairHarness();
   document.activeElement = {focus() {}};

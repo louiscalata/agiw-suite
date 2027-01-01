@@ -466,7 +466,8 @@ pub fn project_archive(record: &Value, now: f64) -> Result<Option<Value>, Activi
         }
     }
     let digest = if contradictory { &Value::Null } else { digest };
-    let completion_bound = completion_owner_bound(record, result, run_id, status)?;
+    let completion_bound =
+        !contradictory && completion_owner_bound(record, result, run_id, status)?;
     let completion = if completion_bound {
         completion_evidence(field(result, "completionEvidence"))
     } else {

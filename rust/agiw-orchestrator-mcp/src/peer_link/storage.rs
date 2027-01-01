@@ -254,12 +254,14 @@ fn access_command(program: &str, arg: &str, path: &Path) -> Result<(Option<i32>,
         .arg(path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = agiw_posix_sys::subprocess::spawn(command, &[PathBuf::from(program)], true)
-        .map_err(|error| Error::io(&error, Path::new(program)))?;
+    let child = crate::process::BoundedChild::spawn(|| {
+        agiw_posix_sys::subprocess::spawn(command, &[PathBuf::from(program)], true)
+    })
+    .map_err(|error| Error::io(&error, Path::new(program)))?;
     let text = program == "/bin/ls";
     let limit = if text { usize::MAX } else { 0 };
     let output = crate::jev_connection::capture_helper(
-        crate::process::ChildGuard(child),
+        child,
         std::time::Duration::from_secs(10),
         limit,
         limit,
@@ -575,7 +577,7 @@ fn identity_or_none(path: &Path) -> Result<Option<(String, String)>, Error> {
 }
 
 // peer_link.py: def _identity_or_damaged(path)
-fn identity_or_damaged(path: &Path) -> Result<Option<(String, String)>, Error> {
+pub(super) fn identity_or_damaged(path: &Path) -> Result<Option<(String, String)>, Error> {
     match identity_or_none(path) {
         Err(error) if error.code == "IDENTITYDAMAGED" => Ok(None),
         result => result,
@@ -868,7 +870,15 @@ impl TrustStore {
             ("linkKey", Value::string(hex(key))),
             ("pinnedAt", milliseconds()),
         ]);
-        write_private(&path, &json::dumps(&record, DUMPS))
+        write_private(&path, &json::dumps(&record, DUMPS))?;
+        if let Some(nodes) = QUARANTINED
+            .lock()
+            .expect("quarantine lock")
+            .get_mut(&self.dir)
+        {
+            nodes.retain(|peer| !peer.eq_ignore_ascii_case(node));
+        }
+        Ok(())
     }
 
     // peer_link.py: def remove(self, node)

@@ -24,7 +24,7 @@ export function routeRunRows(mode) {
     return {
       runId: row.runId,
       state,
-      stateLabel: (RUN_STATES[row.state] || 'State unknown') + (held ? ' (run lock held)' : '')
+      stateLabel: (row.layout === 'legacy' && state === 'unverified' ? 'Owner process unverified' : RUN_STATES[row.state] || 'State unknown') + (held ? ' (run lock held)' : '')
         + (row.collision === true ? ' · run ID in both journal layouts' : ''),
       client: CLIENTS.includes(row.client) ? row.client : null,
       host: ['mac', 'windows', 'auto'].includes(row.host) ? row.host : null,
@@ -291,11 +291,13 @@ export function nisiRecoveryView(pipeline, components, { feedFresh = false, macO
   const age = seconds === null ? null : markerAgeText(seconds);
   const owner = record && typeof pipeline?.pendingMarkerOwner === 'string' && MARKER_OWNER.test(pipeline.pendingMarkerOwner) ? pipeline.pendingMarkerOwner : null;
   const young = age !== null && seconds < NISI_MARKER_MIN_AGE_SECONDS;
-  // Open like the route chip reads it (any recorded runId); the id itself is printed only when it is printable.
+  // A recorded id still blocks repair when the owner lookup failed.
   const open = typeof pipeline?.runId === 'string' && pipeline.runId.trim() !== '';
   const run = open && MARKER_OWNER.test(pipeline.runId) ? pipeline.runId : null;
   const blockedText = 'Model Tuning Tool repair stops at its first step until that run is resolved; its check names the manual steps.';
   if (open) {
+    if (pipeline.status === 'unknown') return { needed: true, blocked: true, line: 'Route state unknown', age, owner, young: false,
+      meaning: 'The route owner could not be verified. Repair remains blocked until the route state is known.' };
     const runText = run ? `Route run ${run} is still open` : 'A route run is still open';
     return { needed: true, blocked: true, line: 'Unsettled run recorded', age: record ? age : null, owner: record ? owner : null, young: false,
       meaning: [record ? `${runText}, and a Nisi call left a pending record${age ? ` ${age} ago` : ''}${owner && owner !== run ? ` (owner: ${owner})` : ''}.` : `${runText} and reports recovery required.`,

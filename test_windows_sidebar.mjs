@@ -173,7 +173,7 @@ function sidebar(options = {}) {
   };
   const region = document.getElementById('graphRegion'); region.clientWidth = 820; region.clientHeight = 604;
   const api = runInNewContext(`${definitions}
-runtimeGraph=legacyRuntimeGraph;
+${options.canonical ? '' : 'runtimeGraph=legacyRuntimeGraph;'}
     ;({draw(data, options) {
       snapshot=data; connected=options.connected; paused=options.paused; view=options.view;
       query=options.query; selected=options.selected; makeGraph(); renderList();
@@ -206,6 +206,15 @@ runtimeGraph=legacyRuntimeGraph;
 const buttons = list => list.children.filter(node => node.tagName === 'BUTTON');
 const macButtons = list => buttons(list).filter(node => /^mac-(?:peer|model:)/.test(node.dataset.key));
 const sectionLabels = list => list.children.filter(node => node.className === 'list-section').map(node => node.textContent);
+
+test('the production Windows graph keeps a linked Mac and its reported model in the sidebar', () => {
+  const {list} = sidebar({canonical: true, macPeer: {state: 'linked', ageSeconds: 1, via: 'sharedchami',
+    models: [{id: 'm', state: 'loaded'}], loadedCount: 1}});
+  const rows = macButtons(list);
+  assert.deepEqual(rows.map(node => node.dataset.key), ['mac-peer', 'mac-model:0']);
+  assert.doesNotMatch(rows[0].textContent, /LAN state unknown/);
+  assert.match(rows[0].textContent, /Reported via the shared folder|loaded/i);
+});
 
 test('the actual Windows runtime sidebar places Mac peer after local runtime with the map keys and order', () => {
   for (const state of ['linked', 'reachable']) {

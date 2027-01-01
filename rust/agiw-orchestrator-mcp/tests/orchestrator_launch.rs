@@ -47,10 +47,12 @@ fn checked_run(
     let actual_env = Value::Object(
         env.iter()
             .map(|(k, v)| {
-                (
-                    k.to_str().unwrap().into(),
-                    Value::string(v.to_str().unwrap()),
-                )
+                let value = if k == "OPENAI_FREE_POOL_KEY_FD" {
+                    "inherited"
+                } else {
+                    v.to_str().unwrap()
+                };
+                (k.to_str().unwrap().into(), Value::string(value))
             })
             .collect(),
     );

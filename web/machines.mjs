@@ -62,11 +62,11 @@ function hostLine(row) {
 
 /** Tiles in display order: this machine first, then the rest in the sample's order. */
 export function machineTiles(machines, self, {fresh = true, now} = {}) {
-  if (fleetState(machines, {now})) {
-    const lanes = fleetLanes(machines, {now});
-    return fleetMachines(machines, {now}).map(fact => {
+  if (fleetState(machines, {now, fresh})) {
+    const lanes = fleetLanes(machines, {now, fresh});
+    return fleetMachines(machines, {now, fresh}).map(fact => {
       const children = lanes.filter(lane => lane.parentId === fact.id);
-      const coverage = fleetSummary({schemaVersion: 1, facts: children}, {now});
+      const coverage = fleetSummary({schemaVersion: 1, facts: children}, {now, fresh});
       const laneCoverage = fleetMachineCoverage(fact, children);
       const unavailable = children.length > 0 && laneCoverage.counts.unavailable === children.length &&
         !fleetHostUp(fact);
@@ -76,7 +76,7 @@ export function machineTiles(machines, self, {fresh = true, now} = {}) {
         ['Completeness', fact.completeness || 'unknown'], ['Reason', fact.reason || 'Not reported'],
         ['Endpoints', coverage.text], ['Host / hardware health', 'Unknown; endpoint responses do not measure hardware']];
       for (const [label, field] of [['Models loaded', 'loadedCount'], ['Models busy', 'busyCount']])
-        facts.push([label, current && Number.isSafeInteger(evidence[field]) && evidence[field] >= 0 ? String(evidence[field]) : 'Unknown']);
+        facts.push([fact.lastKnown ? `${label} (last known)` : label, current && Number.isSafeInteger(evidence[field]) && evidence[field] >= 0 ? String(evidence[field]) : 'Unknown']);
       const reporting = children.filter(lane => laneRuntime(lane).known).length;
       facts.push(['Runtime readings', children.length ? `${reporting} of ${children.length} ${children.length === 1 ? 'lane reports' : 'lanes report'} runtime readings` : 'No lanes configured']);
       return {key: fact.id, title: fact.label || fact.id, host: fact.id,
@@ -158,6 +158,7 @@ const inRange = (value, low, high) => number(value) && value >= low && value <= 
 const ageText = seconds => `${Math.round(seconds)} s ago`;
 const MEMORY_LEVELS = new Set(['ok', 'watch', 'tight', 'critical']);
 const PRESSURE = /^[a-z]{1,16}$/;
+const PRESSURE_CODES = {1: 'normal', 2: 'warning', 4: 'critical'};
 const GPU_NAME = /^[\x20-\x7e]{1,64}$/;
 const reasonText = value => typeof value === 'string' && /^[\x20-\x7e]{1,160}$/.test(value) ? value : null;
 /** Age of a reading from an epoch time, or a reason it cannot be read. */
@@ -177,7 +178,8 @@ function memoryGroup(snapshot, fresh, now) {
   if (!MEMORY_LEVELS.has(block.level)) return fail(reasonText(list0(block.reasons)) || 'memory level unknown');
   const clock = readingAge(block.sampledAt, now, 10);
   if (clock.why) return fail(clock.why);
-  const available = percent(block.availablePercent), pressure = typeof block.pressure === 'string' && PRESSURE.test(block.pressure) ? block.pressure : null;
+  const available = percent(block.availablePercent), pressure = typeof block.pressure === 'string' && PRESSURE.test(block.pressure) ? block.pressure
+    : Object.hasOwn(PRESSURE_CODES, block.pressure) ? PRESSURE_CODES[block.pressure] : null;
   const ram = bytes(block.ramBytes);
   const reading = [available !== null ? `${available}% available` : null, pressure ? `pressure ${pressure}` : null].filter(Boolean).join(' · ');
   return {title: 'This Mac · memory', rows: [['Memory', reading || notMeasured('availability not reported')],
@@ -264,8 +266,8 @@ export function machineCapacity(snapshot, {fresh = false, now = Date.now() / 100
   const groups = [];
   if (snapshot.host === 'windows') groups.push(...pcLocalGroups(snapshot, live, now, sampledAt));
   else if (snapshot.host === 'mac') {
-    groups.push(memoryGroup(snapshot, live, now), macGpuGroup(snapshot, live, now, sampledAt));
-    if (snapshot.windowsWorker !== undefined) groups.push(...pcHeartbeatGroups(snapshot, live, now, sampledAt));
+    groups.push(memoryGroup(snapshot, live, now), macGpuGroup(snapshot, live, now, snapshot.sampledAt));
+    if (snapshot.windowsWorker !== undefined) groups.push(...pcHeartbeatGroups(snapshot, live && number(snapshot.sampledAt), now, snapshot.sampledAt));
   }
   return [...groups, fleet];
 }
@@ -308,8 +310,8 @@ export function paintMachines(document, snapshot, {fresh, now = Date.now() / 100
   const status = document.getElementById('machinesStatus');
   if (status) status.textContent = !snapshot ? 'Snapshot unavailable. Machines are unknown.' : fresh ? 'Live sample.' : 'Last sample, not live.';
   const map = el(document, 'pre', 'j-schematic j-peer-map');
-  const summary = fleetSummary(snapshot, {now});
-  const view = {label: summary.text, text: fleetMachines(snapshot, {now}).map(fact => `${fact.label} (${fact.id}) · ${fleetWord(fact)}`).join('\n') || summary.text};
+  const summary = fleetSummary(snapshot, {now, fresh});
+  const view = {label: summary.text, text: fleetMachines(snapshot, {now, fresh}).map(fact => `${fact.label} (${fact.id}) · ${fleetWord(fact)}`).join('\n') || summary.text};
   map.setAttribute('role', 'img');
   map.setAttribute('aria-label', view.label);
   map.textContent = `${summary.text}\n${view.text}`;
@@ -356,7 +358,7 @@ export function paintMachines(document, snapshot, {fresh, now = Date.now() / 100
 /** Subscribe once; the store owns refresh deadlines and local ageing. */
 export function mountMachines({document, store = getMonitorStore(), now = () => Date.now() / 1000}) {
   const unsubscribe = store.subscribe(state => {
-    paintMachines(document, state.snapshot, {fresh: state.snapshotStatus?.fresh === true, now: now()});
+    paintMachines(document, state.snapshot, {fresh: state.snapshotStatus?.fresh === true && !state.snapshotStatus?.error, now: now()});
   });
   store.start({snapshot: true});
   return {destroy() { unsubscribe(); }};

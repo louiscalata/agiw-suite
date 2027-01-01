@@ -186,7 +186,10 @@ fn control_invite(link: &p::PeerLink) -> Result<Value, p::Error> {
                     .headers
                     .push(("Content-Length".into(), request.body.len().to_string()));
             }
-            Ok((link.handle_request(&request)?, keep))
+            Ok((
+                link.handle_request(&request, ([127, 0, 0, 1], 0).into())?,
+                keep,
+            ))
         },
     )?;
     Ok(Value::Array(vec![Value::integer(code.into()), doc]))

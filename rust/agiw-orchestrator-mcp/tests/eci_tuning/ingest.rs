@@ -1,6 +1,105 @@
 use super::*;
 
 #[test]
+fn csv_identifiers_stay_text() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("items.csv");
+    fs::write(
+        &path,
+        "run_id,model,benchmark,item_id,inference_id,scorer_id,epoch,correct,machine\n\
+         123,1e3,7,42,true,strict_choice,2,False,null\n",
+    )
+    .unwrap();
+    let paths = std::slice::from_ref(&path);
+    let data = e::ingest(paths, None, false).unwrap();
+    let item = &array(at(&data, "items"))[0];
+    assert_eq!(at(item, "item_id"), &s("42"));
+    assert_eq!(at(item, "correct"), &Value::Bool(false));
+    assert_eq!(at(item, "machine"), &Value::Null);
+    check_ingest(&mut oracle, paths, None, false);
+    oracle.finish(&[("ingest", 1)]);
+}
+
+#[test]
+fn extra_score_run_conditions() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("scores.json");
+    let first = parse(
+        r#"{"run_id":"r","model":"m","benchmark":"A","raw_score":0.8,"host":"Mac","hardware_profile_id":"h","settings":{"temperature":0.1}}"#,
+    );
+    let second = parse(
+        r#"{"run_id":"r","model_id":"m","benchmark":"B","raw_score":0.4,"machine":"mac","temperature":"0.10"}"#,
+    );
+    let unknown = parse(r#"{"run_id":"r","model":"m","benchmark":"C","raw_score":0.5}"#);
+    for (key, value) in [
+        ("machine", s("pc")),
+        ("model_id", s("other")),
+        ("temperature", s("0.7")),
+        ("hardware_profile_id", s("other")),
+        ("machine", s("MAC")),
+    ] {
+        let mut other = second.clone();
+        other.set(key, value.clone());
+        let mut rows = [first.clone(), other];
+        for _ in 0..2 {
+            let doc = Value::Array(vec![unknown.clone(), rows[0].clone(), rows[1].clone()]);
+            let result = e::ingest_documents(&[(&path, &doc)], None, false);
+            assert_eq!(result.is_ok(), value == s("MAC"), "{key}");
+            if let Ok(dataset) = result {
+                let run = &array(at(&dataset, "runs"))[0];
+                assert_eq!(at(run, "machine"), &s("mac"));
+                assert_eq!(at(run, "hardware_profile_id"), &s("h"));
+                assert_eq!(at(at(run, "settings"), "temperature"), &Value::Float(0.1));
+            }
+            save(&path, &doc);
+            check_ingest(&mut oracle, std::slice::from_ref(&path), None, false);
+            rows.reverse();
+        }
+    }
+    oracle.finish(&[("ingest", 10)]);
+}
+
+#[test]
+fn extra_score_setting_encodings() {
+    let mut oracle = Oracle::new();
+    let path = oracle.home.join("scores.json");
+    let first = parse(
+        r#"{"model":"m","benchmark":"A","raw_score":0.8,"settings":{"stop":["END"],"reasoning_budget":8}}"#,
+    );
+    let second = parse(
+        r#"{"model_id":"m","benchmark":"B","raw_score":0.4,"stop":"END","reasoning_budget":"8"}"#,
+    );
+    for (key, value, joins) in [
+        ("stop", s("END"), true),
+        ("stop", s("OTHER"), false),
+        ("reasoning_budget", s("9"), false),
+    ] {
+        let mut other = second.clone();
+        other.set(key, value);
+        let mut rows = vec![first.clone(), other];
+        for _ in 0..2 {
+            let doc = Value::Array(rows.clone());
+            let result = e::ingest_documents(&[(&path, &doc)], None, false);
+            if joins {
+                let data = result.unwrap();
+                let settings = at(&array(at(&data, "runs"))[0], "settings");
+                assert_eq!(at(settings, "stop"), &Value::Array(vec![s("END")]));
+                assert_eq!(at(settings, "reasoning_budget"), &Value::Float(8.0));
+            } else {
+                assert_eq!(
+                    result.unwrap_err().message,
+                    format!("extra-score {key} conflict; use distinct run IDs")
+                );
+            }
+            save(&path, &doc);
+            check_ingest(&mut oracle, std::slice::from_ref(&path), None, false);
+            rows.reverse();
+        }
+    }
+    oracle.finish(&[("ingest", 6)]);
+}
+
+#[test]
 // eci_tuning.py: def decode_cell(value)
 fn csv_cell_recursion() {
     let mut oracle = Oracle::new();
@@ -497,6 +596,16 @@ fn surrogate_run_identifiers_and_input_paths() {
         );
     }
     oracle.finish(&[("load", 1), ("ingest_documents", 4)]);
+}
+
+#[test]
+fn extra_scores_reject_different_models() {
+    let doc = parse(
+        r#"[{"run_id":"r","model":"A","benchmark":"math","raw_score":0.2},
+            {"run_id":"r","model_id":"B","benchmark":"code","raw_score":0.9}]"#,
+    );
+    let result = e::ingest_documents(&[(Path::new("scores.json"), &doc)], None, false);
+    assert_eq!(result.unwrap_err().message, "extra-score model conflict");
 }
 
 #[test]

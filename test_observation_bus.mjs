@@ -30,6 +30,12 @@ test('a fresh live sample says so in words and moves the glyph with the frame', 
   assert.equal(line(a, 0).length, line(b, 0).length);
 });
 
+test('the bus uses the local summary when an instance was isolated', () => {
+  const snapshot = { models: [{ id: 'a', loaded: false }, { id: 'b', loaded: false }],
+    machines: [{ host: 'mac', trust: 'local', state: 'up', modelsComplete: true, loadedCount: 1 }] };
+  assert.equal(line(observationBus({ snapshot, fresh: true, studioLive: true }), 2), 'inventory 2 MODELS / 1 LOADED');
+});
+
 test('reduced motion keeps every word and stops the glyph', () => {
   const a = observationBus({ snapshot: live, fresh: true, studioLive: true, frame: 0, reducedMotion: true });
   const b = observationBus({ snapshot: live, fresh: true, studioLive: true, frame: 5, reducedMotion: true });
@@ -73,6 +79,21 @@ test('a malformed inventory stays unknown', () => {
 test('the label reads the same facts as the text', () => {
   const view = observationBus({ snapshot: live, fresh: true, studioLive: true });
   assert.equal(view.label, 'Observation bus. Source live. Inventory 2 models / 1 loaded. Sample fresh.');
+});
+
+test('an unavailable catalog leaves the installed count unknown', () => {
+  const snapshot = {host: 'mac', models: [],
+    sources: [{id: 'lmstudio-api', state: 'unavailable'}, {id: 'lms-ps', state: 'live', modelsComplete: true, ageSeconds: 0}],
+    machines: [{trust: 'local', state: 'up', modelsComplete: true, loadedCount: 0, ageSeconds: 0}]};
+  const view = observationBus({snapshot, fresh: true, studioLive: false});
+  assert.equal(line(view, 1), 'source    NOT ANSWERING');
+  assert.equal(line(view, 2), 'inventory UNKNOWN');
+});
+
+test('a live catalog still reports installed and loaded counts', () => {
+  const snapshot = {host: 'mac', models: [{id: 'a', loaded: true}, {id: 'b', loaded: false}],
+    sources: [{id: 'lmstudio-api', state: 'live', modelsComplete: true, ageSeconds: 0}]};
+  assert.equal(line(observationBus({snapshot, fresh: true, studioLive: true}), 2), 'inventory 2 MODELS / 1 LOADED');
 });
 
 test('the bus is plain ASCII', () => {

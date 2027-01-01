@@ -125,7 +125,7 @@ impl PeerLink {
     }
 
     // peer_link.py: def _status(self)
-    fn status(&self, req: &Request) -> Result<Response, super::Error> {
+    fn status(&self, req: &Request, local: SocketAddr) -> Result<Response, super::Error> {
         let get = |key: &str| header(&req.headers, key).unwrap_or("");
         let (node, ts, nonce, sig) = (
             get("X-Agiw-Node"),
@@ -144,7 +144,7 @@ impl PeerLink {
             return Ok(empty(403));
         }
         let keys = Subkeys::new(&pin.key);
-        let signed = format!("GET\n{PREFIX}/status\n{node}\n{}\n{ts}\n{nonce}", self.node);
+        let signed = super::crypto::status_request(node, &self.node, ts, nonce, local);
         if !verify(sig, &hmac_hex(&keys.request, signed.as_bytes()))?
             || !self.nonces_for(node).fresh(nonce, (self.options.clock)())
         {
@@ -271,16 +271,24 @@ impl PeerLink {
     }
 
     // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
-    pub fn handle_request(&self, req: &Request) -> Result<Response, super::Error> {
+    pub fn handle_request(
+        &self,
+        req: &Request,
+        local: SocketAddr,
+    ) -> Result<Response, super::Error> {
         Ok(match req.method.as_str() {
             "GET"
                 if req.path == format!("{PREFIX}/status")
                     && lan_source(&req.address, self.options.allow_loopback) =>
             {
-                return self.status(req);
+                return self.status(req, local);
             }
             "GET" => return self.get(req),
-            "POST" => return self.do_post(req),
+            // Pairing may have written trust data before unwinding.
+            "POST" => {
+                return crate::catch_panic(|| self.do_post(req))
+                    .unwrap_or_else(|_| std::process::exit(1))
+            }
             "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => empty(405),
             _ => builtin_error(&RequestError::unsupported(&req.method)),
         })
@@ -451,8 +459,9 @@ pub fn process_request_thread(
     reader: impl BufRead,
     stream: &mut impl Write,
     address: &str,
+    local: SocketAddr,
 ) -> io::Result<()> {
-    process_request(link, reader, stream, address, None)
+    process_request(link, reader, stream, address, local, None)
 }
 
 // CPython 3.13, Lib/http/server.py: def handle_one_request(self)
@@ -461,6 +470,7 @@ fn process_request(
     mut reader: impl BufRead,
     stream: &mut impl Write,
     address: &str,
+    local: SocketAddr,
     peer: Option<SocketAddr>,
 ) -> io::Result<()> {
     let mut persistent = false;
@@ -545,7 +555,7 @@ fn process_request(
             body,
             limit: 0,
         };
-        let response = match link.handle_request(&req) {
+        let response = match link.handle_request(&req, local) {
             Ok(response) => response,
             Err(error)
                 if matches!(
@@ -640,8 +650,12 @@ impl Drop for Running {
 }
 
 // peer_link.py: def process_request(self, request, client_address)
-fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
-    let server = Arc::new(Mutex::new(LinkServer::default()));
+fn serve(
+    link: &Arc<PeerLink>,
+    stop: &Stop,
+    listener: &TcpListener,
+    server: &Arc<Mutex<LinkServer>>,
+) {
     while !*stop.flag.lock().expect("stop flag") {
         let (stream, addr) = match listener.accept() {
             Ok(request) => request,
@@ -656,6 +670,9 @@ fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
         if stream.set_nonblocking(false).is_err() {
             continue;
         }
+        let Ok(local) = stream.local_addr() else {
+            continue;
+        };
         let address = addr.ip().to_string();
         let lan = link.options.allow_loopback_lan;
         if !server.lock().expect("pool").admit(&address, lan) {
@@ -698,7 +715,7 @@ fn serve(link: &Arc<PeerLink>, stop: &Stop, listener: TcpListener) {
                         end,
                     };
                     if let Err(error) =
-                        process_request(&link, input, &mut output, &slot.address, Some(addr))
+                        process_request(&link, input, &mut output, &slot.address, local, Some(addr))
                     {
                         http::socket_error(addr, &error);
                     }
@@ -815,7 +832,7 @@ impl PeerLink {
             finished,
         };
         let sender = tx;
-        let launch = |name: &str, run: Worker| {
+        let launch = |name: &'static str, delay: Duration, run: Worker| {
             let stop = running.stop.clone();
             let link = running.link.clone();
             let done = sender.clone();
@@ -823,31 +840,44 @@ impl PeerLink {
                 .stack_size(http::THREAD_STACK)
                 .name(format!("agiw-peer-{name}"))
                 .spawn(move || {
-                    run(&link, &stop);
+                    run_worker(&link, &stop, name, delay, run);
                     drop(done);
                 })
                 .map(drop)
                 .map_err(|_| super::Error::new("RUNTIMEERROR", "can't start new thread"))
         };
+        let server = Arc::new(Mutex::new(LinkServer::default()));
         launch(
             "serve_forever",
-            Box::new(move |link, stop| serve(link, stop, listener)),
+            Duration::from_millis(100),
+            Box::new(move |link, stop| serve(link, stop, &listener, &server)),
         )?;
         launch(
             "_listen",
+            Duration::from_secs(1),
             Box::new(move |link, stop| listen(link, stop, &udp)),
         )?;
         launch(
             "_announce",
+            BEACON_INTERVAL,
             Box::new(move |link, stop| {
                 announce(link, stop, |data, target| {
                     let _ = outbound.send_to(data, target);
                 })
             }),
         )?;
-        launch("_poll", Box::new(poll))?;
+        launch("_poll", POLL_INTERVAL, Box::new(poll))?;
         Ok(running)
     }
 }
 
-type Worker = Box<dyn FnOnce(&Arc<PeerLink>, &Stop) + Send>;
+type Worker = Box<dyn Fn(&Arc<PeerLink>, &Stop) + Send>;
+
+fn run_worker(link: &Arc<PeerLink>, stop: &Stop, name: &str, delay: Duration, run: Worker) {
+    while crate::catch_panic(|| run(link, stop)).is_err() {
+        link.worker_failed(name);
+        if stop.wait(delay) {
+            break;
+        }
+    }
+}

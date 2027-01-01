@@ -46,6 +46,7 @@ pub(crate) fn stuck_readers(
     home: &Path,
     uid: u32,
     cancel: Option<Arc<AtomicBool>>,
+    budget: Duration,
 ) -> Option<usize> {
     let spec = CommandSpec {
         arguments: vec![
@@ -55,7 +56,7 @@ pub(crate) fn stuck_readers(
             "-ww".into(),
         ],
         limit: 512 * 1024,
-        timeout: Duration::from_secs(1),
+        timeout: budget.min(Duration::from_secs(1)),
         cancel,
         ok_codes: vec![0],
         merge_stderr: false,
@@ -123,7 +124,12 @@ impl WindowsWorker {
             Self::new(
                 Box::new(move |cancel| {
                     let uid = agiw_posix_sys::getuid();
-                    let count = stuck_readers(&home, uid, Some(Arc::clone(&cancel)));
+                    let count = stuck_readers(
+                        &home,
+                        uid,
+                        Some(Arc::clone(&cancel)),
+                        Duration::from_secs(1),
+                    );
                     windows_worker_probe_locked(
                         &mut system_run_os,
                         &command,
@@ -145,20 +151,21 @@ impl WindowsWorker {
         let Ok(_io) = WINDOWS_WORKER_IO_LOCK.try_lock() else {
             return RefreshOutcome::Busy;
         };
-        match (self.probe)(Arc::clone(&self.cancelled)) {
-            Ok(observed) => RefreshOutcome::Observed(observed),
-            Err(signal) => RefreshOutcome::Signal(signal),
+        match crate::catch_panic(|| (self.probe)(Arc::clone(&self.cancelled))) {
+            Ok(Ok(observed)) => RefreshOutcome::Observed(observed),
+            Ok(Err(signal)) => RefreshOutcome::Signal(signal),
+            Err(_) => RefreshOutcome::Failed,
         }
     }
 
     // telemetry.py: def _windows_worker_refresh(cache)
     fn refresh(&self) {
         let outcome = self.probe_outcome();
-        {
-            let mut state = self.state.lock().expect("worker cache");
-            apply_probe_result(&mut state.cache, outcome, &self.monotonic, &self.wall);
-        }
         let mut state = self.state.lock().expect("worker cache");
+        if matches!(outcome, RefreshOutcome::Failed) {
+            state.cache = worker_cache();
+        }
+        apply_probe_result(&mut state.cache, outcome, &self.monotonic, &self.wall);
         state.cache.set("probeRunning", Value::Bool(false));
         if state
             .thread

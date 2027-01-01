@@ -20,6 +20,42 @@ def plist_writer():
 
 
 class LoginAgentConfigTests(unittest.TestCase):
+    def test_uninstall_requires_confirmed_absence(self):
+        stub = """
+        launchctl() {
+            if [[ "$1" == bootout ]]; then
+                BEFORE="$AFTER"
+                return "$BOOTOUT"
+            fi
+            return "$BEFORE"
+        }
+        """
+        cases = (
+            (0, 7, 113, True),
+            (0, 7, 0, False),
+            (0, 7, 5, False),
+            (0, 0, 0, False),
+            (0, 0, 113, True),
+            (113, 7, 0, True),
+            (5, 7, 0, False),
+        )
+        for before, bootout, after, removed in cases:
+            with self.subTest(before=before, bootout=bootout, after=after), tempfile.TemporaryDirectory() as home:
+                plist = Path(home) / "Library/LaunchAgents/local.codemode.inference-monitor.login.plist"
+                plist.parent.mkdir(parents=True)
+                plist.touch()
+                result = subprocess.run(
+                    ["bash", "-c", stub + SCRIPT.read_text(), "login-agent.sh", "uninstall"],
+                    env={"HOME": home, "BEFORE": str(before), "BOOTOUT": str(bootout), "AFTER": str(after)},
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode == 0, removed, result.stderr)
+                self.assertEqual(plist.exists(), not removed)
+                if not removed:
+                    self.assertIn("kept", result.stderr)
+
     def run_writer(self, *, hosts=None, username=None, dataset_dir=None, existing_mode=None):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -168,9 +168,12 @@ class ServiceObservationContracts(ObservationBase):
         with mock.patch.object(cli, "make_manager", return_value=manager), mock.patch("sys.stderr", error):
             code = cli.main(["service", "status"], out=lines.append, kind="mac", home=self.home, env={})
         self.assertEqual((code, lines, error.getvalue()), (1, [], "agiw: PermissionError: query denied\n"))
+
+    def test_mac_query_timeout_is_unknown(self):
+        manager = self.manager("mac")
         manager.runner.side_effect = subprocess.TimeoutExpired("launchctl", 60)
-        with self.assertRaises(subprocess.TimeoutExpired):
-            manager.status()
+        self.assert_payload(manager, False, None, None)
+        self.assert_cli_status(manager, False, None, None)
 
 
 class ServiceObservationRegressions(ObservationBase):

@@ -1,6 +1,7 @@
 import test_support.posix_only  # noqa: F401  (skips this module on Windows)
 
 # isort: split
+import io
 import json
 import os
 import tempfile
@@ -8,7 +9,7 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager, nullcontext
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPMessage
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -16,8 +17,9 @@ import mem_guard
 import online_code_repair
 import telemetry
 from durable_model_journal import DurableModelJournal, JournalError
-from model_control import ControlError, ModelControl, _find_lms, _observed, _run_cli, _target
-from server import MonitorServer, SnapshotStore
+from live_feed import LiveFeed
+from model_control import ControlError, ModelControl, _find_lms, _observed, _positive_settlement, _run_cli, _target
+from server import Handler, MonitorServer, SnapshotStore
 
 
 def inventory(*, model_id="publisher/model", loaded=True, state="idle", queued=0, source="lms-ps", sampled=None):
@@ -101,6 +103,38 @@ class SelectionTest(unittest.TestCase):
         with self.assertRaises(ControlError):
             _target(data, "unload", "publisher/model")
 
+    def test_overlay_cannot_confirm_a_later_command(self):
+        model = "publisher/model"
+        data = inventory(sampled=100)
+        data["windowsWorker"] = {}
+        with patch("telemetry._windows_headless", return_value={}):
+            overlay = LiveFeed().overlay(data, ["headless"], now=100.8)
+            overlay = LiveFeed().overlay(overlay, ["headless"], now=100.9)
+        with patch("model_control.time.time", return_value=101):
+            self.assertFalse(_observed(overlay, "load", model, model, 100.5))
+            self.assertFalse(_positive_settlement(overlay, "load", model, model, 100.5))
+            self.assertTrue(_positive_settlement(overlay, "load", model, model, 99))
+        with patch("model_control.time.time", return_value=103):
+            self.assertEqual(_target(overlay, "unload", model)["id"], model)
+        with patch("model_control.time.time", return_value=103.5), self.assertRaises(ControlError):
+            _target(overlay, "unload", model)
+
+    def test_overlay_requires_a_valid_original_time(self):
+        data = inventory(sampled=100)
+        data["liveGroups"] = ["headless"]
+        with patch("model_control.time.time", return_value=100):
+            for fields in ({}, {"fullSampledAt": None}, {"fullSampledAt": 100.1}):
+                with self.subTest(fields=fields), self.assertRaises(ControlError):
+                    _target({**data, **fields}, "unload", "publisher/model")
+
+    def test_control_counts_elapsed_time_since_row_was_aged(self):
+        data = inventory(sampled=100)
+        data["models"][0]["ageSeconds"] = 0.75
+        with patch("model_control.time.time", return_value=102.25):
+            _target(data, "unload", "publisher/model")
+        with patch("model_control.time.time", return_value=102.5), self.assertRaises(ControlError):
+            _target(data, "unload", "publisher/model")
+
     def test_invalid_input_types_fail_without_starting_a_worker(self):
         control = ModelControl(MutableStore(inventory()), runner=lambda *_: self.fail("CLI ran"))
         for action, model_id in (([], "publisher/model"), ("unload", []), ("bogus", "publisher/model")):
@@ -110,6 +144,66 @@ class SelectionTest(unittest.TestCase):
 
 
 class OperationTest(unittest.TestCase):
+    def test_control_length_requires_ascii_digits(self):
+        handler = Handler.__new__(Handler)
+        handler.path = "/api/models/control"
+        handler.server = Mock(control_capability="fixture", server_address=("127.0.0.1", 0))
+        handler.headers = HTTPMessage()
+        handler.headers["Host"] = "127.0.0.1:0"
+        handler.headers["Origin"] = "http://127.0.0.1:0"
+        handler.headers["Content-Type"] = "application/json"
+        handler.headers["X-AGIW-Control"] = "fixture"
+        handler.reply = lambda status, data, mime: status
+        for length, code in (("²", 411), ("２", 411), ("2²", 411), ("", 411), ("1025", 413), ("2", 400)):
+            with self.subTest(length=length):
+                del handler.headers["Content-Length"]
+                handler.headers["Content-Length"] = length
+                handler.rfile = io.BytesIO(b"{}")
+                self.assertEqual(handler.do_POST(), code)
+                self.assertEqual(handler.rfile.tell(), 2 if length == "2" else 0)
+
+    def test_reviewed_unload_rechecks_alias_before_admission_and_dispatch(self):
+        row = inventory(model_id="alias")
+        row["models"][0]["modelKey"] = "vendor/model"
+        rebound = inventory(model_id="alias")
+        rebound["models"][0]["modelKey"] = "other/model"
+        runner = Mock()
+        store = Mock()
+        store.read.side_effect = [rebound, row, rebound, row, row]
+        control = ModelControl(store, runner=runner)
+
+        def post(**fields):
+            raw = json.dumps({"action": "unload", "modelId": "alias", **fields}).encode()
+            handler = Handler.__new__(Handler)
+            handler.path = "/api/models/control"
+            handler.server = Mock(control_capability="fixture", model_control=control)
+            handler.same_origin = Mock(return_value=True)
+            handler.headers = HTTPMessage()
+            handler.headers["Content-Type"] = "application/json"
+            handler.headers["Content-Length"] = str(len(raw))
+            handler.headers["X-AGIW-Control"] = "fixture"
+            handler.rfile = io.BytesIO(raw)
+            handler.reply = lambda status, data, mime: (status, json.loads(data))
+            return handler.do_POST()
+
+        self.assertEqual(post(modelKey=None)[0], 400)
+        self.assertEqual(post(modelKey="bad key")[0], 400)
+        self.assertEqual(post(action="load", modelKey="vendor/model")[0], 400)
+        self.assertEqual(post(modelKey="vendor/model", extra=True)[0], 400)
+        status, error = post(modelKey="vendor/model")
+        self.assertEqual(status, 409)
+        self.assertIn("changed", error["message"])
+        self.assertEqual(control.read()["status"], "idle")
+        self.assertEqual(post(modelKey="vendor/model")[0], 202)
+        self.assertTrue(control.join(2))
+        self.assertIn("changed", control.read()["message"])
+        runner.assert_not_called()
+
+        runner.side_effect = ControlError(503, "Mock command stopped.")
+        self.assertEqual(post()[0], 202)
+        self.assertTrue(control.join(2))
+        runner.assert_called_once_with("unload", "alias")
+
     def test_worker_guard_spans_cli_and_fresh_inventory_confirmation(self):
         store = MutableStore(inventory())
         held, released, runner_started, proceed = (threading.Event() for _ in range(4))
@@ -235,6 +329,19 @@ class OperationTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(control.read()["status"], "failed")
         self.assertIn("timed out", control.read()["message"])
+
+    def test_failed_cli_stops_background_writer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cli = Path(temp) / "cli"
+            cli.write_text('#!/bin/sh\n(sleep .3; touch "$0.done") >/dev/null 2>&1 &\nexit 7\n')
+            cli.chmod(0o700)
+            with (
+                patch("model_control._find_lms", return_value=str(cli)),
+                self.assertRaisesRegex(ControlError, "exit 7"),
+            ):
+                _run_cli("unload", "publisher/model")
+            time.sleep(0.6)
+            self.assertFalse(cli.with_suffix(".done").exists())
 
     def test_cli_uses_argument_vector_without_shell(self):
         with (

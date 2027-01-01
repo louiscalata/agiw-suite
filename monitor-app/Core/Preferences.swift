@@ -60,7 +60,7 @@ struct Instance: Equatable {
 
     // Monitor.swift: static func shouldExit(current: MonitorInstanceCandidate, others: [MonitorInstanceCandidate], phase: MonitorInstancePhase)
     func admitted(among running: [Instance]) -> Bool {
-        main && !running.contains { $0.main && $0.pid < pid }
+        main && !running.contains { $0.main && $0.bundle != bundle && $0.pid < pid }
     }
 }
 

@@ -144,6 +144,36 @@ class DurableJournalTests(unittest.TestCase):
         with self.assertRaises(ControlError):
             control.request("unload", MODEL)
 
+    def test_fifo_without_writer_blocks_controls_at_startup(self):
+        self.provision()
+        self.path.unlink()
+        os.mkfifo(self.path, 0o600)
+        script = (
+            "import sys\n"
+            "from model_control import ModelControl\n"
+            "state = ModelControl(None, journal_path=sys.argv[1]).read()\n"
+            "print(state['status'], state['durableJournal']['blocked'])"
+        )
+        child = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(self.path)],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(child.stdout.strip(), "failed True")
+
+    def test_deeply_nested_journal_blocks_controls_at_startup(self):
+        self.provision()
+        self.path.write_bytes(b"[" * 1200 + b"]" * 1200)
+        state = ModelControl(None, journal_path=self.path).read()
+        self.assertTrue(state["durableJournal"]["blocked"])
+        # Decoder depth limits vary by Python version.
+        with patch("durable_model_journal.json.loads", side_effect=RecursionError):
+            with self.assertRaisesRegex(JournalError, "Journal is corrupt"):
+                self.journal.read()
+
     def test_startup_journal_failure_never_reports_cleanup_confirmed(self):
         # There is no restored operation owner when a journal cannot be read.
         # The status field must not turn that absence into affirmative cleanup.
@@ -231,12 +261,15 @@ class DurableJournalTests(unittest.TestCase):
             control.reconcile("a" * 32)  # stale observation is insufficient
         time.sleep(0.012)
         store.snapshot = inventory(loaded=False)
+        store.snapshot["fullSampledAt"] = store.snapshot["sampledAt"]
+        store.snapshot["sampledAt"] += 0.1
         reconciled = control.reconcile("a" * 32)
         self.assertEqual(reconciled["settlement"], "confirmed")
         saved = self.journal.read()
         self.assertEqual(saved["phase"], "confirmed")
         self.assertEqual(saved["operation"]["operationId"], "a" * 32)
         self.assertGreater(saved["operation"]["observedAt"], saved["operation"]["finishedAt"])
+        self.assertEqual(saved["operation"]["observedAt"], store.snapshot["fullSampledAt"])
         after_restart = ModelControl(Store(), runner=lambda *_: None, journal_path=self.path)
         self.assertEqual(after_restart.read()["status"], "idle")
 
@@ -244,6 +277,8 @@ class DurableJournalTests(unittest.TestCase):
         self.pending(cleanup=True)
         before_restart = inventory(loaded=False)
         control = ModelControl(Store(before_restart), runner=lambda *_: None, journal_path=self.path)
+        before_restart["fullSampledAt"] = before_restart["sampledAt"]
+        before_restart["sampledAt"] = time.time() + 0.1
         self.assertLess(time.time() - before_restart["sampledAt"], 3)
         with self.assertRaisesRegex(ControlError, "post-restart"):
             control.reconcile("a" * 32)
@@ -432,10 +467,12 @@ class DurableJournalTests(unittest.TestCase):
                 time.sleep(0.005)
             self.assertIn("waiting for fresh inventory", control.read()["message"])
             time.sleep(0.012)
-            store.snapshot = inventory(loaded=False)
+            observed = inventory(loaded=False)
+            store.snapshot = dict(observed, fullSampledAt=observed["sampledAt"], sampledAt=observed["sampledAt"] + 0.1)
             self.assertTrue(control.join(1))
         self.assertEqual(control.read()["settlement"], "confirmed")
         self.assertEqual(self.journal.read()["phase"], "confirmed")
+        self.assertEqual(self.journal.read()["operation"]["observedAt"], observed["sampledAt"])
         restarted = ModelControl(Store(), runner=lambda *_: None, journal_path=self.path)
         self.assertEqual(restarted.read()["status"], "idle")
 

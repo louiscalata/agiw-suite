@@ -200,6 +200,11 @@ class Worker:
         pilot.endpoint(model_endpoint)
         self.receipt_dir = Path(receipt_dir)
         try:
+            self._use_patch_timeout = False
+            if model_timeout_s is None:
+                lane = pilot.lane_defaults(worker_id)
+                self._use_patch_timeout = "model_timeout_s" not in lane
+                model_timeout_s = lane.get("model_timeout_s", pilot.DEFAULT_MODEL_TIMEOUT_S)
             self.model_timeout_s = pilot.model_timeout_s(worker_id, model_timeout_s)
         except pilot.Refused as exc:
             raise Refused(str(exc)) from exc
@@ -224,11 +229,7 @@ class Worker:
         self.allow_local_source = allow_local_source  # tests only: local fixture repos
         self.jev_task = jev_task
         self.jev_task_timeout = jev_task_timeout
-        self._jev_analyzers = None
-        if jev_task is not None:
-            jev_bin = fleet_jev_task.resolve_jev_task_bin(jev_task)
-            if jev_bin is not None:
-                self._jev_analyzers = fleet_jev_task.make_analyzers(jev_bin, timeout=jev_task_timeout)
+        self._jev_bin = fleet_jev_task.resolve_jev_task_bin(jev_task) if jev_task is not None else None
         self._probe = probe or (lambda: pilot.detect_models(pilot.endpoint(model_endpoint)))
         self._commit = _resolve_commit(_git_commit if commit is None else commit)
         self._lock = threading.Lock()
@@ -245,10 +246,12 @@ class Worker:
             "worker_id": self.worker_id,
             "commit": self._commit,
             "commit_source": "git" if self._commit is not None else "unavailable",
+            "model": self.model,
             "model_ready": self.model in models,
             "models": models,
             "busy": self.busy,
             "observed_at": time.time(),
+            **({} if self._use_patch_timeout else {"model_timeout_s": self.model_timeout_s}),
         }
 
     def _validate_repo_patch_job(self, job):
@@ -274,6 +277,8 @@ class Worker:
         route = _validated_route(job.get("route"), self.worker_id, job.get("program"))
         if job.get("program") not in PROGRAMS:
             raise Refused("PROGRAM_REFUSED")
+        if "expected_model" in job and job["expected_model"] != self.model:
+            raise Refused("MODEL_MISMATCH")
         self._validate_repo_patch_job(job)
         if job.get("model_timeout_s") is not None:
             try:
@@ -310,10 +315,21 @@ class Worker:
             self.busy = False
             self._lock.release()
 
+    def _jev_analyzers(self):
+        if self._jev_bin is not None:
+            return fleet_jev_task.make_analyzers(self._jev_bin, timeout=self.jev_task_timeout)
+        return None
+
+    def _job_timeout_s(self, job):
+        timeout = job.get("model_timeout_s", self.model_timeout_s)
+        if job["program"] == fleet_repo_patch.PROGRAM and job.get("model_timeout_s") is None:
+            timeout = job["payload"].get("timeout_seconds", 600) if self._use_patch_timeout else self.model_timeout_s
+        return pilot.model_timeout_s(self.worker_id, timeout)
+
     def _run_job_locked(self, job, job_id, route):
         started = time.time()
         outcome = "BLOCKED"
-        timeout_s = pilot.model_timeout_s(self.worker_id, job.get("model_timeout_s", self.model_timeout_s))
+        timeout_s = self._job_timeout_s(job)
         disable_thinking = (
             job["disable_thinking"] if job.get("disable_thinking") in (True, False) else self.disable_thinking
         )
@@ -323,19 +339,21 @@ class Worker:
         failure = None
         report = {}
         result = None
-        preview_post = job.get("program") != fleet_repo_patch.PROGRAM and self._jev_analyzers is not None
+        analyzers = self._jev_analyzers()
+        preview_post = job.get("program") != fleet_repo_patch.PROGRAM and analyzers is not None
         jev_post_record = None
         try:
             if job["program"] == fleet_repo_patch.PROGRAM:
                 analysis_kwargs = {}
-                if self._jev_analyzers is not None:
-                    analysis_kwargs["jev_pre"], analysis_kwargs["jev_post"] = self._jev_analyzers
+                if analyzers is not None:
+                    analysis_kwargs["jev_pre"], analysis_kwargs["jev_post"] = analyzers
                 result = self._repo_patch(
                     job["payload"],
                     model_endpoint=self.model_endpoint,
                     model=self.model,
                     report_store=self.report_store,
                     allow_local_source=self.allow_local_source,
+                    model_timeout_s=timeout_s,
                     **analysis_kwargs,
                     disable_thinking=disable_thinking,
                     max_tokens=tokens,
@@ -358,7 +376,7 @@ class Worker:
                 )
                 if preview_post:
                     text = pilot.preview_post_text(job.get("program"), result)
-                    jev_post_record = fleet_repo_patch._analyze(self._jev_analyzers[1], text, "post", "verdict")
+                    jev_post_record = fleet_repo_patch._analyze(analyzers[1], text, "post", "verdict")
                     jev_post_record = pilot.apply_preview_post_verdict(jev_post_record, result)
             report = result.get("report") if isinstance(result, dict) and isinstance(result.get("report"), dict) else {}
             outcome = report.get("outcome")

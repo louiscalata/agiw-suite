@@ -138,10 +138,10 @@ disallowed_types = "deny"
 disallowed_methods = "deny"
 
 [profile.dev]
-panic = "abort"
+panic = "unwind"
 
 [profile.release]
-panic = "abort"
+panic = "unwind"
 
 [profile.dev.package.agiw-posix-sys]
 codegen-units = 256

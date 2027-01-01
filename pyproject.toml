@@ -32,13 +32,13 @@ agiw-orchestrator = "agiw.orchestrator_mcp:main"
 agiw-helper = "agiw.saved_agent:main"
 
 [tool.setuptools]
-# Only the CLI package, peer link and frozen machine-state core; other monitor modules are not packaged.
+# The CLI, its child helper, peer link and frozen machine-state core.
 packages = ["agiw"]
-py-modules = ["peer_link", "machine_state"]
+py-modules = ["peer_link", "machine_state", "bounded_child"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-agiw = ["free_pool_routing.json"]
+agiw = ["free_pool_routing.json", "fleet-workers.json", "program-tasks.json"]
 
 # Ruff is pinned in CI (.github/workflows/source-checks.yml, job `lint`). See docs/python-style.md.
 [tool.ruff]

@@ -140,14 +140,6 @@ fn identity_damage_mismatch_and_repair() {
 // agiw/cli.py: def cmd_restore_identity(args, out)
 fn damaged_identity_returns_diagnostic() {
     let mut oracle = oracle();
-    let expected = oracle.ask(&V::Array(vec![V::string("restore_command")]));
-    let V::Array(reply) = &expected else {
-        panic!("oracle result")
-    };
-    let V::Array(failure) = &reply[0] else {
-        panic!("expected exception")
-    };
-    assert_eq!(failure[0], V::string("IDENTITYDAMAGED"));
     let ctx = cli::Context {
         kind: "mac",
         detected: "mac",
@@ -168,12 +160,14 @@ fn damaged_identity_returns_diagnostic() {
     let output = cli::main(&args, &ctx, &mut inputs());
     assert_eq!(output.code, cli::EXIT_FAILED);
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        PyStr::from(format!(
-            "agiw: IdentityDamaged: {}\n",
-            failure[1].as_str().unwrap()
-        ))
+    compare(
+        &mut oracle,
+        vec![V::string("restore_command")],
+        Ok(V::Array(vec![
+            V::integer(output.code.into()),
+            V::String(output.stderr),
+        ])),
+        vec![],
     );
 }
 

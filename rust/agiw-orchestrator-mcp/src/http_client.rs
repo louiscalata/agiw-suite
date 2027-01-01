@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 pub const MAX_LINE: usize = 65536;
 pub const MAX_HEADERS: usize = 100;
 pub(crate) const MAX_INTERIM_RESPONSES: usize = 100;
-// The readiness GET has a tighter budget than CPython's general response reader.
-const MAX_CONTINUE: usize = 8;
+// CPython 3.13 accepts 99 interim 100 Continue replies before the final response.
+const MAX_CONTINUE: usize = 99;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -111,7 +111,11 @@ pub fn illegal_header_value(value: &[u8]) -> bool {
 }
 
 // CPython 3.13, Lib/socket.py: def create_connection(address, timeout=..., source_address=None, *, all_errors=False)
-fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
+fn connect(
+    host: &str,
+    port: u16,
+    timeout: impl Fn() -> std::io::Result<Duration>,
+) -> std::io::Result<TcpStream> {
     let host = if cfg!(target_os = "macos") && host.is_empty() {
         "localhost"
     } else {
@@ -120,7 +124,7 @@ fn connect(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStrea
     let addresses: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
     let mut last = std::io::Error::other("getaddrinfo returns an empty list");
     for address in addresses {
-        match TcpStream::connect_timeout(&address, timeout) {
+        match TcpStream::connect_timeout(&address, timeout()?) {
             Ok(stream) => return Ok(stream),
             Err(error) => last = error,
         }
@@ -354,9 +358,28 @@ pub fn get(
     timeout: Duration,
     limit: usize,
 ) -> Option<Response> {
-    let stream = send_get(host, host_header, port, path, headers_out, timeout).ok()?;
-    let mut reader = Reader::new(stream, None);
-    parse_response(&mut reader, limit, Some(timeout), |status, _| status == 200)
+    get_with(timeout, limit, |deadline| {
+        let stream = connect(host, port, || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(ErrorKind::TimedOut.into())
+        })?;
+        let mut timed = crate::inference_collect::TimedStream { stream, deadline };
+        timed.write_all(&get_request(host_header, path, headers_out))?;
+        Ok(timed.stream)
+    })
+}
+
+pub fn get_with(
+    timeout: Duration,
+    limit: usize,
+    send: impl FnOnce(Instant) -> std::io::Result<TcpStream>,
+) -> Option<Response> {
+    let deadline = Instant::now().checked_add(timeout)?;
+    let stream = send(deadline).ok()?;
+    let mut reader = Reader::new(stream, Some(deadline));
+    let response = parse_response(&mut reader, limit, Some(timeout), |status, _| status == 200)?;
+    (Instant::now() < deadline).then_some(response)
 }
 
 // CPython 3.13, Lib/urllib/request.py: def do_open(self, http_class, req, **http_conn_args)
@@ -368,9 +391,14 @@ pub(crate) fn send_get(
     headers_out: &[(&str, &[u8])],
     timeout: Duration,
 ) -> std::io::Result<TcpStream> {
-    let mut stream = connect(host, port, timeout)?;
+    let mut stream = connect(host, port, || Ok(timeout))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
+    stream.write_all(&get_request(host_header, path, headers_out))?;
+    Ok(stream)
+}
+
+fn get_request(host_header: &str, path: &str, headers_out: &[(&str, &[u8])]) -> Vec<u8> {
     let mut request = format!("GET {path} HTTP/1.1\r\nAccept-Encoding: identity\r\nHost: {host_header}\r\nUser-Agent: Python-urllib/3.13\r\n").into_bytes();
     for (name, value) in headers_out {
         request.extend_from_slice(name.as_bytes());
@@ -379,8 +407,7 @@ pub(crate) fn send_get(
         request.extend_from_slice(b"\r\n");
     }
     request.extend_from_slice(b"Connection: close\r\n\r\n");
-    stream.write_all(&request)?;
-    Ok(stream)
+    request
 }
 
 // telemetry.py: def _bounded_http(endpoint=None)
@@ -510,12 +537,12 @@ mod tests {
         );
         assert_eq!(fetch(b"garbage\r\n\r\n"), None);
         let interim = "HTTP/1.1 100 Continue\r\n\r\n";
-        for count in [1, 8] {
+        for count in [1, 8, 9, 99] {
             let wire = interim.repeat(count) + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
             let body = fetch(wire.as_bytes()).expect("continue").body;
             assert_eq!(body, b"{}", "{count}");
         }
-        let flood = interim.repeat(9) + "HTTP/1.1 200 OK\r\n\r\n";
+        let flood = interim.repeat(100) + "HTTP/1.1 200 OK\r\n\r\n";
         assert_eq!(fetch(flood.as_bytes()), None);
     }
 

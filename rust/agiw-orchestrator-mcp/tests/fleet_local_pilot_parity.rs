@@ -5,7 +5,7 @@ use agiw_orchestrator_mcp::{
     argparse::Parsed,
     fleet::{self, ROUTER_CONFIG, WORKERS},
     fleet_local_pilot as p,
-    json::{self, Value as V},
+    json::{self, PyStr, Value as V},
     urandom,
 };
 use l18::fuzz_support::{soup, XorShift64Star};
@@ -371,8 +371,40 @@ fn evidence() {
 }
 
 #[test]
+fn router_residency() {
+    let rows = json::loads_with_message(
+        r#"[{"id":"plain"},{"id":"a","status":{"value":"loaded"}},
+            {"id":"b","status":{"value":"unloaded"}},{"id":"c","status":{"value":"loading"}},
+            {"id":"d","status":{}}]"#,
+    )
+    .unwrap();
+    let V::Array(rows) = &rows else {
+        unreachable!()
+    };
+    assert_eq!(
+        p::model_ids(rows, false).unwrap(),
+        vec![PyStr::from("plain"), PyStr::from("a")]
+    );
+}
+
+#[test]
 // fleet_local_pilot.py: def readiness(url, model, getter=get)
 fn probes() {
+    let (models, source) = p::detect_models("base", |url| {
+        Ok(match url {
+            "base/health" => V::Null,
+            "base/v1/models" => json::loads_with_message(r#"{"data":[{"id":"demo"}]}"#).unwrap(),
+            "base/api/v0/models" => {
+                json::loads_with_message(r#"{"data":[{"id":"demo","state":"not-loaded"}]}"#)
+                    .unwrap()
+            }
+            _ => panic!("unexpected path"),
+        })
+    })
+    .unwrap();
+    assert_eq!(source, "lm-studio");
+    assert!(models.is_empty());
+
     let (mut seed, n) = l18::fuzz();
     let mut cases = vec![];
     let mut expected = vec![];

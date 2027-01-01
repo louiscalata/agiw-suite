@@ -117,6 +117,27 @@ class CollectionInventoryExpiry(unittest.TestCase):
                     (node["health"], node["reason"], node["modelId"]), ("not_measured", "load_state_unreported", None)
                 )
 
+    def test_isolated_loaded_instance_is_not_reported_as_unloaded(self):
+        from telemetry_inventory import _merge_cli_rows, _parse_api, _parse_lms
+
+        sampled = 100
+        catalog = {
+            row["id"]: row
+            for row in _parse_api(dict(models=[dict(key=key, loaded_instances=[]) for key in ("A", "B")]), sampled)
+        }
+        live = _parse_lms(dict(models=[dict(identifier="A", modelKey="B", status="idle")]), sampled)
+        extra = _merge_cli_rows(catalog, live, isolate_collisions=True)
+        data = inventory(list(catalog.values()))
+        data["sampledAt"] = sampled
+        data["localInstanceObservations"] = extra
+        data["sources"].append({"id": "lms-ps", "state": "live", "modelsComplete": True})
+        with patch("inference_collect.time.time", return_value=sampled):
+            node = inference_collect._snapshot_lmstudio(data)
+        self.assertEqual(extra[0]["modelKey"], "B")
+        self.assertTrue(extra[0]["loaded"])
+        self.assertNotEqual(node["reason"], "model_not_loaded")
+        self.assertEqual(node["modelId"], "B")
+
     def test_boolean_inventory_keeps_freshness_and_unloaded_checks(self):
         with patch("inference_collect.time.time", return_value=100):
             node = inference_collect._snapshot_lmstudio(inventory([mac_row(False)]))

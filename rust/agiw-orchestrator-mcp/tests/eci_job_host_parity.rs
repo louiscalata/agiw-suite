@@ -9,16 +9,24 @@ use agiw_orchestrator_mcp::json::{
     self, Value,
     Value::{Array, Bool, Null},
 };
-use eci_job_support::{oracle, Temp};
+use eci_job_support::Temp;
 use fuzz_support::{soup, XorShift64Star};
 use std::fmt::Write;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 
 const SCRIPT: &str = include_str!("eci_job_host.pyfragment");
 const QUERY: &str = "submission_id=fixture-1&target=registry:fixture:fast&model_id=synthetic&sample_set=screen&count=1";
+
+// A fork can keep engine.lock open until exec.
+static CHILD_PROCESSES: RwLock<()> = RwLock::new(());
+
+fn oracle(script: &str, inputs: &[Value]) -> Vec<Value> {
+    let _child = CHILD_PROCESSES.read().unwrap();
+    eci_job_support::oracle(script, inputs)
+}
 
 // eci_job_host.py: def read_config(path)
 fn corpus() -> (XorShift64Star, usize) {
@@ -405,6 +413,7 @@ fn route(host: &Host, path: &str, query: &Value) -> Value {
 
 // eci_job_host.py: def open_host(path, *, registry=None)
 fn run_host(path: &Path, updates: &[Value]) -> Result<Value, JobError> {
+    let _no_inherited_flock = CHILD_PROCESSES.write().unwrap();
     let shared = Arc::new(Mutex::new((Null, 0)));
     let reader = Arc::clone(&shared);
     let opened = host::open_host(
@@ -445,6 +454,10 @@ fn run_host(path: &Path, updates: &[Value]) -> Result<Value, JobError> {
         s(refused.message),
         s(refused.code),
     ]));
+    assert!(matches!(
+        CHILD_PROCESSES.try_read(),
+        Err(TryLockError::WouldBlock)
+    ));
     opened.close();
     opened.close();
     results.push(status(&opened));
@@ -696,7 +709,9 @@ fn recovery_copy_depth() {
     fs::create_dir(root.join("state")).unwrap();
     let journal = root.join("state/jobs.jsonl");
     let cases = [490, 550].map(|depth| Array(vec![path_value(&config), num(depth)]));
-    for answer in oracle(&format!("{SCRIPT}\ncheck = recovery"), &cases) {
+    let answers = oracle(&format!("{SCRIPT}\ncheck = recovery"), &cases);
+    let _no_inherited_flock = CHILD_PROCESSES.write().unwrap();
+    for answer in answers {
         let [raw, unavailable, unchanged] = array(&answer) else {
             unreachable!()
         };
@@ -730,6 +745,7 @@ fn missing_registry_warning() {
         0o600,
     );
     let expected = oracle(&format!("{SCRIPT}\ncheck = warnings"), &[path_value(&path)]);
+    let _child = CHILD_PROCESSES.read().unwrap();
     let actual = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "missing_registry_warning", "--nocapture"])
         .env_clear()

@@ -118,10 +118,15 @@ pub fn comparability(row: &Value, hint: Option<&str>) -> Result<Value> {
         Some("pipeline-configured") => Some("pipeline_configured"),
         other => other,
     };
+    let components = match get(row, "components") {
+        Value::Object(fields) => fields.as_slice(),
+        _ => &[],
+    };
     let mut markers = ["model_id", "model", "scoring", "protocol", "scorer_id"]
         .into_iter()
         .filter_map(|key| row.get(key))
-        .chain(settings.get("scorer_id"));
+        .chain(settings.get("scorer_id"))
+        .chain(components.iter().filter_map(|(_, c)| c.get("scorer_id")));
     if markers.any(|v| {
         let marker = py_str(v).to_lowercase();
         ["lenient", "pipecfg", "pipeline-configured"]
@@ -269,6 +274,26 @@ pub(super) fn validate_provenance_at(
     Ok(())
 }
 
+pub(super) fn run_conditions(row: &Value, run: &mut Value) -> Result<()> {
+    for key in IDENTITY.into_iter().chain(COMPARISON_IDS) {
+        let value = if key == "machine" {
+            row.get(key).unwrap_or_else(|| get(row, "host"))
+        } else {
+            get(row, key)
+        };
+        let value = text(value, key, false)?;
+        run.set(
+            key,
+            match value {
+                Value::String(ref v) if key == "machine" => Value::String(v.to_lowercase()),
+                _ => value,
+            },
+        );
+    }
+    run.set("settings", settings(row)?);
+    Ok(())
+}
+
 // eci_tuning.py: def normalize_run(row, hint=None, run_id=None)
 fn settings(row: &Value) -> Result<Value> {
     let source = get(row, "settings");
@@ -294,6 +319,7 @@ fn settings(row: &Value) -> Result<Value> {
         "max_tokens",
         "ctx",
         "n_gpu_layers",
+        "reasoning_budget",
         "n_epochs",
     ] {
         let minimum = if key == "n_gpu_layers" { -1.0 } else { 0.0 };
@@ -303,7 +329,8 @@ fn settings(row: &Value) -> Result<Value> {
         text(get(&settings, key), key, false)?;
     }
     match get(&settings, "stop") {
-        Value::Null | Value::String(_) => {}
+        Value::Null => {}
+        stop @ Value::String(_) => settings.set("stop", Value::Array(vec![stop.clone()])),
         Value::Array(items) if items.iter().all(|v| matches!(v, Value::String(_))) => {}
         _ => {
             return Err(Error::validation(
@@ -589,22 +616,7 @@ pub(super) fn normalize_run_with_id(
     {
         return Err(Error::validation("unknown run status"));
     }
-    for key in IDENTITY.into_iter().chain(COMPARISON_IDS) {
-        let value = if key == "machine" {
-            row.get(key).unwrap_or_else(|| get(row, "host"))
-        } else {
-            get(row, key)
-        };
-        let value = text(value, key, false)?;
-        run.set(
-            key,
-            match value {
-                Value::String(ref v) if key == "machine" => Value::String(v.to_lowercase()),
-                _ => value,
-            },
-        );
-    }
-    run.set("settings", settings(row)?);
+    run_conditions(row, &mut run)?;
     for key in METRICS {
         let alias = match key {
             "memory_bytes" => "mem_bytes",

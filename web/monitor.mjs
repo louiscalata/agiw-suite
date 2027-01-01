@@ -1,4 +1,4 @@
-import {fleetFacts} from './fleet-state.mjs';
+import {fleetState} from './fleet-state.mjs';
 import {getMonitorStore} from './monitor-store.mjs';
 const NS = 'http://www.w3.org/2000/svg';
 const LANES = {
@@ -198,8 +198,8 @@ function mapFocus() {
 }
 
 function statusWord(node) {
-  if (node.factState) return node.factState.toUpperCase();
   if (feedUnavailable) return 'DISCONNECTED';
+  if (node.factState) return node.factState.toUpperCase();
   if (node.health === 'ok') return 'OK';
   if (node.health === 'degraded') return 'DEGRADED';
   if (node.health === 'down') return 'DOWN';
@@ -335,14 +335,15 @@ let held = null;
 let muted = false;
 let baseline = null;
 
-export function fleetMap(map, now = Date.now() / 1000) {
+export function fleetMap(map, now = Date.now() / 1000, feedFresh = true) {
   if (!map) return map;
   const ids = new Set();
   const expired = new Set();
-  const nodes = fleetFacts(map, {now}).map(fact => {
+  const contract = fleetState(map, {now, fresh: feedFresh});
+  const nodes = (contract?.facts || []).map(fact => {
     const evidence = fact.evidence || {};
-    const fresh = fact.state !== 'stale' && fact.state !== 'unknown';
-    const node = {...evidence, ...fact, factState: fact.state,
+    const fresh = !fact.lastKnown && fact.state !== 'stale' && fact.state !== 'unknown';
+    const node = {...evidence, ...fact, factState: fact.lastKnown && fact.state === 'reported' ? 'reported · last known' : fact.state,
       role: fact.scope === 'machine' ? 'machine' : evidence.role || 'llama',
       machine: fact.scope === 'machine' ? fact.id : fact.parentId,
       health: fact.state === 'endpoint answering' ? 'ok' : fact.state === 'endpoint unavailable' ? 'down' : 'not_measured',
@@ -370,19 +371,21 @@ export function fleetMap(map, now = Date.now() / 1000) {
         && !targets.get(node.parentId)?.has(node.id))
       edges.push({from: node.parentId, to: node.id, kind: 'hosts'});
   }
-  return {...map, nodes, edges};
+  return {...map, fleetState: contract, nodes, edges, feedFresh};
 }
 
 function ageMap(map, unavailable = false) {
   if (!map) return map;
   const age = Date.now() - Date.parse(map.observedAt);
-  const tunnel = map.tunnel && (unavailable || !Number.isFinite(age) || age < -2000 || age > 30000)
+  const fresh = !unavailable && Number.isFinite(age) && age >= -2000 && age <= 30000;
+  const tunnel = map.tunnel && !fresh
     ? {state: 'not_measured', detail: 'Local forward listener observation is stale. Listener state not measured.'} : map.tunnel;
-  return fleetMap({...map, tunnel});
+  return fleetMap({...map, tunnel}, Date.now() / 1000, fresh);
 }
 
 function render() {
-  document.querySelector('#tunnel').textContent = feedUnavailable ? 'Monitor feed unavailable' : tunnelLine(current?.tunnel);
+  document.querySelector('#tunnel').textContent = feedUnavailable ? 'Monitor feed unavailable'
+    : current?.feedFresh === false && !current.tunnel ? 'STALE MAP' : tunnelLine(current?.tunnel);
   publishMap();
   if (!current) return;
   draw(current, selected);
@@ -402,7 +405,7 @@ function followStore(state) {
   // A paused display keeps the captured drawing. The newest state waits for Resume.
   if (paused) { held = state; return; }
   feedUnavailable = Boolean(state.inferenceStatus?.error) || !state.inference;
-  current = ageMap(state.inference, feedUnavailable);
+  current = ageMap(state.inference, feedUnavailable || state.inferenceStatus?.fresh === false);
   render();
   announce();
 }

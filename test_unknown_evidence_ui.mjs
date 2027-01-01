@@ -1,7 +1,80 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { harness } from './test_support/monitor-harness.mjs';
+import { fleetSummary } from './web/fleet-state.mjs';
+import { projectEvidence } from './web/monitor-store.mjs';
 import { activitySummary, agiwPeersRows, localCallersView, memoryView, pcAdaptersView, pcReportView, vitalsView, windowsLaneActivitySummary, windowsLaneView } from './web/map-layout.mjs';
+
+test('Windows busy totals expire with slot evidence while inventory stays current', () => {
+  let now = 1000;
+  class Clock extends Date { static now() { return now * 1000; } }
+  const {api} = harness({extra: {Date: Clock}});
+  for (const state of ['idle', 'busy', 'generating']) {
+    const busyCount = state === 'idle' ? 0 : 1;
+    const evidence = {trust: 'local', state: 'up', modelsComplete: true, loadedCount: 1, busyCount};
+    const fact = {scope: 'machine', id: 'windows', state: 'reported', completeness: 'complete', evidence,
+      observedAt: new Date(1000000).toISOString(), expiresAt: new Date(1003000).toISOString()};
+    const row = {host: 'windows', id: 'm', state, loaded: true, ageSeconds: 4.9};
+    const sample = {host: 'windows', sampledAt: 1000, laneFreshSeconds: 11.8, activityKnown: true,
+      sources: [], models: [row], machines: [evidence], fleetState: {schemaVersion: 1, facts: [fact], counts: {busy: busyCount}}};
+    const inspect = () => api.inspect({kind: 'runtime', id: 'runtime'}).textContent;
+    api.setFeed(sample);
+    now = 1000;
+    assert.equal(api.localRuntimeCounts().busyCount, busyCount);
+    assert.match(inspect(), busyCount ? /1 model working/ : /Quiet · 1 loaded/);
+    assert.equal(fleetSummary(sample, {now}).counts.busy, busyCount);
+    now++;
+    assert.equal(api.localRuntimeCounts().loadedCount, 1);
+    assert.equal(api.localRuntimeCounts().busyCount, null);
+    assert.match(inspect(), /Activity unknown/);
+    assert.equal(fleetSummary(sample, {now}).counts.busy, null);
+    const view = projectEvidence(sample, now);
+    assert.equal(view.machines[0].busyCount, null);
+    assert.equal(view.fleetState.counts.busy, null);
+    assert.equal(evidence.busyCount, busyCount);
+    api.setFeed({...sample, models: [{...row, ageSeconds: 4}]});
+    assert.equal(api.localRuntimeCounts().busyCount, busyCount);
+    api.setFeed({...sample, laneActivityFreshSeconds: 4, models: [{...row, ageSeconds: 4}]});
+    assert.equal(api.localRuntimeCounts().busyCount, null);
+    now = 1000;
+    for (const models of [[], [{...row, ageSeconds: null}], [{...row, state: 'loaded'}]]) {
+      api.setFeed({...sample, models});
+      assert.equal(api.localRuntimeCounts().busyCount, null);
+    }
+  }
+});
+
+test('a Windows headline requires complete rows and matching activity', () => {
+  const now = Date.now()/1000;
+  const {api} = harness();
+  const row = {host: 'windows', id: 'm', loaded: true, ageSeconds: 1, state: 'idle'};
+  const evidence = {trust: 'local', state: 'up', modelsComplete: true, loadedCount: 1, busyCount: 0};
+  const fact = {scope: 'machine', id: 'windows', state: 'reported', completeness: 'complete', evidence,
+    observedAt: new Date(now*1000).toISOString(), expiresAt: new Date((now+3)*1000).toISOString()};
+  for (const models of [[row, {loaded: null}], [{...row, inventoryComplete: false}], [{...row, state: 'busy'}]]) {
+    api.setFeed({host: 'windows', sampledAt: now, activityKnown: true, sources: [], models,
+      fleetState: {schemaVersion: 1, facts: [fact]}});
+    assert.equal(api.localRuntimeCounts().busyCount, null);
+    assert.doesNotMatch(api.inspect({kind: 'runtime', id: 'runtime'}).textContent, /Quiet/);
+  }
+});
+
+test('a peer keeps residency when its slot observation expires between reports', () => {
+  const evidence = {trust: 'authenticated', state: 'up', modelsComplete: true, loadedCount: 1, busyCount: 0, slotObservedUnix: 995};
+  const fact = {scope: 'machine', id: 'pc', state: 'reported', completeness: 'complete', evidence,
+    observedAt: new Date(1000000).toISOString(), expiresAt: new Date(1030000).toISOString()};
+  const sample = {host: 'mac', machines: [evidence], fleetState: {schemaVersion: 1, facts: [fact], counts: {busy: 0}}};
+  for (const now of [1000, 1005, 1010, 1010.01]) {
+    const view = projectEvidence(sample, now);
+    const expected = now <= 1010 ? 0 : null;
+    assert.equal(view.fleetState.facts[0].evidence.busyCount, expected);
+    assert.equal(view.fleetState.counts.busy, expected);
+    assert.equal(view.machines[0].busyCount, expected);
+    assert.equal(view.machines[0].loadedCount, 1);
+  }
+  assert.equal(evidence.busyCount, 0);
+});
 
 test('unknown resident inventory cannot become a quiet PC report', () => {
   const view = pcReportView({ via: 'share', ageSeconds: 1, health: 'ok', modelsComplete: false,
@@ -12,7 +85,7 @@ test('unknown resident inventory cannot become a quiet PC report', () => {
   assert.equal(vitals.pc.tone, 'ok');
 });
 
-test('headless status needs a current heartbeat and subtracts heartbeat age from expiry', () => {
+test('headless status needs a current heartbeat and subtracts only snapshot age from expiry', () => {
   const old = windowsLaneView({ state: 'advertised', ageSeconds: 7200, headless: { state: 'off' } }, null, { feedFresh: true });
   assert.equal(old.headless.label, 'Headless unknown');
   const fresh = windowsLaneView({ state: 'advertised', ageSeconds: 10, headless: { state: 'on', expiresInSeconds: 300 } }, null, { feedFresh: true, snapshotAge: 5 });

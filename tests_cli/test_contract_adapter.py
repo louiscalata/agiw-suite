@@ -77,6 +77,45 @@ def snapshot(peers=(), self_status=None, platform="mac", **fields):
 
 
 class ContractAdapter(unittest.TestCase):
+    def test_report_projects_served_paths_without_changing_source(self):
+        for value, expected in (
+            ("/Users/demo/models/foo.gguf", "foo"),
+            ("C:%5CUsers%5Cdemo%5Cbar.bin", "bar"),
+            ("/home/demo", None),
+            ("pub/model", "pub/model"),
+            ("a" * 130, "a" * 130),
+        ):
+            with self.subTest(value=value):
+                model = {"id": "fixture", "loadedState": "loaded", "servedModel": value}
+                doc = document(models=[model], loadedListComplete=True)
+                report = contract._report(doc)[0]
+                self.assertEqual(report["models"], [dict(model, servedModel=expected)])
+                self.assertTrue(report["modelsComplete"])
+                self.assertEqual(model["servedModel"], value)
+
+    def test_published_names_are_not_projected_twice(self):
+        for name in ("llama.gguf", "foo%bar", "~foo"):
+            with self.subTest(name=name):
+                models = [{"id": value, "loadedState": "loaded"} for value in ("llama", name)]
+                doc = document(models=models, loadedListComplete=True, modelsTotal=2)
+                output = self.adapt(snapshot([peer(doc)]), full=True)
+                self.assertTrue(contract._report(doc)[0]["modelsComplete"])
+                self.assertEqual(output["documents"][NODE]["models"], models)
+                self.assertEqual(self.row(snapshot([peer(doc)]))["loadedCount"], 2)
+
+    def test_colliding_public_names(self):
+        for second, complete in (("/b/foo.gguf", False), ("/a/foo.gguf", True), ("org/model", True)):
+            models = [
+                {"id": name, "lane": lane, "loadedState": "loaded"}
+                for name, lane in (("/a/foo.gguf", "fast"), (second, "deep"))
+            ]
+            doc = document(models=models, loadedListComplete=True, modelsTotal=2)
+            for status in (doc, pl.project_status(doc)):
+                self.assertEqual(contract._report(status)[0]["models"][0]["id"], "foo")
+                row = self.row(snapshot([peer(status)]))
+                self.assertIs(row["modelsComplete"], complete)
+                self.assertEqual(row["loadedCount"], 2 if complete else None)
+
     def setUp(self):
         forbid_real_commands(self)
         blocker = mock.patch("socket.socket", side_effect=AssertionError("No sockets in adapter tests"))
@@ -338,6 +377,23 @@ class ContractAdapter(unittest.TestCase):
         legacy["host"] = "windows"
         row = self.row(snapshot([peer(legacy)]))
         self.assertEqual((row["id"], row["host"], row["platform"]), (NODE, NODE, "windows"))
+
+    def test_omitted_models_keep_status_without_counts(self):
+        hidden = {"id": "/home/example", "loadedState": "loaded"}
+        good = {"id": "model", "loadedState": "inactive"}
+        for kept in ([], [good]):
+            doc = document(models=[hidden, *kept], modelsTotal=1 + len(kept), loadedListComplete=True)
+            for status in (doc, pl.project_status(doc)):
+                source = snapshot([peer(status)], self_status=status)
+                for node in (LOCAL_NODE, NODE):
+                    row = self.row(source, node)
+                    self.assertEqual(row["state"], "up")
+                    self.assertFalse(row["modelsComplete"])
+                    self.assertIsNone(row["loadedCount"])
+                    self.assertIsNone(row["busyCount"])
+                    published = self.adapt(source, full=True)["documents"][node]
+                    self.assertEqual(published["models"], kept)
+                    self.assertIs(published["loadedListComplete"], False)
 
     def test_full_has_projected_documents_outside_rows_and_no_input_mutation(self):
         local_doc = document("mac", privatePath="do not publish")

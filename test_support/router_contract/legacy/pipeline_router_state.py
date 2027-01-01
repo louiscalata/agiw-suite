@@ -24,7 +24,7 @@ import re
 import time
 from pathlib import Path
 
-CONTRACT_VERSION = "1.0.0"
+CONTRACT_VERSION = "1.1.0"
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _SERIAL = itertools.count()

@@ -11,7 +11,7 @@ use std::io::{self, ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -24,6 +24,7 @@ mod tests;
 pub struct Config<'a> {
     pub model_endpoint: &'a str,
     pub model: &'a str,
+    pub model_timeout_s: Option<usize>,
     pub max_tokens: Option<isize>,
     pub disable_thinking: bool,
     pub allow_local_source: bool,
@@ -72,7 +73,7 @@ fn execute(
     let chat = Chat {
         endpoint: config.model_endpoint,
         model: config.model,
-        timeout: 0,
+        timeout: config.model_timeout_s.unwrap_or(0),
         max_tokens: config.max_tokens,
         disable_thinking: config.disable_thinking,
         opener: &mut open,
@@ -86,7 +87,7 @@ fn execute(
 }
 
 struct GitChild {
-    child: Child,
+    child: process::BoundedChild,
     reaped: bool,
 }
 
@@ -136,7 +137,9 @@ fn git(request: GitRequest<'_>) -> Result<Vec<u8>, GitError> {
     agiw_posix_sys::set_nonblocking(&stderr).map_err(failed)?;
     command.stdout(out).stderr(err);
     let paths = process::executable_list(&command, false);
-    let child = agiw_posix_sys::subprocess::spawn(command, &paths, false).map_err(failed)?;
+    let child =
+        process::BoundedChild::spawn(|| agiw_posix_sys::subprocess::spawn(command, &paths, false))
+            .map_err(failed)?;
     let mut guard = GitChild {
         child,
         reaped: false,
@@ -181,7 +184,7 @@ fn git(request: GitRequest<'_>) -> Result<Vec<u8>, GitError> {
 }
 
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
-fn open(endpoint: &str, body: &[u8], timeout: usize) -> Result<Vec<u8>, ChatError> {
+fn open(endpoint: &str, body: &[u8], deadline: Instant) -> Result<Vec<u8>, ChatError> {
     if body.len() > CHAT_REQUEST_LIMIT {
         return Err(ChatError::Transport);
     }
@@ -190,8 +193,9 @@ fn open(endpoint: &str, body: &[u8], timeout: usize) -> Result<Vec<u8>, ChatErro
         .rsplit_once(':')
         .and_then(|(_, p)| p.parse::<u16>().ok())
         .ok_or(ChatError::Transport)?;
-    let timeout = Duration::from_secs(timeout as u64);
-    let deadline = Instant::now() + timeout;
+    let timeout = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(ChatError::Timeout)?;
     let failure = |kind| match kind {
         ErrorKind::TimedOut | ErrorKind::WouldBlock => ChatError::Timeout,
         _ if Instant::now() >= deadline => ChatError::Timeout,

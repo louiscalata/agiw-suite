@@ -82,6 +82,23 @@ class FakeClock:
 
 
 class MacPresenceShape(unittest.TestCase):
+    def test_colliding_public_names(self):
+        probes = pc_probes()
+        for second, complete in (("/b/foo.gguf", False), ("/a/foo.gguf", True), ("org/model", True)):
+            ids = ("/a/foo.gguf", second)
+            models = [{"id": name, "host": "mac", "loaded": True, "state": "idle"} for name in ids]
+            mac = peer_feed.mac_presence(snapshot(models=models), "example")
+            lanes = [
+                {"id": str(i), "status": "idle", "phase": "idle", "expectedModel": name} for i, name in enumerate(ids)
+            ]
+            pc = probes.peer_presence({"lanes": lanes}, "pc")
+            with self.subTest(second=second):
+                for doc in (mac, pc):
+                    self.assertIs(doc["loadedListComplete"], complete)
+                    self.assertIs(doc.get("modelsComplete", True), complete)
+                    self.assertNotIn("/a/", str(doc["models"]))
+                self.assertIs(probes.pc_status({"lanes": lanes})["modelsComplete"], complete)
+
     def test_carries_every_field_the_pc_presence_carries(self):
         doc = peer_feed.mac_presence(snapshot(), HOST, version="1.0.0", dashboard_port=51234)
         self.assertEqual(
@@ -144,6 +161,7 @@ class MacPresenceShape(unittest.TestCase):
                         "port": 1235,
                         "expectedModel": "openai/gpt-oss-20b",
                         "servedModel": "gpt-oss-20b",
+                        "slotObservedUnix": now,
                         "slotsBusy": 0,
                         "slotsTotal": 2,
                     }
@@ -176,7 +194,8 @@ class MacPresenceShape(unittest.TestCase):
         self.assertIn("components", mac)
         # The PC also names each model's lane (lane, servedModel, liveTokensPerSecond); the Mac has no lanes.
         self.assertLessEqual(
-            set(pc["models"][0]) - {"lane", "servedModel", "liveTokensPerSecond"}, set(mac["models"][0])
+            set(pc["models"][0]) - {"lane", "servedModel", "liveTokensPerSecond", "slotObservedUnix"},
+            set(mac["models"][0]),
         )
         self.assertEqual(set(mac["gpus"][0]), set(pc["gpus"][0]))
         self.assertEqual((set(mac["memory"]), set(mac["dashboard"])), (set(pc["memory"]), set(pc["dashboard"])))
@@ -501,6 +520,11 @@ class MacPresenceShape(unittest.TestCase):
 
 
 class SharePresence(unittest.TestCase):
+    def test_two_paths_can_publish_the_same_name(self):
+        rows = [{"host": "mac", "id": path, "loaded": True} for path in ("/tmp/a.gguf", "/var/a.gguf")]
+        doc = peer_feed.share_presence(snapshot(models=rows), HOST)
+        self.assertEqual([model["id"] for model in doc["models"]], ["a", "a"])
+
     def test_uses_the_platform_name_the_pc_links_a_mac_by(self):
         doc = peer_feed.share_presence(snapshot(), HOST, version="1.0.0", dashboard_port=8000)
         self.assertEqual((doc["platform"], doc["edition"], doc["host"]), ("macos", "mac", HOST))
@@ -740,6 +764,20 @@ class Publisher(unittest.TestCase):
         self.assertEqual(pub.sources(), [])
         self.assertIsNone(pub._thread)
         self.assertFalse((self.root / "llm-lab" / "status" / "agiw-peers").exists())
+
+    def test_failed_start_allows_next_offer(self):
+        pub = self.publisher()
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                pub.offer(snapshot)
+        self.assertTrue(pub.wait_idle(0))
+        self.assertEqual(pub.sources()[0]["state"], "unavailable")
+        self.assertIn("Not written", pub.sources()[0]["detail"])
+        self.assertFalse(pub.offer(snapshot))
+        self.clock.now += peer_feed.PRESENCE_INTERVAL
+        self.assertTrue(pub.offer(snapshot))
+        self.assertTrue(pub.wait_idle(5))
+        self.assertEqual(pub.sources()[0]["state"], "live")
 
     def test_writes_every_interval_from_the_offered_snapshot(self):
         pub = self.publisher()
@@ -1255,6 +1293,25 @@ class StartPeerLink(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as err:
             link = server.start_peer_link(store, report=reported.append)
         return link, reported, err.getvalue()
+
+    def test_provider_ages_the_original_inventory(self):
+        import server
+
+        store = server.SnapshotStore()
+        data = snapshot(
+            sampledAt=100, models=[dict(host="mac", id="m", state="idle", loaded=True, source="lms-ps", ageSeconds=0)]
+        )
+        store.publish(server.LiveFeed().overlay(data, [], now=100.75), partial=True)
+        with mock.patch("agiw.state_lock.StateLock"), mock.patch.object(peer_link, "PeerLink") as link:
+            server.start_peer_link(store)
+            provide = link.call_args.args[3]
+        with mock.patch("time.time", return_value=103):
+            doc = provide()
+            self.assertEqual(doc["models"][0]["activity"], "idle")
+            self.assertEqual(doc["observedUnix"], 100)
+            self.assertEqual(peer_link._parse_iso(doc["observedAt"]), 100)
+        with mock.patch("time.time", return_value=103.1), self.assertRaises(peer_feed.InventoryUnknown):
+            provide()
 
     def test_corrupt_control_token_is_rotated_and_never_used(self):
         # peer_link now treats an unreadable token like an exposed one: it is replaced, never used, and the link

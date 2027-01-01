@@ -81,7 +81,7 @@ struct SuiteScreen: View {
 
     private func routeDetail(_ suite: SuitePage, clock: Clock) -> String {
         guard clock == .current else { return "Current route is not established." }
-        guard let route = suite.pipeline.routes.last else { return "No route records in this suite page." }
+        guard let route = suite.pipeline.latestRoute else { return "No route records in this suite page." }
         let extra = suite.pipeline.routes.count == 1 ? "" : " \(suite.pipeline.routes.count) records in this page."
         return "Latest record sent \(Copy.word(route.task)) to \(Copy.word(route.lane)) at tier \(route.tier). Outcome \(Copy.word(route.outcome)). At \(route.at).\(extra)"
     }

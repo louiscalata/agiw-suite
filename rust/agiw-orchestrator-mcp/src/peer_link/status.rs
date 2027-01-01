@@ -219,7 +219,7 @@ pub(crate) fn slice_error(value: &Value, end: usize) -> Error {
 }
 
 // peer_link.py: def _project_models(doc, out)
-fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
+fn project_models(doc: &Value, out: &mut Value, published: bool) -> Result<(), Error> {
     let models: &[Value] = match required(doc, "models")? {
         Value::Array(items) => items,
         Value::String(s) if s.is_empty() => &[],
@@ -244,27 +244,40 @@ fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
     if let Some(total) = mem_guard_common::int_in(doc.get("modelsTotal"), 0, 1 << 16) {
         out.set("modelsTotal", Value::integer(total));
     }
-    if let Value::Bool(complete) = field(doc, "loadedListComplete") {
-        out.set(
-            "loadedListComplete",
-            Value::Bool(*complete && models.len() <= MAX_MODELS),
-        );
+    for key in ["modelsComplete", "loadedListComplete"] {
+        if let Value::Bool(complete) = field(doc, key) {
+            out.set(key, Value::Bool(*complete && models.len() <= MAX_MODELS));
+        }
     }
     let mut rows = Vec::new();
+    let mut ids = crate::peer_feed::PublicIds::default();
     for model in models.iter().take(MAX_MODELS) {
-        let id = match required(model, "id")? {
-            Value::String(id) => Value::String(json::text::take(id, 256)),
-            Value::Array(ids) => Value::Array(ids.iter().take(256).cloned().collect()),
-            other => return Err(slice_error(other, 256)),
+        let source = required(model, "id")?;
+        let id = if published {
+            ids.read(source)
+        } else {
+            ids.project(source)
         };
+        if id.is_none() || ids.collision {
+            if doc.contains_key("modelsComplete") || text(doc, "kind") == Some("agiw-peer") {
+                out.set("modelsComplete", Value::Bool(false));
+            }
+            if doc.contains_key("loadedListComplete") {
+                out.set("loadedListComplete", Value::Bool(false));
+            }
+        }
+        let Some(id) = id else { continue };
         let mut row = Value::object(vec![
-            ("id", id),
+            ("id", Value::string(id)),
             ("loadedState", required(model, "loadedState")?.clone()),
         ]);
-        for key in ["host", "activity", "lane", "servedModel"] {
+        for key in ["host", "activity", "lane"] {
             if let Some(v) = string(model, key, 64) {
                 row.set(key, v)
             }
+        }
+        if let Some(served) = crate::peer_feed::served_model(field(model, "servedModel")) {
+            row.set("servedModel", Value::string(json::text::take(&served, 64)));
         }
         numeric(
             model,
@@ -272,6 +285,16 @@ fn project_models(doc: &Value, out: &mut Value) -> Result<(), Error> {
             &["slotsBusy", "slotsTotal", "liveTokensPerSecond"],
             0.0,
         );
+        if let Some(at) = model.get("slotObservedUnix") {
+            row.set(
+                "slotObservedUnix",
+                if machine_state::finite_number(at) {
+                    at.clone()
+                } else {
+                    Value::Null
+                },
+            );
+        }
         rows.push(row);
     }
     out.set("models", Value::Array(rows));
@@ -402,7 +425,7 @@ pub fn project_status(doc: &Value) -> Result<Value, Error> {
     if let Some(flag) = hands_off_flag(field(doc, "handsOff")) {
         out.set("handsOff", Value::Bool(flag))
     }
-    project_models(doc, &mut out)?;
+    project_models(doc, &mut out, true)?;
     project_gpus(doc, &mut out);
     project_memory(doc, &mut out);
     if let Some(v) = string(doc, "version", 32) {
@@ -573,25 +596,25 @@ pub(super) fn lmstudio_status_with(
         Some(data) if !data.iter().all(clean_id) => {
             return Err(Error::value("LM Studio inventory invalid"))
         }
-        Some(data) => data,
+        Some(mut data) => {
+            data.retain(|item| {
+                matches!(field(item, "type"), Value::Null)
+                    || matches!(text(item, "type"), Some("llm" | "vlm"))
+            });
+            data
+        }
         None => read("/v1/models")?.ok_or_else(|| Error::value("/v1/models has no model list"))?,
     };
     let mut models = Vec::new();
     for item in items.iter().take(MAX_MODELS) {
         let (value, inactive) = if lm {
-            if !matches!(field(item, "type"), Value::Null)
-                && !matches!(text(item, "type"), Some("llm" | "vlm"))
-            {
-                continue;
-            }
             (field(item, "state"), "not-loaded")
         } else {
             if !clean_id(item) {
                 continue;
             }
-            let status = field(item, "status");
             (
-                if matches!(status, Value::Object(_)) {
+                if let Some(status) = item.get("status") {
                     field(status, "value")
                 } else {
                     &Value::string("loaded")
@@ -602,15 +625,16 @@ pub(super) fn lmstudio_status_with(
         let state = match value {
             Value::String(s) if s == "loaded" => "loaded",
             Value::String(s) if s == inactive => "inactive",
-            Value::Object(_) => return Err(Error::new("TYPEERROR", "unhashable type: 'dict'")),
-            Value::Array(_) => return Err(Error::new("TYPEERROR", "unhashable type: 'list'")),
+            Value::Object(_) if lm => {
+                return Err(Error::new("TYPEERROR", "unhashable type: 'dict'"))
+            }
+            Value::Array(_) if lm => {
+                return Err(Error::new("TYPEERROR", "unhashable type: 'list'"))
+            }
             _ => "unknown",
         };
         models.push(Value::object(vec![
-            (
-                "id",
-                Value::string(json::text::take(text(item, "id").expect("clean id"), 256)),
-            ),
+            ("id", field(item, "id").clone()),
             ("host", Value::string(host)),
             ("loadedState", Value::string(state)),
         ]));
@@ -619,21 +643,21 @@ pub(super) fn lmstudio_status_with(
     let omitted = items
         .iter()
         .skip(MAX_MODELS)
-        .filter(|item| {
-            if lm {
-                matches!(field(item, "type"), Value::Null)
-                    || matches!(text(item, "type"), Some("llm" | "vlm"))
-            } else {
-                clean_id(item)
-            }
-        })
+        .filter(|item| lm || clean_id(item))
         .count();
     let total = models.len() + omitted;
+    let complete = lm
+        && omitted == 0
+        && models
+            .iter()
+            .all(|m| text(m, "loadedState") != Some("unknown"));
     let stamp = now();
     let mut doc = presence(host, &hostname()?, stamp, Some(models))?;
-    if omitted > 0 {
+    if omitted > 0 || complete {
         doc.set("modelsTotal", Value::integer(total as i128));
-        doc.set("loadedListComplete", Value::Bool(false));
+        doc.set("loadedListComplete", Value::Bool(complete));
     }
-    Ok(doc)
+    let mut published = doc.clone();
+    project_models(&doc, &mut published, false)?;
+    Ok(published)
 }

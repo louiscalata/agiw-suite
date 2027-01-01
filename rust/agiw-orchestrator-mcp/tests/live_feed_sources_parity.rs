@@ -53,7 +53,7 @@ fn probes(wall: f64) -> Probes {
         monotonic: Box::new(|| 0.0),
         alive: Box::new(|pid| pid == Some(42)),
         runner: Box::new(|_| CommandOutcome::TimedOut),
-        reader_blocked: Box::new(|| true),
+        reader_blocked: Box::new(|_| true),
     }
 }
 
@@ -205,7 +205,7 @@ fn check(oracle: &mut Oracle, now: f64, wall: f64) -> Value {
     let calls = Arc::clone(&checks);
     let runs = Arc::clone(&checks);
     let mut probes = probes(wall);
-    probes.reader_blocked = Box::new(move || {
+    probes.reader_blocked = Box::new(move |_| {
         calls.lock().unwrap().push(s("blocked"));
         blocked
     });

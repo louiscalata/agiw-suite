@@ -612,7 +612,10 @@ class Engine:
         path = self._dir / "jobs.jsonl"
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
-            self._lock_stream = (self._dir / "engine.lock").open("a+b")
+            flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            self._lock_stream = open(
+                self._dir / "engine.lock", "a+b", opener=lambda path, mode: os.open(path, mode | flags, 0o666)
+            )
         except OSError:
             self._problem = "The job state directory cannot be opened."
             return
@@ -622,6 +625,10 @@ class Engine:
             self._problem = "Another engine owns this job state directory."
             return
         self._owner = True
+        self._owner_pid = os.getpid()
+        self._check_owner()
+        if not self._owner:
+            return
         raw, problem = _read_journal(path)
         if problem:
             self._problem = problem
@@ -633,6 +640,8 @@ class Engine:
             self._problem = "The job journal cannot be opened for appending."
             return
         self._size = len(raw)
+        # Stage all recovery records before changing the journal.
+        self._recovery = bytearray()
         try:
             if raw and not raw.endswith(b"\n"):
                 # Terminate a line cut short by a crash so later entries stay line-framed.
@@ -651,8 +660,13 @@ class Engine:
                     self._append(job, "interrupted", {"reason": "The engine stopped while the job was running."})
                 elif job["state"] == "queued":
                     self._append(job, "interrupted", {"reason": "The engine stopped before the job started."})
+            recovery, self._recovery = self._recovery, None
+            if recovery:
+                self._write(recovery)
         except Refused:
             pass
+        finally:
+            self._recovery = None
 
     def _repair(self, tail):
         """Supersede an invalid tail left by a crash; the bytes stay in the file."""
@@ -669,6 +683,13 @@ class Engine:
         self._seq, self._prev = entry["seq"], entry["sha256"]
 
     def _write(self, payload):
+        if self._recovery is not None:
+            if self._size + len(self._recovery) + len(payload) > MAX_JOURNAL_BYTES:
+                self._problem = "The job journal exceeds its size limit."
+                raise Refused("journal_unavailable", self._problem)
+            self._recovery.extend(payload)
+            return
+        self._usable()
         try:
             if os.write(self._journal, payload) != len(payload):
                 raise OSError("short write")
@@ -706,22 +727,45 @@ class Engine:
         self._jobs[job_id] = scratch[job_id]
         return scratch[job_id]
 
+    def _check_owner(self):
+        if not self._owner:
+            return
+        try:
+            held = os.fstat(self._lock_stream.fileno())
+            current = (self._dir / "engine.lock").lstat()
+            if self._owner_pid == os.getpid() and stat.S_ISREG(held.st_mode) and os.path.samestat(held, current):
+                return
+        except OSError:
+            pass
+        self._problem = "The job engine lock changed."
+        self.close()
+
+    def _release_lock(self):
+        stream, self._lock_stream = self._lock_stream, None
+        if stream is not None:
+            with stream:
+                # A child between fork and exec still has a copy of the descriptor.
+                if os.name != "nt" and self._owner_pid == os.getpid():
+                    import fcntl
+
+                    fcntl.flock(stream, fcntl.LOCK_UN)
+
     def close(self):
-        """Release the journal and the directory lock. A running job is not stopped."""
+        """Refuse new work. Keep the directory locked until any runner returns."""
         with self._lock:
+            self._owner = False
+            self._problem = self._problem or "The engine is closed."
             if self._journal is not None:
                 os.close(self._journal)
                 self._journal = None
-            if self._lock_stream is not None:
-                self._lock_stream.close()
-                self._lock_stream = None
-            self._owner = False
-            self._problem = self._problem or "The engine is closed."
+            if not self._run_lock.locked():
+                self._release_lock()
 
     # -- reading; nothing here writes or starts anything
 
     def status(self):
         with self._lock:
+            self._check_owner()
             if self._problem:
                 return {
                     "status": "unknown",
@@ -807,6 +851,7 @@ class Engine:
     # -- refusals shared by submit, resume and start
 
     def _usable(self):
+        self._check_owner()
         if self._problem:
             raise Refused("journal_unavailable" if self._owner else "not_owner", self._problem)
 
@@ -986,6 +1031,7 @@ class Engine:
                 output = self._dir / "runs" / job_id
                 job = self._append(job, "running", {"cancel_requested": False})
                 started = Fraction(str(self._clock()))
+                self._usable()
                 self._progress[job_id] = {"completed": 0, "planned": None}
 
             def should_stop():
@@ -1026,10 +1072,14 @@ class Engine:
                 raise
             with self._lock:
                 self._progress.pop(job_id, None)
+                self._usable()
                 job = self._jobs[job_id]
                 return _view(self._finish(job, record, failure, stopped, should_stop()))
         finally:
-            self._run_lock.release()
+            with self._lock:
+                self._run_lock.release()
+                if not self._owner:
+                    self._release_lock()
 
     def _finish(self, job, record, failure, stopped, stop):
         if job["cancel_requested"]:
@@ -1066,6 +1116,7 @@ class Engine:
             return self._append(
                 job, "failed", {"reason": "The check is incomplete; the checkpoint is kept.", "result": result}
             )
+        self._usable()
         try:
             self._sink(copy.deepcopy(record))
         except Exception:

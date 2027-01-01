@@ -421,3 +421,22 @@ fn bounded_share_reads_permission_fallback_and_repeat_scans() {
     let second = agiw_posix_sys::peer_feed::entries(&folder, 10).unwrap();
     assert_eq!(first, second);
 }
+
+#[test]
+fn panic_after_reader_timeout_releases_flight() {
+    let reader = HostShareReader::new();
+    let (release, wait) = mpsc::channel();
+    let err = reader
+        .read_with(0., Duration::ZERO, move |_| {
+            wait.recv_timeout(WAIT).unwrap();
+            panic!("late reader");
+        })
+        .unwrap_err();
+    assert_eq!(err, FeedError::unavailable("timeout"));
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while reader.read_with(0., WAIT, |_| Ok(vec![])).is_err() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}

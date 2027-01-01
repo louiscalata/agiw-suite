@@ -41862,7 +41862,7 @@
             "observedAt": "2026-11-16T12:00:00Z",
             "models": [
               {
-                "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+                "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
                 "loadedState": "loaded"
               }
             ],
@@ -42007,7 +42007,7 @@
             "observedAt": "2026-11-16T12:00:00Z",
             "models": [
               {
-                "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+                "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
                 "loadedState": "loaded"
               }
             ],
@@ -42152,7 +42152,7 @@
             "observedAt": "2026-11-16T12:00:00Z",
             "models": [
               {
-                "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+                "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
                 "loadedState": "loaded"
               }
             ],
@@ -66181,179 +66181,10 @@
       },
       "expected": {
         "outcome": {
-          "raised": {
-            "type": "TypeError",
-            "args": {
-              "$golden": "tuple",
-              "items": [
-                "'NoneType' object is not subscriptable"
-              ]
-            }
-          }
-        },
-        "trace": [
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "hands_off_flag",
-            null
-          ]
-        ],
-        "input_after": {
-          "observedAt": "2026-11-16T12:00:00Z",
-          "models": [
-            {
-              "id": null,
-              "loadedState": "loaded"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "model_id_int",
-      "doc": {
-        "observedAt": "2026-11-16T12:00:00Z",
-        "models": [
-          {
-            "id": 1,
-            "loadedState": "loaded"
-          }
-        ]
-      },
-      "expected": {
-        "outcome": {
-          "raised": {
-            "type": "TypeError",
-            "args": {
-              "$golden": "tuple",
-              "items": [
-                "'int' object is not subscriptable"
-              ]
-            }
-          }
-        },
-        "trace": [
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "hands_off_flag",
-            null
-          ]
-        ],
-        "input_after": {
-          "observedAt": "2026-11-16T12:00:00Z",
-          "models": [
-            {
-              "id": 1,
-              "loadedState": "loaded"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "name": "model_id_empty",
-      "doc": {
-        "observedAt": "2026-11-16T12:00:00Z",
-        "models": [
-          {
-            "id": "",
-            "loadedState": "loaded"
-          }
-        ]
-      },
-      "expected": {
-        "outcome": {
           "returned": {
             "schemaVersion": 1,
             "observedAt": "2026-11-16T12:00:00Z",
-            "models": [
-              {
-                "id": "",
-                "loadedState": "loaded"
-              }
-            ],
+            "models": [],
             "gpus": [],
             "memory": {}
           }
@@ -66409,6 +66240,70 @@
             "_scalar",
             null,
             "str",
+            16
+          ],
+          [
+            "_scalar",
+            null,
+            "float",
+            16
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            32
+          ]
+        ],
+        "input_after": {
+          "observedAt": "2026-11-16T12:00:00Z",
+          "models": [
+            {
+              "id": null,
+              "loadedState": "loaded"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "model_id_int",
+      "doc": {
+        "observedAt": "2026-11-16T12:00:00Z",
+        "models": [
+          {
+            "id": 1,
+            "loadedState": "loaded"
+          }
+        ]
+      },
+      "expected": {
+        "outcome": {
+          "returned": {
+            "schemaVersion": 1,
+            "observedAt": "2026-11-16T12:00:00Z",
+            "models": [],
+            "gpus": [],
+            "memory": {}
+          }
+        },
+        "trace": [
+          [
+            "_scalar",
+            null,
+            "str",
+            64
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            64
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
             64
           ],
           [
@@ -66436,16 +66331,106 @@
             128
           ],
           [
+            "hands_off_flag",
+            null
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            16
+          ],
+          [
             "_scalar",
             null,
             "float",
-            128
+            16
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            32
+          ]
+        ],
+        "input_after": {
+          "observedAt": "2026-11-16T12:00:00Z",
+          "models": [
+            {
+              "id": 1,
+              "loadedState": "loaded"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "model_id_empty",
+      "doc": {
+        "observedAt": "2026-11-16T12:00:00Z",
+        "models": [
+          {
+            "id": "",
+            "loadedState": "loaded"
+          }
+        ]
+      },
+      "expected": {
+        "outcome": {
+          "returned": {
+            "schemaVersion": 1,
+            "observedAt": "2026-11-16T12:00:00Z",
+            "models": [],
+            "gpus": [],
+            "memory": {}
+          }
+        },
+        "trace": [
+          [
+            "_scalar",
+            null,
+            "str",
+            64
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            64
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            64
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            64
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            64
+          ],
+          [
+            "_scalar",
+            null,
+            "str",
+            64
           ],
           [
             "_scalar",
             null,
             "float",
             128
+          ],
+          [
+            "hands_off_flag",
+            null
           ],
           [
             "_scalar",
@@ -66496,15 +66481,7 @@
           "returned": {
             "schemaVersion": 1,
             "observedAt": "2026-11-16T12:00:00Z",
-            "models": [
-              {
-                "id": [
-                  1,
-                  2
-                ],
-                "loadedState": "loaded"
-              }
-            ],
+            "models": [],
             "gpus": [],
             "memory": {}
           }
@@ -66555,48 +66532,6 @@
           [
             "hands_off_flag",
             null
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
           ],
           [
             "_scalar",
@@ -66653,18 +66588,7 @@
           "returned": {
             "schemaVersion": 1,
             "observedAt": "2026-11-16T12:00:00Z",
-            "models": [
-              {
-                "id": {
-                  "$golden": "tuple",
-                  "items": [
-                    1,
-                    2
-                  ]
-                },
-                "loadedState": "loaded"
-              }
-            ],
+            "models": [],
             "gpus": [],
             "memory": {}
           }
@@ -66715,48 +66639,6 @@
           [
             "hands_off_flag",
             null
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
           ],
           [
             "_scalar",
@@ -66813,15 +66695,7 @@
           "returned": {
             "schemaVersion": 1,
             "observedAt": "2026-11-16T12:00:00Z",
-            "models": [
-              {
-                "id": {
-                  "$golden": "bytes",
-                  "hex": "616263"
-                },
-                "loadedState": "loaded"
-              }
-            ],
+            "models": [],
             "gpus": [],
             "memory": {}
           }
@@ -66872,48 +66746,6 @@
           [
             "hands_off_flag",
             null
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
           ],
           [
             "_scalar",
@@ -66964,12 +66796,7 @@
           "returned": {
             "schemaVersion": 1,
             "observedAt": "2026-11-16T12:00:00Z",
-            "models": [
-              {
-                "id": "a\nb",
-                "loadedState": "loaded"
-              }
-            ],
+            "models": [],
             "gpus": [],
             "memory": {}
           }
@@ -67020,48 +66847,6 @@
           [
             "hands_off_flag",
             null
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "str",
-            64
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
-          ],
-          [
-            "_scalar",
-            null,
-            "float",
-            128
           ],
           [
             "_scalar",

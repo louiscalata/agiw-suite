@@ -42,7 +42,9 @@ class StatusDeadlineSecurity(unittest.TestCase):
             result = pl.LinkHandler.__new__(pl.LinkHandler)
             result.server = server
             ts, nonce = str(time.time()), pl.secrets.token_hex(16)
-            signed = "\n".join(("GET", pl.PREFIX + "/status", "paired", link.node, ts, nonce)).encode()
+            result.connection = mock.Mock()
+            result.connection.getsockname.return_value = ("192.168.1.1", 8768)
+            signed = pl._status_request("paired", link.node, ts, nonce, "192.168.1.1", 8768)
             result.headers = {
                 "X-Agiw-Node": "paired",
                 "X-Agiw-Ts": ts,
@@ -226,6 +228,93 @@ class PairingRevocationSecurity(unittest.TestCase):
             self.link = pl.PeerLink(
                 Path(__file__).parent / "unused-test-state", "mac", "mac", lambda: {}, clock=lambda: 100.0
             )
+
+    def test_non_string_invites(self):
+        for method in (self.link.on_start, self.link.on_finish):
+            for invite in ([], {}, None, False, 1, "absent"):
+                with self.subTest(method=method.__name__, invite=invite):
+                    self.assertEqual(method({"invite": invite}), (404, {"error": "no such invite"}))
+        self.completed_pairing()
+
+    def test_model_publication(self):
+        doc = {"schemaVersion": 1, "host": "mac", "observedAt": pl._iso(time.time()), "modelsTotal": 2}
+        self.link.status_provider = lambda: doc
+        doc.update(modelsComplete=True, loadedListComplete=True, health="ok")
+        for first, second, names in (
+            ("/Users/example/models/m.gguf", "other", ["m", "other"]),
+            (r"C:\Users\example\models\m.gguf", "other", ["m", "other"]),
+            ("org/model:tag", "other", ["org/model:tag", "other"]),
+            ("qwen/q3", "qwen/q3", ["qwen/q3", "qwen/q3"]),
+            ("unknown", "unknown", ["unknown", "unknown"]),
+            ("/tmp/other.gguf", "/var/other.gguf", ["other", "other"]),
+            ("/home/example", "other", [None, "other"]),
+            ("/home/example", "/Users/example", [None, None]),
+        ):
+            with self.subTest(first=first, second=second):
+                doc["models"] = [
+                    {"id": first, "lane": "fast", "loadedState": "loaded"},
+                    {"id": second, "lane": "deep", "loadedState": "inactive"},
+                ]
+                result = self.link._bounded_self_status()
+                expected = [dict(row, id=name) for row, name in zip(doc["models"], names) if name is not None]
+                self.assertEqual(result["models"], expected)
+                self.assertEqual(result["health"], "ok")
+                self.assertEqual(result["modelsTotal"], 2)
+                complete = len(expected) == 2 and (first == second or names[0] != names[1])
+                self.assertIs(result["modelsComplete"], complete)
+                self.assertIs(result["loadedListComplete"], complete)
+
+    def test_status_destination(self):
+        key = b"k" * 32
+        self.link.trusted = lambda: {REMOTE: {"key": key}}
+        self.link.status_provider = lambda: {
+            "schemaVersion": 1,
+            "host": "mac",
+            "observedAt": pl._iso(time.time()),
+            "models": [],
+        }
+
+        def dispatch(headers, local):
+            handler = pl.LinkHandler.__new__(pl.LinkHandler)
+            handler.server = SimpleNamespace(link=self.link)
+            handler.connection = mock.Mock()
+            handler.connection.getsockname.return_value = local
+            handler.headers = headers
+            handler._send = mock.Mock()
+            handler._status()
+            return handler._send.call_args.args
+
+        def transport(address, port, method, path, headers, body, limit):
+            headers["Host"] = f"{address}:{port}"
+            local = ("10.0.0.1", 8768)
+            self.assertEqual(dispatch(headers, ("10.0.0.2", 8768)), (403,))
+            self.assertEqual(dispatch(headers, ("10.0.0.1", 8769)), (403,))
+            ts, nonce = headers["X-Agiw-Ts"], headers["X-Agiw-Nonce"]
+            old = "\n".join((method, path, REMOTE, LOCAL, ts, nonce)).encode()
+            legacy = hmac.new(pl.Subkeys(key).request, old, hashlib.sha256).hexdigest()
+            self.assertEqual(dispatch({**headers, "X-Agiw-Sig": legacy}, local), (403,))
+            if address == local[0]:
+                local = ("::ffff:10.0.0.1", 8768, 0, 0)
+            code, data, reply = dispatch(headers, local)
+            self.assertEqual(dispatch(headers, local), (403,))
+            return code, {k.lower(): v for k, v in reply.items()}, data
+
+        with mock.patch.object(pl, "_http", transport):
+            for address in ("10.0.0.1", "::ffff:10.0.0.1"):
+                result = pl.fetch_status(key, REMOTE, address, 8768, LOCAL, "mac", time.time())
+                self.assertEqual(result["host"], "mac")
+
+    def test_refused_status_clears_previous_reading(self):
+        self.store.pin(REMOTE, "pc", "windows", b"k" * 32)
+        self.store.quarantined, self.store.unreadable = [], set()
+        self.link.handle_datagram(pl.make_hello(REMOTE, "windows", "pc", 8768, 0), "10.0.0.1")
+        self.link._live[REMOTE] = {"statusAt": self.link.clock(), "status": {"models": []}}
+        with mock.patch.object(pl, "_http", return_value=(403, {}, b"")):
+            self.link.poll_once()
+        peer = self.link.snapshot()["peers"][0]
+        self.assertIn("403", peer["error"])
+        self.assertIsNone(peer["status"])
+        self.assertNotEqual(peer["state"], "connected")
 
     def completed_pairing(self):
         invite = "b" * 32

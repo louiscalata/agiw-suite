@@ -19,6 +19,7 @@ import signal
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 DEFAULT_FORWARDS = ()
@@ -28,6 +29,10 @@ _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}\Z")
 
 def _port(value):
     return type(value) is int and 1 <= value <= 65535
+
+
+def _user(value):
+    return isinstance(value, str) and not value.startswith("-") and _NAME.fullmatch(value) is not None
 
 
 def _identity(value):
@@ -52,6 +57,8 @@ def _forwards(value):
             raise ValueError("forwards")
         if not _port(item.get("localPort")) or not _port(item.get("remotePort")):
             raise ValueError("forwards")
+        if any(row["localPort"] == item["localPort"] or row["name"] == name for row in rows):
+            raise ValueError("forwards")
         lane = item.get("id")
         if lane is not None and (not isinstance(lane, str) or not _NAME.fullmatch(lane.replace(":", ""))):
             raise ValueError("forwards")
@@ -71,7 +78,7 @@ def _apply(config, parsed):
     if set(parsed) - {"user", "host", "identityFile", "forwards"}:
         raise ValueError("config")
     if "user" in parsed:
-        if not isinstance(parsed["user"], str) or not _NAME.fullmatch(parsed["user"]):
+        if not _user(parsed["user"]):
             raise ValueError("user")
         config["user"] = parsed["user"]
     if "host" in parsed:
@@ -117,7 +124,7 @@ def load_config(path=None, environ=None):
         if env.get(name):
             config[key] = env[name]
     try:
-        if config["user"] is not None and not _NAME.fullmatch(config["user"]):
+        if config["user"] is not None and not _user(config["user"]):
             raise ValueError("user")
         if config["host"] is not None and not _HOST.fullmatch(config["host"]):
             raise ValueError("host")
@@ -130,8 +137,12 @@ def load_config(path=None, environ=None):
     return config
 
 
+def _invalid(config):
+    return config.get("error") or (config.get("user") or "").startswith("-")
+
+
 def runnable(config):
-    return not config.get("error") and bool(
+    return not _invalid(config) and bool(
         config.get("user") and config.get("host") and config.get("identityFile") and config.get("forwards")
     )
 
@@ -184,7 +195,7 @@ def describe(config, accepts):
     listeners are ``tunnel_down`` (not a claim that a model server is down) and
     open listeners are ``forwarded`` (not a claim that SSH or the PC answers).
     """
-    if config.get("error"):
+    if _invalid(config):
         return {"state": "down", "reason": "config_invalid", "detail": "PC tunnel config is invalid.", "forwards": []}
     if not config.get("user") or not config.get("host"):
         return {
@@ -260,7 +271,7 @@ def targets(config, accepts):
 
 def supervise(config, stop, spawn=subprocess.Popen, pause=2.0):
     """Run ``ssh -N`` until ``stop`` is set. Does not start without user, host and an identity file."""
-    if config.get("error"):
+    if _invalid(config):
         return {"state": "down", "reason": "config_invalid"}
     if not config.get("user") or not config.get("host"):
         return {"state": "down", "reason": "host_unconfigured"}
@@ -269,8 +280,10 @@ def supervise(config, stop, spawn=subprocess.Popen, pause=2.0):
     if not config.get("identityFile"):
         return {"state": "down", "reason": "identity_missing"}
     argv = ssh_command(config)
+    delay = pause
     while not stop.is_set():
         proc = spawn(argv)
+        started = time.monotonic()
         while not stop.is_set() and proc.poll() is None:
             stop.wait(0.5)
         if stop.is_set():
@@ -280,8 +293,12 @@ def supervise(config, stop, spawn=subprocess.Popen, pause=2.0):
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
             break
-        stop.wait(pause)
+        if time.monotonic() - started >= 60:
+            delay = pause
+        stop.wait(delay)
+        delay = min(delay * 2, 60.0)
     return {"state": "stopped", "reason": "supervisor_stopped"}
 
 

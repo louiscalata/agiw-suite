@@ -1,6 +1,7 @@
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -313,6 +314,8 @@ class SuiteMonitorTests(unittest.TestCase):
                 "\n".join(
                     [
                         json.dumps({"lane": "unknown"}),
+                        json.dumps({"lane": "jev", "at": "99", "task": "x" * 65536, "outcome": "ok"}),
+                        json.dumps({"lane": "jev", "at": "01", "task": "after", "outcome": "ok"}),
                         json.dumps({"lane": "jev", "at": 3, "task": "t", "outcome": "ok"}),
                         "[]",
                     ]
@@ -326,8 +329,9 @@ class SuiteMonitorTests(unittest.TestCase):
                 mock.patch.object(suite_monitor, "collect_frontier_lanes", return_value=([], [], [])),
             ):
                 result = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": str(path)})
-        self.assertEqual(result["pipeline"]["routes"], [])
-        self.assertEqual(len(result["errors"]), 3)
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(result["errors"][0]["count"], 4)
+        self.assertEqual([row["task"] for row in result["pipeline"]["routes"]], ["after"])
 
     def test_cache_is_stamped_when_collection_finishes(self):
         clock = {"now": 100.0}
@@ -390,6 +394,36 @@ class SuiteMonitorTests(unittest.TestCase):
             all(lane["state"] == "unknown" and lane["reason"] == "collector timed out" for lane in result["lanes"])
         )
         self.assertEqual({item["lane"] for item in result["errors"]}, {"claude-code", "frontier"})
+
+    def test_cancelled_collector_releases_its_slot(self):
+        import suite_lanes_frontier
+
+        calls = []
+
+        def cooperative(*_args, **_kwargs):
+            calls.append(1)
+            while not suite_lanes_frontier.collect_cancelled():
+                threading.Event().wait(0.01)
+            return [], [], []
+
+        with (
+            mock.patch.object(suite_monitor.suite_lanes_local, "collect_local_lanes", return_value=[]),
+            mock.patch.object(suite_monitor, "collect_tool_lanes", side_effect=cooperative),
+            mock.patch.object(suite_monitor, "collect_frontier_lanes", side_effect=cooperative),
+            mock.patch.object(suite_monitor, "_COLLECT_TIMEOUT_SECONDS", 0.05),
+        ):
+            first = suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": "/nonexistent"})
+            self.assertEqual({item["lane"] for item in first["errors"]}, {"claude-code", "frontier"})
+            deadline = time.monotonic() + 1.0
+            while any(lock.locked() for lock in suite_monitor._COLLECTING) and time.monotonic() < deadline:
+                threading.Event().wait(0.01)
+            self.assertFalse(any(lock.locked() for lock in suite_monitor._COLLECTING))
+            suite_monitor.collect_suite("2026-11-30T20:00:00Z", {"routes_ledger": "/nonexistent"})
+            deadline = time.monotonic() + 1.0
+            while any(lock.locked() for lock in suite_monitor._COLLECTING) and time.monotonic() < deadline:
+                threading.Event().wait(0.01)
+            self.assertFalse(any(lock.locked() for lock in suite_monitor._COLLECTING))
+        self.assertGreaterEqual(len(calls), 4)
 
     def test_route_write_oserror_returns_one_and_mentions_exception_class(self):
         with tempfile.TemporaryDirectory() as tmp:

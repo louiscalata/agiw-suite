@@ -463,7 +463,7 @@ impl Script {
             monotonic: Box::new(|| 0.75),
             alive: Box::new(|_| false),
             runner: Box::new(|_| CommandOutcome::TimedOut),
-            reader_blocked: Box::new(|| true),
+            reader_blocked: Box::new(|_| true),
         };
         LiveFeedSources::with_probes(
             roots,

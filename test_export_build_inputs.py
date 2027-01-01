@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 _SPEC = importlib.util.spec_from_file_location("export_build_inputs", ROOT / "scripts" / "export-build-inputs.py")
@@ -16,6 +17,53 @@ _SPEC.loader.exec_module(EXPORT)
 
 
 class ExportBuildInputs(unittest.TestCase):
+    def test_staged_manifest_link_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "out"
+            sentinel = Path(folder) / "sentinel"
+            sentinel.write_bytes(b"keep")
+            original = EXPORT.regular_file
+
+            def insert_link(path):
+                original(path)
+                stage = next(dest.parent.glob(".out.*"))
+                link = stage / "manifest.sha256"
+                if not link.is_symlink():
+                    link.symlink_to(sentinel)
+
+            with (
+                patch.object(sys, "argv", ["export", str(dest)]),
+                patch.object(EXPORT, "git_text", return_value="abc"),
+                patch.object(EXPORT, "regular_file", insert_link),
+            ):
+                with self.assertRaises((OSError, SystemExit)):
+                    EXPORT.main()
+            self.assertEqual(sentinel.read_bytes(), b"keep")
+            self.assertFalse(dest.exists())
+
+    def test_publication_never_replaces_an_empty_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "out"
+            original = Path.exists
+            created = []
+
+            def late_directory(path):
+                exists = original(path)
+                if path == dest and list(dest.parent.glob(".out.*")) and not exists:
+                    dest.mkdir()
+                    created.append(dest.stat().st_ino)
+                return exists
+
+            with (
+                patch.object(sys, "argv", ["export", str(dest)]),
+                patch.object(EXPORT, "git_text", return_value="abc"),
+                patch.object(Path, "exists", late_directory),
+            ):
+                with self.assertRaisesRegex(SystemExit, "Refusing to replace"):
+                    EXPORT.main()
+            self.assertEqual(created, [dest.stat().st_ino])
+            self.assertEqual(list(dest.iterdir()), [])
+
     def test_mac_web_holds_every_sync_web_source(self):
         script = (ROOT / "wrapper-patch" / "sync-web.sh").read_text(encoding="utf-8")
         block = re.search(r"^SOURCES=\((.*?)\)", script, re.S | re.M)

@@ -153,6 +153,47 @@ test('no fallback without opt-in, on other statuses, or when the fallback is als
   }
 });
 
+test('a failed fallback records the second HTTP status and keeps the first', async () => {
+  const bodies = [], receipt = {};
+  const error = await chatCompletion({port: 1, path: '/p', payload: schemaPayload(), timeoutMs: 5000, receipt, allowFallback: true,
+    request: fakeRequest([[400, {error: 'schema'}], [503, {error: 'unavailable'}]], bodies)}).then(() => {
+    throw new Error('expected HTTP_REFUSED');
+  }, (caught) => caught);
+  assert.equal(error.httpStatus, 503);
+  assert.equal(receipt.httpStatus, 503);
+  assert.equal(receipt.fallbackHttpStatus, 400);
+  assert.equal(receipt.attempts, 2);
+});
+
+test('a fallback that fails without an HTTP status does not keep the first status', async () => {
+  const receipt = {};
+  let calls = 0;
+  const request = (_opts, onResponse) => {
+    const req = new EventEmitter();
+    req.end = () => {
+      calls += 1;
+      if (calls === 1) {
+        const res = new EventEmitter();
+        res.statusCode = 400;
+        onResponse(res);
+        res.emit('data', JSON.stringify({error: 'schema'}));
+        res.emit('end');
+        return;
+      }
+      req.emit('error', Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'}));
+    };
+    return req;
+  };
+  const error = await chatCompletion({port: 1, path: '/p', payload: schemaPayload(), timeoutMs: 5000, receipt, allowFallback: true, request}).then(() => {
+    throw new Error('expected ECONNRESET');
+  }, (caught) => caught);
+  assert.equal(error.code, 'ECONNRESET');
+  assert.equal(error.httpStatus, undefined);
+  assert.equal(receipt.httpStatus, null);
+  assert.equal(receipt.fallbackHttpStatus, 400);
+  assert.equal(receipt.attempts, 2);
+});
+
 function splitCafe(text) {
   const payload = Buffer.from(text, 'utf8');
   const at = payload.indexOf(0xc3);

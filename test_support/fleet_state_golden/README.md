@@ -6,8 +6,13 @@ pins are stored in `cases.json` and checked when the test modules load.
 Those pins identify the capture; they allow a later implementation to change
 its source bytes while preserving observable behavior.
 
-Each expectation comes from running the pinned production files. The two
-test modules compare complete returned projections or escaping exceptions,
+The pinned files produced the original expectations. Six cases now expect
+null loaded and busy counts for expired local and peer reports, an explicit
+stale reason, a missing or future timestamp, or an invalid expiry. Regenerating
+the original capture will show these twelve fields and the description in
+the diff.
+
+The two test modules compare complete returned projections or escaping exceptions,
 ordered calls through real helpers, inputs after execution and shared mutable
 input/output paths. Canonical JSON distinguishes Booleans, integers and
 floats. Reserved `$float` and `$tuple` envelopes represent nonfinite numbers
@@ -41,7 +46,7 @@ separate output and compare it with the corpus:
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -B test_support/fleet_state_golden/generate.py \
   --repo . --output "$TMPDIR/fleet-cases.json"
-cmp test_support/fleet_state_golden/cases.json "$TMPDIR/fleet-cases.json"
+diff -u "$TMPDIR/fleet-cases.json" test_support/fleet_state_golden/cases.json
 python3 -B -m unittest test_fleet_state_golden test_fleet_state_golden_protocol -q
 ```
 

@@ -10,6 +10,8 @@ CLOCK_SKEW_SECONDS = 1.0  # matches the browser run-evidence views; never extend
 FRESH_SECONDS = {"mac": 3.0, "windows": 30.0, "linux": 30.0}
 # Shared presence readers tolerate at most this much clock lead, in seconds.
 PEER_FUTURE_SKEW = 2.0
+PEER_FRESH_SECONDS = 30.0
+PEER_SLOT_SECONDS = 5.0 + 10.0  # Windows activity window plus one publication interval
 TRUST_LEVELS = {"local", "authenticated", "share-reported", "unverified"}
 UNKNOWN_REASONS = frozenset({
     "not_observed", "unavailable", "timeout", "refused", "non_json", "oversize",
@@ -63,6 +65,23 @@ def observation_age(report, now):
     return age if finite_number(age) else None
 
 
+def slot_current(row, now):
+    if "slotObservedUnix" not in row:
+        return True
+    at = row["slotObservedUnix"]
+    return (finite_number(at) and at >= 0 and finite_number(now)
+            and at - PEER_FUTURE_SKEW <= now <= at + PEER_SLOT_SECONDS)
+
+
+def _busy_count(row, loaded, now):
+    if all(model.get("activity") in ("idle", "busy", "generating") and slot_current(model, now)
+           for model in loaded):
+        times = [m["slotObservedUnix"] for m in loaded if "slotObservedUnix" in m]
+        if times:
+            row["slotObservedUnix"] = min(times)
+        row["busyCount"] = sum(model["activity"] in ("busy", "generating") for model in loaded)
+
+
 def machine_summary(host, platform, report=None, *, now, trust="unverified", reason=None, fresh_seconds=None):
     """A validated feed's state and counts. Only positive, attributed evidence permits down.
 
@@ -91,6 +110,8 @@ def machine_summary(host, platform, report=None, *, now, trust="unverified", rea
         row["reasonCode"] = "stale"
     elif trust == "unverified" or (platform != "windows" and trust == "share-reported"):
         row["reasonCode"] = "untrusted"
+    elif platform == "windows" and report.get("health") == "unknown":
+        row["reasonCode"] = "not_observed"
     elif report.get("health") not in ("ok", "degraded", "down"):
         row["reasonCode"] = "schema_invalid"
     else:
@@ -113,8 +134,7 @@ def machine_summary(host, platform, report=None, *, now, trust="unverified", rea
             row["modelsComplete"] = True
             loaded = [model for model in models if model["loadedState"] == "loaded"]
             row["loadedCount"] = len(loaded)
-            if all(model.get("activity") in ("idle", "busy", "generating") for model in loaded):
-                row["busyCount"] = sum(model["activity"] in ("busy", "generating") for model in loaded)
+            _busy_count(row, loaded, now)
     return row
 
 
@@ -197,7 +217,8 @@ def machines_summary(snapshot, peers):
         report = feed if feed is not None else {"ageSeconds": source.get("ageSeconds"),
                                                "observedAt": source.get("observedAt")}
         row = machine_summary(host, platform, report, now=snapshot["sampledAt"],
-                              trust=source.get("trust", "unverified"), reason=reason)
+                              trust=source.get("trust", "unverified"), reason=reason,
+                              fresh_seconds=PEER_FRESH_SECONDS)
         row["id"] = identity
         for key in ("label", "reportedHost", "diagnostics", "diagnosticsTruncated"):
             if key in source:
@@ -222,5 +243,7 @@ def expire_machines(rows, now):
             row.update(state="unknown", reasonCode=reason, modelsComplete=False, loadedCount=None,
                        busyCount=None, promptTokensPerSecond=None, generationTokensPerSecond=None,
                        handsOff=None)
+        if not slot_current(row, now):
+            row["busyCount"] = None
         row["ageSeconds"] = max(0.0, age) if age is not None else None
     return rows

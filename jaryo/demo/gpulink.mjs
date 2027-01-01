@@ -175,14 +175,19 @@ export function mountGpuLink(root = document.querySelector('[data-gpulink]')) {
   });
   let swipeStart = null;
   root.addEventListener('pointerdown', (event) => {
+    swipeStart = null;
     const item = event.target.closest('[data-gl-note]');
-    if (item) swipeStart = { item, x: event.clientX, y: event.clientY };
+    if (item) swipeStart = { item, x: event.clientX, y: event.clientY, pointerId: event.pointerId };
   });
   root.addEventListener('pointerup', (event) => {
-    if (!swipeStart) return;
+    if (!swipeStart || event.pointerId !== swipeStart.pointerId) return;
     const dx = event.clientX - swipeStart.x;
     const dy = Math.abs(event.clientY - swipeStart.y);
     if (dx < -48 && dy < 36) swipeStart.item.querySelector('[data-gl-delete]')?.click();
+    swipeStart = null;
+  });
+  root.addEventListener('pointercancel', (event) => {
+    if (!swipeStart || event.pointerId !== swipeStart.pointerId) return;
     swipeStart = null;
   });
   root.addEventListener('keydown', (event) => {

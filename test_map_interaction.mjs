@@ -137,19 +137,19 @@ function page({tabs = true} = {}) {
   };
   class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; this.bubbles = init.bubbles === true; } }
   let listener;
-  const state = (inference, error = null) => ({inference, inferenceStatus: {error}});
+  const state = (inference, error = null, fresh = true) => ({inference, inferenceStatus: {error, fresh}});
   const store = {subscribe(callback) { listener = callback; callback(state(null)); return () => {}; }, start() {}};
   const monitorContext = vm.createContext({Date: Clock, console, window, document: doc, CustomEvent, ...fleet,
     getMonitorStore: () => store});
   vm.runInContext(strip(read('./web/monitor.mjs')), monitorContext);
   if (tabs) {
     const tabsContext = vm.createContext({console, window, document: doc, CustomEvent, MouseEvent: CustomEvent,
-      location: {search: ''}, ...mapTabs, appendEvidence() {}});
+      location: {search: ''}, ...mapTabs, appendEvidence(host, evidence) { host.evidence = evidence; }});
     vm.runInContext(strip(read('./web/monitor-map.mjs')), tabsContext);
   }
   const $ = id => doc.querySelector(`#${id}`);
   return {doc, window, $, monitorContext,
-    publish(inference, error) { listener(state(inference, error)); },
+    publish(inference, error, fresh) { listener(state(inference, error, fresh)); },
     tab: id => $('monitorTabs').children.find(item => item.dataset.monitor === id),
     groups: () => $('map').children.filter(item => item.tagName === 'g'),
     lines: () => $('map').children.filter(item => item.tagName === 'line'),
@@ -469,6 +469,45 @@ test('Pause display updates sets aria-pressed, shows the captured time and stops
   const fast = view.groups().find(group => group.dataset.id === 'registry:pc:fast');
   assert.deepEqual(classes(fast).slice(0, 2), ['node', 'down']);
   assert.match(view.$('mapAnnounce').textContent, /PC fast: ENDPOINT ANSWERING to ENDPOINT UNAVAILABLE/);
+});
+
+test('the ledger, evidence and tabs distinguish an old sample from a disconnected feed', () => {
+  const view = page(), ledger = view.$('mapLedger');
+  const map = sample(undefined, {observedAt: new Date(NOW).toISOString(), tunnel: {state: 'up'}});
+  const heading = () => ledger.querySelector('.j-eyebrow').textContent;
+  view.publish(map);
+  assert.equal(heading(), 'LIVE MAP');
+  for (const [age, fresh] of [[0, false], [40000, true]]) {
+    Clock.at = NOW + age;
+    view.publish(map, null, fresh);
+    assert.equal(heading(), 'STALE MAP');
+    assert.equal(ledger.evidence.badges.process, 'STALE');
+    assert.equal(ledger.evidence.badges.lane, 'Not measured');
+    assert.equal(view.tab('all').querySelector('.j-word').textContent, 'STALE');
+    assert.equal(view.tab('mac:lmstudio').querySelector('.j-word').textContent, 'STALE');
+    assert.match(view.$('tunnel').textContent, /stale/i);
+    view.tab('mac').click();
+    assert.equal(heading(), 'STALE MAP');
+  }
+  view.publish(map, {code: 'request_failed'}, false);
+  assert.equal(heading(), 'DISCONNECTED');
+  assert.equal(ledger.evidence.badges.process, 'DISCONNECTED');
+  assert.equal(view.tab('all').querySelector('.j-word').textContent, 'DISCONNECTED');
+  view.publish(sample(undefined, {observedAt: new Date(Clock.at).toISOString()}));
+  assert.equal(heading(), 'LIVE MAP');
+  assert.equal(ledger.evidence.badges.process, 'SAMPLE');
+});
+
+test('an inference feed error draws retained answering facts as disconnected', () => {
+  const view = page();
+  view.publish(sample());
+  const fast = view.groups().find(group => group.dataset.id === 'registry:pc:fast');
+  assert.match(fast.textContent, /ENDPOINT ANSWERING/);
+  view.publish(sample(), {code: 'request_failed'});
+  assert.equal(view.$('tunnel').textContent, 'Monitor feed unavailable');
+  const held = view.groups().find(group => group.dataset.id === 'registry:pc:fast');
+  assert.match(held.textContent, /DISCONNECTED/);
+  assert.doesNotMatch(held.textContent, /ENDPOINT ANSWERING/);
 });
 
 test('state transitions are announced once per update in one batch; ages and the first sample are not', () => {

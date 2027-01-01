@@ -97,7 +97,7 @@ struct ComponentsScreen: View {
     private func jevValue(_ page: JevPage) -> some View {
         VStack(alignment: .leading, spacing: Jaryo.gap) {
             StatusLabel(title: jevWord(page.state), detail: reported(page.message))
-            LedgerRow(label: "Configuration", value: page.configured ? "Configured" : "Unconfigured")
+            LedgerRow(label: "Configuration", value: page.configurationLabel)
             jevActions(page)
         }
     }

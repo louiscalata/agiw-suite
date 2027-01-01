@@ -39,6 +39,12 @@ test('an opaque border that differs from the sibling is a mark', () => {
   assert.equal(selectionIsMarked(selected, sibling, {}), true);
 });
 
+test('a zero-width Highlight border is not a selection mark', () => {
+  const selected = box({ borderTopWidth: '0px', borderTopColor: 'rgb(1, 2, 3)', borderBottomWidth: '0px' });
+  const sibling = box({ borderTopWidth: '0px', borderTopColor: 'rgb(0, 0, 0)', borderBottomWidth: '0px' });
+  assert.equal(selectionIsMarked(selected, sibling, { highlight: 'rgb(1, 2, 3)' }), false);
+});
+
 test('the same opaque border on both controls is not a selection mark', () => {
   const selected = box({ borderBottomColor: 'rgb(0, 0, 0)' });
   const sibling = box({ borderBottomColor: 'rgb(0, 0, 0)' });

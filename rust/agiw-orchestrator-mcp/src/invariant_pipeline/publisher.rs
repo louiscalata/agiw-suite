@@ -107,61 +107,12 @@ fn enforce(snap: &mut Value) {
 
 // server.py: def host_liveness(machines)
 fn liveness(machines: &Value) -> Value {
-    let mut table = Value::object(
-        machine_state::FRESH_SECONDS
-            .into_iter()
-            .map(|(platform, limit)| {
-                (
-                    platform,
-                    Value::object(vec![("freshForSeconds", Float(limit))]),
-                )
-            })
-            .collect(),
-    );
-    let mut seen = std::collections::HashSet::new();
-    for row in array(machines) {
-        let (Some(host), Some(platform)) = (
-            text(get(row, "host")),
-            machine_state::platform_name(get(row, "platform")),
-        ) else {
-            continue;
-        };
-        let (_, limit) = machine_state::FRESH_SECONDS
-            .into_iter()
-            .find(|(name, _)| *name == platform)
-            .expect("known machine platform");
-        let mut entry = Value::object(vec![
-            ("state", get(row, "state").clone()),
-            ("reasonCode", get(row, "reasonCode").clone()),
-            ("ageSeconds", get(row, "ageSeconds").clone()),
-            ("freshForSeconds", Float(limit)),
-        ]);
-        table.set(format!("{platform}:{host}"), entry.clone());
-        if !seen.insert(host) {
-            entry = Value::object(vec![
-                ("state", s("unknown")),
-                ("reasonCode", s("identity_mismatch")),
-                ("freshForSeconds", Null),
-            ]);
-        }
-        table.set(host, entry);
-    }
-    table
+    crate::server::host_liveness(array(machines)).expect("fixture host liveness")
 }
 
 // server.py: def row_is_live(row, liveness)
 fn row_is_live(row: &Value, table: &Value) -> bool {
-    let host = text(get(row, "host")).expect("model host");
-    let entry = match text(get(row, "platform")) {
-        Some(platform) if !platform.is_empty() => get(table, &format!("{platform}:{host}")),
-        _ => get(table, host),
-    };
-    number(entry.get("freshForSeconds")).is_some_and(|limit| {
-        limit.is_finite() && number_in(row.get("ageSeconds"), 0., limit).is_some()
-    }) && entry
-        .get("state")
-        .is_none_or(|state| text(state) == Some("up"))
-        && text(get(entry, "inventoryScope")) != Some("configured-lanes")
+    crate::server::row_is_live(row, table).expect("fixture model liveness")
 }
 
 // server.py: def publish(self, data, *, partial=False)
@@ -184,9 +135,9 @@ fn model_counts(snap: &Value, cli: bool, api: bool) -> (Value, Value) {
         let state = text(get(row, "state"));
         let busy = matches!(state, Some("busy" | "generating"));
         let resident = get(row, "loaded");
+        inventory &= matches!(resident, Bool(_));
         let source_known = if mac {
-            inventory &= matches!(resident, Bool(_))
-                && get(row, "inventoryComplete") != &Bool(false)
+            inventory &= get(row, "inventoryComplete") != &Bool(false)
                 && number_in(row.get("ageSeconds"), 0., 3.).is_some();
             text(get(row, "source")) == Some("lms-ps")
         } else {
@@ -204,7 +155,6 @@ fn model_counts(snap: &Value, cli: bool, api: bool) -> (Value, Value) {
         }
     }
     activity &= inventory;
-    inventory &= activity || api;
     if let Some(local) = local {
         let complete = get(local, "modelsComplete") == &Bool(true);
         let total = |key, count, known| {
@@ -282,9 +232,8 @@ fn read(mut snap: Value, now: f64) -> Value {
         }
     }
     snap.set("liveness", liveness(get(&snap, "machines")));
-    if now - number(snap.get("sampledAt")).expect("sample time") > 3. {
-        snap.set("activityKnown", Bool(false));
-    }
+    let elapsed = now - number(snap.get("sampledAt")).expect("sample time");
+    crate::server::expire_models(&mut snap, now, elapsed).expect("fixture model expiry");
     snap.set("fleetState", fleet);
     snap
 }

@@ -7,6 +7,7 @@ use crate::telemetry::{router_work_argv, valid_active_route};
 use crate::telemetry_live::{
     process_table_for, real_root, router_openers, safe_file, CommandOutcome, CommandSpec,
 };
+use crate::telemetry_records::TelemetryError;
 use crate::telemetry_router_locks::{any_run_lock_live, probe_lock};
 
 const ROUTER_START_WINDOW: f64 = 660.0;
@@ -58,21 +59,21 @@ pub fn router_owner_process<R>(
     router_script: &str,
     reader_blocked: bool,
     started: Option<f64>,
-) -> Option<(PyInt, f64)>
+) -> Result<Option<(PyInt, f64)>, TelemetryError>
 where
     R: FnMut(&CommandSpec) -> CommandOutcome,
 {
+    let unavailable = TelemetryError("OSERROR");
     if reader_blocked {
-        return None;
+        return Err(unavailable);
     }
-    let resolved = real_root(root).ok()?;
-    let lock_path = path_text(&resolved.join("owner.lock"))?;
-    let resolved = real_root(root).ok()?;
-    let lock_prefix = format!("{}/", path_text(&resolved.join("locks"))?);
-    let openers = match router_openers(runner, root) {
-        Ok(Some(openers)) => openers,
-        _ => return None,
-    };
+    let resolved = real_root(root)?;
+    let lock_path = path_text(&resolved.join("owner.lock")).ok_or(unavailable)?;
+    let lock_prefix = format!(
+        "{}/",
+        path_text(&resolved.join("locks")).ok_or(unavailable)?
+    );
+    let openers = router_openers(runner, root)?.ok_or(unavailable)?;
     let mut run_lock_openers = BTreeSet::new();
     for opener in &openers {
         if opener.name.starts_with(&lock_prefix) {
@@ -88,14 +89,11 @@ where
             candidates.insert(opener.pid.clone());
         }
     }
-    if candidates.is_empty() || candidates.len() > 16 {
-        return None;
+    if candidates.len() > 16 {
+        return Err(unavailable);
     }
     let candidates: Vec<PyInt> = candidates.into_iter().collect();
-    let table = match process_table_for(runner, &candidates, router_script) {
-        Ok(table) => table,
-        Err(_) => return None,
-    };
+    let table = process_table_for(runner, &candidates, router_script)?;
     let mut matches = Vec::new();
     for pid in &candidates {
         let Some(info) = table.get(pid) else {
@@ -112,11 +110,11 @@ where
             matches.push((pid.clone(), info.started));
         }
     }
-    if matches.len() == 1 {
+    Ok(if matches.len() == 1 {
         matches.pop()
     } else {
         None
-    }
+    })
 }
 
 // telemetry.py: def _run_owners(root: Path, rows: list[dict[str, Any]]) -> None
@@ -326,13 +324,23 @@ where
             ),
         );
     }
-    let Some(owner) =
-        router_owner_process(runner, root, router_script, reader_blocked, Some(started))
-    else {
-        return (
-            "unfinished",
-            format!("{record}; matching live owner process unverified"),
-        );
+    let unavailable = || {
+        (
+            "unverified",
+            format!("{record}; router owner lookup unavailable"),
+        )
+    };
+    let mut lookup =
+        || router_owner_process(runner, root, router_script, reader_blocked, Some(started));
+    let owner = match lookup() {
+        Err(_) => return unavailable(),
+        Ok(None) => {
+            return (
+                "unfinished",
+                format!("{record}; matching live owner process unverified"),
+            )
+        }
+        Ok(Some(owner)) => owner,
     };
     let delta = started - owner.1;
     if !(0.0..=ROUTER_START_WINDOW).contains(&delta) {
@@ -350,9 +358,10 @@ where
             );
         }
     }
-    if router_owner_process(runner, root, router_script, reader_blocked, Some(started))
-        != Some(owner.clone())
-    {
+    let Ok(confirmed) = lookup() else {
+        return unavailable();
+    };
+    if confirmed.as_ref() != Some(&owner) {
         return (
             "unknown",
             "Router owner process changed during observation".to_string(),

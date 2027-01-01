@@ -71,6 +71,39 @@ test('the source no longer claims a check could not start after a lost answer', 
   assert.doesNotMatch(source, /could not start/);
 });
 
+test('a failed Nisi read retries until the observer answers', async () => {
+  const els = {}, timers = [];
+  const element = () => ({ textContent: '', disabled: false, title: '', addEventListener() {} });
+  const document = {
+    hidden: false, getElementById: id => (els[id] ||= element()), querySelector: () => null, addEventListener() {},
+  };
+  let nisiReads = 0;
+  const fetch = async path => {
+    if (path === '/api/components') {
+      nisiReads++;
+      if (nisiReads === 1) throw new Error('unavailable');
+      return { ok: true, status: 200, json: async () => ({ nisi: { integrity: 'verified', version: '0.3.3', entry: '/x/nisi.mjs' }, node: { found: true }, check: { state: 'not-run' } }) };
+    }
+    if (path === '/api/components/jev') return { ok: true, status: 200, json: async () => ({ configured: false, state: 'not-configured' }) };
+    throw new Error('unexpected path ' + path);
+  };
+  const context = vm.createContext({
+    document, window: { addEventListener() {} }, fetch, AbortSignal, console,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout() {},
+  });
+  vm.runInContext(source, context);
+  await tick();
+  assert.equal(els.integrity.textContent, 'Unknown · observer unavailable');
+  assert.equal(nisiReads, 1);
+  const retry = timers.find(timer => timer.ms === 10000);
+  assert.ok(retry, 'Nisi schedules one retry after a failed read');
+  retry.fn();
+  await tick();
+  assert.equal(nisiReads, 2);
+  assert.equal(els.integrity.textContent, 'Verified · public 0.3.3 payload');
+});
+
 test('A failed Nisi preflight preserves the observer failure through refresh', async () => {
   const p = page(refused, (path, read) => path === '/api/components' && read === 2 ? lostAnswer() : null);
   await p.run('check');

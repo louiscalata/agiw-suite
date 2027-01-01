@@ -134,6 +134,25 @@ def ico(pngs, out):
     out.write_bytes(struct.pack("<HHH", 0, 1, len(blobs)) + entries + b"".join(blob for _, _, blob in blobs))
 
 
+def publish_catalog(staged, appiconset, backup):
+    appiconset.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=appiconset.parent) as folder:
+        ready = pathlib.Path(folder) / appiconset.name
+        shutil.move(str(staged), str(ready))
+        if backup.exists():
+            shutil.rmtree(backup)
+        if appiconset.exists():
+            appiconset.rename(backup)
+        try:
+            ready.rename(appiconset)
+        except OSError:
+            if backup.exists():
+                backup.rename(appiconset)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--font", type=pathlib.Path)
@@ -168,19 +187,33 @@ def main():
         # macOS: the full monitor's .icns and the App Store wrapper's appiconset.
         master = BRAND / "agiw-app-icon-macos.svg"
         iconset = tmp / "AppIcon.iconset"
+        staged = tmp / "AppIcon.appiconset"
         appiconset = ROOT / "wrapper-patch" / "app-icon" / "AppIcon.appiconset"
-        if appiconset.exists():
-            shutil.rmtree(appiconset)
+        backup = appiconset.with_suffix(".appiconset.previous")
+        if appiconset.is_symlink() or backup.is_symlink():
+            raise OSError("Cannot call rmtree on a symbolic link")
+        if any(path.exists() and not path.is_dir() for path in (appiconset, backup)):
+            raise NotADirectoryError("Expected an icon catalog directory")
+        if backup.exists() and not appiconset.exists():
+            backup.rename(appiconset)
         images = []
         for base in (16, 32, 128, 256, 512):
             for scale in (1, 2):
                 name = f"icon_{base}x{base}{'@2x' if scale == 2 else ''}.png"
                 render(master, iconset / name, base * scale)
-                render(master, appiconset / name, base * scale)
+                render(master, staged / name, base * scale)
                 images.append({"size": f"{base}x{base}", "idiom": "mac", "filename": name, "scale": f"{scale}x"})
-        (appiconset / "Contents.json").write_text(
+        (staged / "Contents.json").write_text(
             json.dumps({"images": images, "info": {"version": 1, "author": "xcode"}}, indent=2) + "\n"
         )
+        expected = [
+            f"icon_{base}x{base}{'@2x' if scale == 2 else ''}.png"
+            for base in (16, 32, 128, 256, 512)
+            for scale in (1, 2)
+        ]
+        if not (staged / "Contents.json").is_file() or any(not (staged / name).is_file() for name in expected):
+            raise SystemExit("icon catalog replacement is incomplete")
+        publish_catalog(staged, appiconset, backup)
         (BRAND / "macos").mkdir(exist_ok=True)
         subprocess.run(
             ["iconutil", "-c", "icns", str(iconset), "-o", str(BRAND / "macos" / "AppIcon.icns")], check=True

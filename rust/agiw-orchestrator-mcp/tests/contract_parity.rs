@@ -11,6 +11,39 @@ use Value::{Array, Bool, Float, Null};
 
 const NOW: f64 = 1_700_000_000.0;
 
+#[test]
+fn omitted_models_keep_status_without_counts() {
+    let doc = json::loads_with_message(
+        r#"{
+        "schemaVersion":1,"kind":"agiw-peer","host":"pc","platform":"windows",
+        "health":"ok","observedAt":"2023-11-14T22:13:20Z","loadedListComplete":true,
+        "modelsTotal":1,"models":[{"id":"/home/example","loadedState":"loaded"}]
+    }"#,
+    )
+    .unwrap();
+    let mut projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    assert_eq!(projected.get("models"), Some(&Array(vec![])));
+    for status in [&doc, &projected] {
+        let row = contract::row(
+            "pc",
+            &Null,
+            &Value::string("windows"),
+            Some(status),
+            &Float(NOW),
+            "authenticated",
+            None,
+        )
+        .unwrap();
+        assert_eq!(row.get("state"), Some(&Value::string("up")));
+        assert_eq!(row.get("loadedCount"), Some(&Null));
+        assert_eq!(row.get("busyCount"), Some(&Null));
+    }
+    projected.set("modelsTotal", Value::integer(0));
+    let feed =
+        agiw_orchestrator_mcp::peer_feed::summary(&projected, "lan", NOW, "windows").unwrap();
+    assert_eq!(feed.get("modelsComplete"), Some(&Bool(false)));
+}
+
 // agiw/contract.py: def _report(document)
 fn document(i: usize, rng: &mut XorShift64Star) -> Value {
     let producers = [
@@ -61,7 +94,15 @@ fn document(i: usize, rng: &mut XorShift64Star) -> Value {
         ("slotsTotal", Value::integer(3)),
         ("extra", Bool(true)),
         ("lane", Value::string(soup(rng, 6))),
-        ("servedModel", Value::string("λ".repeat(66))),
+        (
+            "servedModel",
+            Value::string(match i {
+                0 => "/Users/demo/models/foo.gguf".to_owned(),
+                3 => "C:%5CUsers%5Cdemo%5Cbar.bin".to_owned(),
+                4 => "λ".repeat(130),
+                _ => "λ".repeat(66),
+            }),
+        ),
     ]);
     let mut doc = Value::object(vec![
         ("schemaVersion", Value::integer(1)),
@@ -216,6 +257,20 @@ fn envelope_and_rows() {
     let extra = (0..count + 2).map(|i| (Some(0), Some(i)));
     for (i, surrogate_case) in original.chain(extra) {
         let mut doc = document(i.unwrap_or(0), &mut rng);
+        if i == Some(1) || i == Some(2) {
+            let mut rows = vec![Value::object(vec![
+                ("id", Value::string("/tmp/model.gguf")),
+                ("loadedState", Value::string("loaded")),
+            ])];
+            if i == Some(2) {
+                rows.push(Value::object(vec![
+                    ("id", Value::string("model")),
+                    ("loadedState", Value::string("inactive")),
+                ]));
+            }
+            doc.set("modelsTotal", Value::integer(rows.len() as i128));
+            doc.set("models", Array(rows));
+        }
         if i.is_none() {
             let lone = json::loads_with_message(r#""\udfff""#).unwrap();
             doc.set(
@@ -315,4 +370,55 @@ fn envelope_and_rows() {
         assert_eq!(actual, expected, "case {i}");
     }
     oracle.finish();
+}
+
+#[test]
+fn report_projects_served_paths() {
+    let doc = json::loads_with_message(
+        r#"{"models":[{"id":"a","servedModel":"/Users/demo/models/foo.gguf"},
+        {"id":"b","servedModel":"C:%5CUsers%5Cdemo%5Cbar.bin"},
+        {"id":"c","servedModel":"/home/demo"},{"id":"d","servedModel":"pub/model"}]}"#,
+    )
+    .unwrap();
+    let expected = json::loads_with_message(
+        r#"[{"id":"a","servedModel":"foo"},{"id":"b","servedModel":"bar"},
+        {"id":"c","servedModel":null},{"id":"d","servedModel":"pub/model"}]"#,
+    )
+    .unwrap();
+    assert_eq!(contract::report(&doc).0.get("models"), Some(&expected));
+}
+
+#[test]
+fn published_names_remain_complete() {
+    let doc = json::loads_with_message(
+        r#"{"observedAt":"now","loadedListComplete":true,"modelsTotal":4,
+        "models":[{"id":"llama","loadedState":"loaded"},{"id":"llama.gguf","loadedState":"loaded"},
+        {"id":"foo%bar","loadedState":"loaded"},{"id":"~foo","loadedState":"loaded"}]}"#,
+    )
+    .unwrap();
+    let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    for status in [&doc, &projected] {
+        let report = contract::report(status).0;
+        assert_eq!(report.get("modelsComplete"), Some(&Bool(true)));
+        assert_eq!(report.get("models"), doc.get("models"));
+    }
+}
+
+#[test]
+fn colliding_public_names() {
+    let doc = json::loads_with_message(
+        r#"{"observedAt":"now","loadedListComplete":true,"modelsTotal":2,
+        "models":[{"id":"/a/foo.gguf","loadedState":"loaded"},{"id":"/b/foo.gguf","loadedState":"loaded"}]}"#,
+    ).unwrap();
+    let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    for status in [&doc, &projected] {
+        assert_eq!(
+            contract::report(status).0.get("models"),
+            projected.get("models")
+        );
+        assert_eq!(
+            contract::report(status).0.get("modelsComplete"),
+            Some(&Bool(false))
+        );
+    }
 }

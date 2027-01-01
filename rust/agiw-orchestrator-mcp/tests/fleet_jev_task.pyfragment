@@ -28,7 +28,7 @@ def run(argv, **kw):
 for line in sys.stdin:
     case = json.loads(line)
     if case[0] == "wait":
-        with patch.object(j.subprocess, "run", side_effect=OverflowError):
+        with patch.object(j, "_run_analyzer", side_effect=OverflowError):
             result = j._invoke("fixture", "pre", "test", 1, "id")
         print(json.dumps([[j._timeout_seconds(x) for x in case[1]], result]))
         continue
@@ -45,7 +45,7 @@ for line in sys.stdin:
     paths = j._sibling_paths(path)
     if sibling:
         Path(paths[mode%2]).write_text(json.dumps({"statedVerdict":sibling}))
-    with patch.dict(os.environ,env,clear=True), patch.object(j.subprocess,"run",run):
+    with patch.dict(os.environ,env,clear=True), patch.object(j,"_run_analyzer",run):
         pre, post = j.make_analyzers(binary if mode else None,timeout)
         pair = [pre("projected"),post("review")]
         values = [j.resolve_jev_task_bin(binary),j._timeout_seconds(timeout),j._child_env("work","nt",env),j._child_env(None,"posix",env),

@@ -3,7 +3,7 @@ use crate::fleet_jev::{self, Judge};
 use crate::fleet_router_client::{FleetRouterClient, RequestError, RunError, Transport};
 use crate::fleet_state::FleetError;
 use crate::json::{self, PyStr, Value};
-use crate::windows_worker_receipt_check::parse_receipt;
+use crate::windows_worker_receipt_check::{parse_receipt, RECEIPT_BODY_LIMIT};
 use crate::{
     fleet, fleet_local_pilot as pilot, http_client, inference_collect, posix_path, python_str,
     url_split,
@@ -15,9 +15,6 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
-
-// A staged diff can expand to twelve bytes per character under JSON escaping.
-const RECEIPT_BODY_LIMIT: usize = 262_144 * 12 + 256 * 1024;
 
 const DESCRIPTION: &str =
     "Probe forwarded workers, pre-analyze the fixed program task, dispatch one local job.
@@ -199,37 +196,43 @@ pub fn load_workers(root: &Path, path: &Path) -> Result<(Workers, Value), FleetE
             token(file, crate::process::run_inherited_bytes)?,
         );
         let field = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
-        workers.rows.set(
-            name,
-            Value::object(vec![
-                ("url", Value::String(worker_url(row)?)),
-                ("model", field("model")),
-                (
-                    "job_timeout_s",
-                    job_timeout(root, name, row.get("job_timeout_s"))?,
-                ),
-                ("model_timeout_s", field("model_timeout_s")),
-                (
-                    "disable_thinking",
-                    Value::Bool(row.get("disable_thinking") == Some(&Value::Bool(true))),
-                ),
-                ("max_tokens", field("max_tokens")),
-                (
-                    "response_format",
-                    pilot::response_format(root, name, row.get("response_format"))?,
-                ),
-                (
-                    "request_mode",
-                    pilot::request_mode(root, name, row.get("request_mode"))?,
-                ),
-            ]),
-        );
+        let mut worker = Value::object(vec![
+            ("url", Value::String(worker_url(row)?)),
+            ("model", field("model")),
+            (
+                "job_timeout_s",
+                job_timeout(root, name, row.get("job_timeout_s"))?,
+            ),
+            ("model_timeout_s", field("model_timeout_s")),
+            (
+                "disable_thinking",
+                Value::Bool(row.get("disable_thinking") == Some(&Value::Bool(true))),
+            ),
+            ("max_tokens", field("max_tokens")),
+            (
+                "response_format",
+                pilot::response_format(root, name, row.get("response_format"))?,
+            ),
+            (
+                "request_mode",
+                pilot::request_mode(root, name, row.get("request_mode"))?,
+            ),
+        ]);
+        if matches!(row.get("job_timeout_s"), None | Some(Value::Null)) {
+            let lane = pilot::lane_defaults(root, name, None)?;
+            worker.set(
+                "lane_model_timeout_s",
+                lane.get("model_timeout_s").cloned().unwrap_or(Value::Null),
+            );
+        }
+        workers.rows.set(name, worker);
     }
     Ok((workers, config))
 }
 
 pub struct LiveTransport<'a> {
     pub workers: &'a Workers,
+    pub worker_timeouts: HashMap<String, Value>,
 }
 
 // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
@@ -407,6 +410,41 @@ fn response(mut reader: impl BufRead, method: &str) -> Result<(i64, Value), Flee
     Ok((i64::from(status), value))
 }
 
+fn post_timeout(row: &Value, body: Option<&Value>, advertised: Option<&Value>) -> f64 {
+    use crate::mem_guard_common::number;
+    let wait = number(row.get("job_timeout_s")).unwrap_or(45.);
+    let (Some(lane), Some(job @ Value::Object(_))) = (row.get("lane_model_timeout_s"), body) else {
+        return wait;
+    };
+    let timeout = job
+        .get("model_timeout_s")
+        .filter(|v| **v != Value::Null)
+        .or_else(|| {
+            advertised.filter(|v| {
+                matches!(v, Value::Integer(_))
+                    && number(Some(v))
+                        .is_some_and(|n| (1.0..=pilot::MAX_MODEL_TIMEOUT_S as f64).contains(&n))
+            })
+        })
+        .unwrap_or(lane);
+    let seconds = if timeout != &Value::Null {
+        number(Some(timeout))
+    } else if job.get("program").and_then(Value::as_str) == Some(crate::fleet_repo_patch::PROGRAM) {
+        match job.get("payload").and_then(|p| p.get("timeout_seconds")) {
+            Some(v) => number(Some(v)),
+            None => Some(600.),
+        }
+    } else {
+        Some(pilot::DEFAULT_MODEL_TIMEOUT_S as f64)
+    };
+    match seconds {
+        Some(n) if (1.0..=pilot::MAX_MODEL_TIMEOUT_S as f64).contains(&n) => {
+            wait.max(n.trunc() + 60.)
+        }
+        _ => wait,
+    }
+}
+
 impl Transport for LiveTransport<'_> {
     // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
     fn request(
@@ -436,7 +474,7 @@ impl Transport for LiveTransport<'_> {
         let raw =
             request_bytes(&parts.netloc, token, method, path, body).ok_or(RequestError::Probe)?;
         let timeout = if method == "POST" {
-            let seconds = crate::mem_guard_common::number(row.get("job_timeout_s")).unwrap_or(45.0);
+            let seconds = post_timeout(row, body, self.worker_timeouts.get(name));
             Duration::try_from_secs_f64(seconds).map_err(|_| RequestError::Probe)?
         } else {
             fleet::TIMEOUT
@@ -450,11 +488,24 @@ impl Transport for LiveTransport<'_> {
         stream.set_read_timeout(Some(timeout)).map_err(network)?;
         stream.set_write_timeout(Some(timeout)).map_err(network)?;
         stream.write_all(&raw).map_err(network)?;
-        response(BufReader::new(stream), method).map_err(|error| match error.code {
-            "HTTPERROR" => RequestError::Http,
-            "RECEIPT_INCOMPLETE" | "RECEIPT_TOO_LARGE" => RequestError::ReceiptUnread(error.code),
-            _ => RequestError::Probe,
-        })
+        let result =
+            response(BufReader::new(stream), method).map_err(|error| match error.code {
+                "HTTPERROR" => RequestError::Http,
+                "RECEIPT_INCOMPLETE" | "RECEIPT_TOO_LARGE" => {
+                    RequestError::ReceiptUnread(error.code)
+                }
+                _ => RequestError::Probe,
+            })?;
+        if method == "GET" && path == "/v1/ready" {
+            self.worker_timeouts.remove(name);
+            if result.0 == 200 && result.1.get("worker_id").and_then(Value::as_str) == Some(name) {
+                if let Some(timeout) = result.1.get("model_timeout_s") {
+                    self.worker_timeouts
+                        .insert(name.to_owned(), timeout.clone());
+                }
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -501,7 +552,10 @@ pub fn main<N: std::fmt::Display>(
         };
         let mut client = FleetRouterClient {
             workers: workers.rows(),
-            transport: LiveTransport { workers: &workers },
+            transport: LiveTransport {
+                workers: &workers,
+                worker_timeouts: HashMap::new(),
+            },
             now_fn,
             judge: judge.as_mut().map(|f| f as &mut Judge<'_>),
             jev_preanalysis: jev_mode(&config)?.into(),
@@ -549,6 +603,73 @@ mod tests {
     use crate::fleet_repo_patch_live::suite_oracle::Oracle;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn startup_timeout_only_affects_automatic_waits() {
+        let mut row = Value::object(vec![("job_timeout_s", Value::integer(90))]);
+        let mut job = Value::object(vec![("program", Value::string("tiny-arithmetic.mjs"))]);
+        let advertised = Value::integer(300);
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 90.);
+        row.set("lane_model_timeout_s", Value::Null);
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 360.);
+        assert_eq!(
+            post_timeout(&row, Some(&job), Some(&Value::integer(901))),
+            90.
+        );
+        job.set("program", Value::string("repo-patch"));
+        job.set(
+            "payload",
+            Value::object(vec![("timeout_seconds", Value::integer(1))]),
+        );
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 360.);
+        job.set("model_timeout_s", Value::integer(120));
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 180.);
+    }
+
+    #[test]
+    fn post_wait_matches_worker_deadline() {
+        let mut oracle = Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
+        for (wait, lane, model, payload, expected) in [
+            (90, None, None, None, 660),
+            (90, None, None, Some(900), 960),
+            (90, None, None, Some(1), 90),
+            (90, None, Some(180), None, 240),
+            (900, Some(840), None, Some(900), 900),
+            (900, Some(840), Some(10), None, 900),
+        ] {
+            let mut row = Value::object(vec![("job_timeout_s", Value::integer(wait))]);
+            let mut job =
+                Value::object(vec![
+                    ("program", Value::string("repo-patch")),
+                    (
+                        "payload",
+                        Value::object(payload.map_or_else(Vec::new, |n| {
+                            vec![("timeout_seconds", Value::integer(n))]
+                        })),
+                    ),
+                ]);
+            if let Some(n) = model {
+                job.set("model_timeout_s", Value::integer(n));
+            }
+            for explicit in [true, false] {
+                if !explicit {
+                    row.set(
+                        "lane_model_timeout_s",
+                        lane.map_or(Value::Null, Value::integer),
+                    );
+                }
+                let seconds = post_timeout(&row, Some(&job), None);
+                assert_eq!(seconds, if explicit { wait } else { expected } as f64);
+                assert_eq!(
+                    oracle.ask(&Value::object(vec![
+                        ("timeout_row", row.clone()),
+                        ("job", job.clone())
+                    ])),
+                    Value::integer(seconds as i128)
+                );
+            }
+        }
+    }
 
     #[cfg(target_os = "macos")]
     // agiw/fleet_router_client.py: def main(argv=None)

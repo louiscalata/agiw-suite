@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import threading
 
 try:
     import tomllib
@@ -14,6 +15,22 @@ except ImportError:  # Python 3.9/3.10 compatibility
     tomllib = None
 from pathlib import Path
 from typing import Any
+
+_COLLECT_CANCEL = threading.local()
+
+
+def install_collect_cancel(event):
+    _COLLECT_CANCEL.event = event
+
+
+def clear_collect_cancel():
+    _COLLECT_CANCEL.event = None
+
+
+def collect_cancelled():
+    event = getattr(_COLLECT_CANCEL, "event", None)
+    return event is not None and event.is_set()
+
 
 _TAIL = 256 * 1024
 _SECRET = re.compile(
@@ -107,7 +124,12 @@ def _lane(
 
 def _files(path: Path, pattern: str = "*") -> list[Path]:
     try:
-        return sorted(path.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+        found = []
+        for item in path.glob(pattern):
+            if collect_cancelled():
+                return []
+            found.append(item)
+        return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError:
         return []
 
@@ -139,15 +161,19 @@ def _tail_covers(path: Path, times: list[dt.datetime], cutoff: dt.datetime) -> b
     return bool(older) and (stat.st_size <= _TAIL or (older[0] and older == sorted(older, reverse=True)))
 
 
-def _parsed(lines):
-    """Yield the JSON objects among these lines, skipping anything else."""
-    for line in lines:
+def _parsed(lines, *, check_tail=None):
+    """Yield JSON objects and optionally mark unreadable records."""
+    for index, line in enumerate(lines):
         try:
             obj = json.loads(line)
         except (UnicodeError, ValueError):
-            continue
+            obj = None
         if isinstance(obj, dict):
             yield obj
+        elif check_tail is not None and line.strip():
+            # A bounded read can start mid-record.
+            if index or check_tail.stat().st_size <= _TAIL:
+                yield None
 
 
 def _tail_lines(path: Path) -> list[bytes]:
@@ -157,9 +183,9 @@ def _tail_lines(path: Path) -> list[bytes]:
         return []
 
 
-def _records(path: Path):
+def _records(path: Path, *, report_invalid=False):
     """Yield parsed JSON objects; callers inspect only known metadata keys."""
-    yield from _parsed(_tail_lines(path))
+    yield from _parsed(_tail_lines(path), check_tail=path if report_invalid else None)
 
 
 def _record_time(obj: dict) -> dt.datetime | None:
@@ -177,7 +203,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
     if not files:
         files += [path for path in _files(root / "logs", "**/*") if path.is_file()]
     runs_started = 0
-    counts_complete = True
+    counts_complete = bool(files)
     session_seen = False
     latest_rl = None
     routes = []
@@ -190,8 +216,11 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         except OSError:
             counts_complete = False
     for path in files[:500]:
+        if collect_cancelled():
+            counts_complete = False
+            break
         try:
-            records = list(_records(path))
+            records = list(_records(path, report_invalid=True))
             start = None
             session_start = None
             task_starts = 0
@@ -201,6 +230,9 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             cwd = None
             times = []
             for obj in records:
+                if obj is None:
+                    counts_complete = False
+                    continue
                 timestamp = _iso(obj.get("timestamp") or obj.get("time") or obj.get("created_at"))
                 typ = _event_type(obj)
                 if timestamp:
@@ -209,9 +241,12 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                     if start is None:
                         start = timestamp
                 payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+                task_start = typ == "event_msg" and str(payload.get("type") or "").lower() == "task_started"
+                if (typ == "session_meta" or task_start) and timestamp is None:
+                    counts_complete = False
                 if typ == "session_meta" and timestamp and session_start is None:
                     session_start = timestamp
-                if typ == "event_msg" and str(payload.get("type") or "").lower() == "task_started" and timestamp:
+                if task_start and timestamp:
                     task_starts += int(timestamp >= cutoff)
                 if show_project_names:
                     cwd = cwd or obj.get("cwd") or payload.get("cwd") or obj.get("working_directory")
@@ -224,14 +259,10 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
                 if isinstance(rl, dict):
                     if timestamp and (latest_rl is None or latest_rl[0] is None or timestamp > latest_rl[0]):
                         latest_rl = (timestamp, rl)
-                if (
-                    "error" in typ
-                    or obj.get("status") == 429
-                    or payload.get("status") == 429
-                    or payload.get("status_code") == 429
-                ):
+                limited = _rate_limited(obj) or _rate_limited(payload)
+                if "error" in typ or limited:
                     if timestamp and (outcome_at is None or timestamp >= outcome_at):
-                        outcome = "429" if obj.get("status") == 429 or payload.get("status") == 429 else "error"
+                        outcome = "429" if limited else "error"
                         outcome_at = timestamp
                 elif (
                     "fail" in str(payload.get("type") or "").lower()
@@ -313,7 +344,14 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             retry = max(0, int(min(secs)))
             resets_at = _stamp(at + dt.timedelta(seconds=retry)) if at else None
         limited = bool(used >= 100 and resets_at is not None and _iso(resets_at) > now) if used is not None else None
-    state = "rate_limited" if limited else "up" if session_seen else "idle" if files else "unknown"
+    if limited:
+        state, reason = "rate_limited", "Rate limit observed"
+    elif session_seen:
+        state, reason = "up", "Session activity observed"
+    elif counts_complete:
+        state, reason = "idle", "No recent session activity"
+    else:
+        state, reason = "unknown", "incomplete session ledger" if files else "no session ledger found"
     if used is not None:
         usage["used_percent"] = used
     return _lane(
@@ -322,13 +360,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
         2,
         "Codex CLI",
         state,
-        "Rate limit observed"
-        if limited
-        else "Session activity observed"
-        if session_seen
-        else "No recent session activity"
-        if files
-        else "no session ledger found",
+        reason,
         _stamp(latest_rl[0]) if latest_rl else None,
         rate={
             "limited": limited,
@@ -353,7 +385,7 @@ def _calls_24h(path: Path, rows: list[dict], now: dt.datetime, *, require_status
         for row in rows
         if (at := _iso(row.get("at")))
         and at >= cutoff
-        and (not require_status or row.get("status") or row.get("outcome"))
+        and (not require_status or row.get("outcome") or _ledger_status(row))
     )
 
 
@@ -378,9 +410,25 @@ def _ledger_rows(path: Path, errors: list | None = None):
     return rows
 
 
+_STATUS_FIELDS = ("status", "http_status", "status_code")
+
+
+def _ledger_status(row):
+    return next((row[key] for key in _STATUS_FIELDS if row.get(key)), None)
+
+
+def _rate_limited(row: dict):
+    return any(row.get(key) == 429 for key in _STATUS_FIELDS) or row.get("outcome") == "429"
+
+
+def _ledger_outcome(row, default="observed"):
+    if _rate_limited(row):
+        return "429"
+    return _safe(row.get("outcome") or str(_ledger_status(row) or default))
+
+
 def _rate_fields(row: dict, now: dt.datetime):
-    status = row.get("status") or row.get("http_status") or row.get("status_code")
-    limited = status == 429 or row.get("outcome") == "429"
+    limited = _rate_limited(row)
     seconds = row.get("retry_after_s") or row.get("retry_after")
     try:
         seconds = max(0, int(float(seconds))) if seconds is not None else None
@@ -403,9 +451,7 @@ def _shared_ledger_state(rows: list[dict], now: dt.datetime):
         return None, None, None, None
     ordered = sorted(rows, key=lambda row: _iso(row.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
     latest = ordered[-1]
-    limited_row = next(
-        (row for row in reversed(ordered) if row.get("outcome") == "429" or row.get("http_status") == 429), None
-    )
+    limited_row = next((row for row in reversed(ordered) if _rate_limited(row)), None)
     if limited_row:
         _, retry, reset = _rate_fields(limited_row, now)
         if reset and _iso(reset) > now:
@@ -415,6 +461,7 @@ def _shared_ledger_state(rows: list[dict], now: dt.datetime):
                 row
                 for row in reversed(ordered)
                 if row.get("outcome") == "ok"
+                and not _rate_limited(row)
                 and _iso(row.get("at"))
                 and _iso(row.get("at")) >= (_iso(reset) if reset else (_iso(limited_row.get("at")) or now))
             ),
@@ -459,7 +506,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                     "task": _safe(row.get("task")) or "Free pool route",
                     "lane": "codex-free-pool",
                     "tier": 2,
-                    "outcome": _safe(row.get("outcome") or str(row.get("status") or "observed")),
+                    "outcome": _ledger_outcome(row),
                     "escalated_from": None,
                 }
             )
@@ -504,7 +551,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                         "task": _safe(row.get("task")) or label,
                         "lane": lane_id,
                         "tier": tier,
-                        "outcome": _safe(row.get("outcome") or row.get("status") or "observed"),
+                        "outcome": _ledger_outcome(row),
                         "escalated_from": None,
                     }
                 )
@@ -533,7 +580,7 @@ def collect_frontier_lanes(now: dt.datetime, config: dict) -> tuple[list, list, 
                         {
                             "at": _stamp(_iso(r.get("at"))),
                             "task": _safe(r.get("task")) or "run",
-                            "outcome": _safe(r.get("outcome") or r.get("status") or "unknown"),
+                            "outcome": _ledger_outcome(r, "unknown"),
                             "duration_s": None,
                         }
                         for r in sorted(rows, key=_recent_ledger_key, reverse=True)[:10]
@@ -561,6 +608,8 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
     starts = []
     recent_at = []
     for path in files[:1000]:
+        if collect_cancelled():
+            break
         try:
             mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc)
             checked += 1
@@ -600,7 +649,7 @@ def _claude(config: dict, now: dt.datetime, errors: list) -> dict:
         state,
         reason,
         _stamp(max(starts)) if starts else None,
-        usage={"active_sessions": active},
+        usage={"active_sessions": active if checked else None},
         recent=[
             {"at": _stamp(t), "task": "Claude session", "outcome": "unknown", "duration_s": None}
             for t in sorted(recent_at, reverse=True)[:8]
@@ -703,6 +752,8 @@ def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
     files = _files(reports, "**/*") if reports.exists() else []
     recent = []
     for path in files[:100]:
+        if collect_cancelled():
+            break
         if not path.is_file():
             continue
         try:
@@ -714,7 +765,7 @@ def _nisi(config: dict, now: dt.datetime, errors: list) -> dict:
                     {
                         "at": _stamp(at),
                         "task": "Nisi run",
-                        "outcome": _safe(row.get("outcome") or row.get("status") or "unknown"),
+                        "outcome": _ledger_outcome(row, "unknown"),
                         "duration_s": None,
                     }
                 )

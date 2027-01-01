@@ -8,8 +8,7 @@ use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Condvar;
 use std::time::Instant;
 
@@ -68,7 +67,8 @@ pub fn share_config(username: &str, raw_hosts: &str) -> Option<ShareConfig> {
         return None;
     }
     for host in hosts.iter().take(2) {
-        if !Ipv4Addr::from(crate::ip_address::ipv4_from_string(host)?).is_private() {
+        let address = Ipv4Addr::from(crate::ip_address::ipv4_from_string(host)?);
+        if !(address.is_private() || address.is_link_local()) {
             return None;
         }
     }
@@ -149,24 +149,16 @@ pub struct CommandResult {
 }
 
 struct OwnerChild {
-    child: Child,
-    stopped: bool,
+    child: crate::process::BoundedChild,
+    stopped: Option<bool>,
 }
 
 impl OwnerChild {
-    // online_code_repair.py: def _run_bounded(command, data, timeout)
-    fn poll(&mut self) -> io::Result<Option<i32>> {
-        Ok(self.child.try_wait()?.map(|exit| {
-            exit.code()
-                .unwrap_or_else(|| -exit.signal().expect("signal exit"))
-        }))
-    }
-
     // online_code_repair.py: def _kill_private_group(child)
     fn reap(&mut self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
         loop {
-            match self.poll() {
+            match self.child.try_wait() {
                 Ok(Some(_)) => return true,
                 Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(2)),
                 _ => return false,
@@ -176,30 +168,28 @@ impl OwnerChild {
 
     // online_code_repair.py: def _kill_private_group(child)
     fn kill_private_group(&mut self) -> bool {
-        if self.stopped {
-            return true;
+        if let Some(stopped) = self.stopped {
+            return stopped;
         }
         let pid = i32::try_from(self.child.id()).expect("child pid");
         assert!(pid > 1);
-        let signal = || agiw_posix_sys::kill(-pid, agiw_posix_sys::SIGKILL);
-        self.stopped = match signal() {
+        let stopped = match agiw_posix_sys::kill(-pid, agiw_posix_sys::SIGKILL) {
             Ok(()) => true,
             Err(error) if error.raw_os_error() == Some(3) => self.reap(Duration::ZERO),
             Err(error)
                 if error.kind() == ErrorKind::PermissionDenied
                     && self.reap(Duration::from_millis(200)) =>
             {
-                match signal() {
-                    Ok(()) => true,
-                    Err(second) => second.raw_os_error() == Some(3),
-                }
+                // A zero probe checks existence without sending a signal.
+                agiw_posix_sys::kill(-pid, 0).is_err_and(|e| e.raw_os_error() == Some(3))
             }
             Err(_) => false,
         };
-        if !self.stopped {
+        self.stopped = Some(stopped);
+        if !stopped {
             drop(self.child.kill());
         }
-        self.stopped
+        stopped
     }
 }
 
@@ -456,13 +446,15 @@ impl OwnerGuard {
         let program = PathBuf::from(command.get_program());
         let inherit_env = root.is_none();
         let paths = crate::process::executable_list(&command, inherit_env);
-        let child = agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, inherit_env)
-            .map_err(|error| path_error(error, &program))?;
+        let child = crate::process::BoundedChild::spawn(|| {
+            agiw_posix_sys::subprocess::spawn_in_new_session(command, &paths, inherit_env)
+        })
+        .map_err(|error| path_error(error, &program))?;
         let tracked = Self {
             owner,
             child: Arc::new(Mutex::new(OwnerChild {
                 child,
-                stopped: false,
+                stopped: None,
             })),
             registered: true,
         };
@@ -497,7 +489,10 @@ impl OwnerGuard {
             if remaining.is_zero() {
                 return Ok(None);
             }
-            if let Some(code) = self.child.lock().expect("owner child").poll()? {
+            // Keep the group id reserved until cleanup and cancellation are done.
+            let code =
+                agiw_posix_sys::peek_exit_code(&self.child.lock().expect("owner child").child);
+            if let Some(code) = code? {
                 return Ok(Some(code));
             }
             std::thread::sleep(remaining.min(Duration::from_millis(2)));
@@ -1022,15 +1017,24 @@ pub fn probe_outcome(result: Result<CommandResult>) -> Result<Value> {
 
 // telemetry.py: def _windows_worker_stuck_readers()
 pub fn windows_worker_stuck_readers() -> Option<usize> {
-    windows_worker_stuck_readers_at(&std::env::home_dir()?, agiw_posix_sys::getuid())
+    windows_worker_stuck_readers_at(
+        &std::env::home_dir()?,
+        agiw_posix_sys::getuid(),
+        Duration::from_secs(1),
+    )
 }
 
 // telemetry.py: def _windows_worker_stuck_readers()
-pub(crate) fn windows_worker_stuck_readers_at(root: &Path, uid: u32) -> Option<usize> {
+pub(crate) fn windows_worker_stuck_readers_at(
+    root: &Path,
+    uid: u32,
+    budget: Duration,
+) -> Option<usize> {
     crate::telemetry_windows_worker_live::stuck_readers(
         root,
         uid,
         current_owner().map(|owner| owner.cancelled.clone()),
+        budget,
     )
 }
 

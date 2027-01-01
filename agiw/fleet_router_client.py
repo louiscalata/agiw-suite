@@ -8,10 +8,14 @@ import argparse
 import http.client
 import json
 import os
+import socket
+import threading
 import time
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
+from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -35,13 +39,44 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise Refused("REDIRECT_REFUSED")
 
 
+class _ProbeHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        if req.get_method() != "GET":
+            return super().http_open(req)
+
+        def connect(host, timeout):
+            conn = http.client.HTTPConnection(host, timeout=timeout)
+            conn.connect()
+            sock = conn.sock
+
+            def expire():
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            remaining = req.deadline - monotonic()
+            if remaining <= 0:
+                conn.close()
+                raise TimeoutError
+            timer = threading.Timer(remaining, expire)
+            timer.daemon = True
+            req.cleanup.callback(timer.cancel)
+            try:
+                timer.start()
+            except RuntimeError:
+                conn.close()
+                raise
+            return conn
+
+        return self.do_open(connect, req)
+
+
 TIMEOUT = 3
 # A dispatched job may run up to the pilot's 25s child wall timeout plus store/receipt time.
 JOB_TIMEOUT = 45
-# Ready probes stay at the historical metadata read. A job receipt embeds the
-# staged diff (max 262144 bytes) and json.dump escapes non-ASCII.
 METADATA_BODY_LIMIT = 65537
-RECEIPT_BODY_LIMIT = 262144 * 12 + 256 * 1024
+RECEIPT_BODY_LIMIT = receipts.RECEIPT_BODY_LIMIT
 
 
 class _ReceiptUnreadError(Exception):
@@ -80,6 +115,31 @@ def job_timeout(name, value=None):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 1200:
         raise Refused("JOB_TIMEOUT_INVALID")
     return value
+
+
+def _post_timeout(name, row, body, advertised=None):
+    wait = row.get("job_timeout_s")
+    if wait is not None and "lane_model_timeout_s" not in row:
+        return wait
+    if wait is None:
+        wait = job_timeout(name)
+        lane_timeout = pilot.lane_defaults(name).get("model_timeout_s")
+    else:
+        lane_timeout = row["lane_model_timeout_s"]
+    if not isinstance(body, dict):
+        return wait
+    timeout = body.get("model_timeout_s")
+    if timeout is None:
+        timeout = (
+            advertised if type(advertised) is int and 1 <= advertised <= pilot.MAX_MODEL_TIMEOUT_S else lane_timeout
+        )
+        if timeout is None and body.get("program") == worker_module.fleet_repo_patch.PROGRAM:
+            payload = body.get("payload")
+            timeout = payload.get("timeout_seconds", 600) if isinstance(payload, dict) else 600
+    try:
+        return max(wait, pilot.model_timeout_s(name, timeout) + 60)
+    except pilot.Refused:
+        return wait  # Leave invalid jobs to worker validation.
 
 
 def _response_format(name, value):
@@ -156,6 +216,8 @@ def load_workers(path):
             "response_format": _response_format(name, row.get("response_format")),
             "request_mode": _request_mode(name, row.get("request_mode")),
         }
+        if row.get("job_timeout_s") is None:
+            workers[name]["lane_model_timeout_s"] = pilot.lane_defaults(name).get("model_timeout_s")
     return workers, config
 
 
@@ -164,8 +226,11 @@ class FleetRouterClient:
         self.workers = workers
         self.judge = judge
         self.jev_preanalysis = _jev_mode(jev_preanalysis)
-        self.opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self.opener = opener or urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), NoRedirect(), _ProbeHandler()
+        )
         self.now_fn = now_fn or time.time
+        self._worker_timeouts = {}
 
     def request(self, name, method, path, body=None):
         row = self.workers[name]
@@ -174,10 +239,22 @@ class FleetRouterClient:
         if data is not None:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(row["url"] + path, data=data, headers=headers, method=method)
-        timeout = row.get("job_timeout_s", JOB_TIMEOUT) if method == "POST" else TIMEOUT
-        with self.opener.open(req, timeout=timeout) as response:
-            # The Rust server reads metadata the same way, so this read stays as it is.
-            body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
+        timeout = _post_timeout(name, row, body, self._worker_timeouts.get(name)) if method == "POST" else TIMEOUT
+        with ExitStack() as cleanup:
+            if method == "GET":
+                req.cleanup = cleanup
+                req.deadline = monotonic() + timeout
+            try:
+                response = cleanup.enter_context(self.opener.open(req, timeout=timeout))
+                body = _read_capped(response) if method == "POST" else response.read(METADATA_BODY_LIMIT)
+            except HTTPError:
+                raise
+            except (OSError, http.client.HTTPException) as error:
+                if method == "GET" and monotonic() >= req.deadline:
+                    raise TimeoutError from error
+                raise
+            if method == "GET" and monotonic() >= req.deadline:
+                raise TimeoutError
             try:
                 return response.status, receipts.parse_receipt(body)
             except (json.JSONDecodeError, UnicodeDecodeError) as error:
@@ -190,6 +267,7 @@ class FleetRouterClient:
     def probe(self):
         now = self.now_fn()
         workers = {}
+        self._worker_timeouts.clear()
         for name in self.workers:
             try:
                 status, ready = self.request(name, "GET", "/v1/ready")
@@ -205,9 +283,17 @@ class FleetRouterClient:
             busy = ready.get("busy")
             if busy is not True and busy is not False:
                 continue
+            self._worker_timeouts[name] = ready.get("model_timeout_s")
+            # Older workers expose only the loaded models.
+            expected = self.workers[name].get("model")
+            matches = expected is None or (
+                isinstance(expected, str)
+                and bool(expected)
+                and (ready["model"] == expected if "model" in ready else ready.get("models") == [expected])
+            )
             workers[name] = routing.WorkerEvidence(
                 observed_at=now,
-                local_model_ready=ready.get("model_ready") is True,
+                local_model_ready=ready.get("model_ready") is True and matches,
                 authenticated=True,
                 lease_available=not busy,
                 busy=busy,
@@ -238,6 +324,18 @@ class FleetRouterClient:
         except fleet_jev.JevError as exc:
             reason = "JEV_PREANALYSIS_FAILED:" + exc.code
             return {"outcome": "BLOCKED", "reason": reason, "worker": name, "job_id": job_id}
+        if not evidence[name].eligible(self.now_fn()):
+            evidence, _ = self.probe()
+            decision = routing.plan(
+                "local", workload, evidence, routing.HostedEvidence(), now=self.now_fn(), source="agent"
+            )
+            if decision.worker is None:
+                return {"outcome": "BLOCKED", "reason": decision.reason, "worker": None, "job_id": job_id}
+            route["worker"] = decision.worker
+        return self._dispatch(job_id, program, payload, route)
+
+    def _dispatch(self, job_id, program, payload, route):
+        name = route["worker"]
         body = {
             "job_id": job_id,
             "route": route,
@@ -246,6 +344,8 @@ class FleetRouterClient:
         if payload is not None:
             body["payload"] = payload
         row = self.workers[name]
+        if row.get("model") is not None:
+            body["expected_model"] = row["model"]
         if row.get("model_timeout_s") is not None:
             body["model_timeout_s"] = row["model_timeout_s"]
         if row.get("max_tokens") is not None:

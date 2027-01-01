@@ -7,16 +7,45 @@ use crate::mem_guard_common::{filename, number, os_error, py_str, py_unicode};
 use crate::python_str::{float_from_str, fsdecode, fsencode, fsencode_with_message};
 use crate::suite_lanes_local::{empty_metrics, empty_rate, redact};
 use crate::{free_pool_lane, json_bytes, posix_path};
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use Value::{Array, Bool, Float, Null, Object, String as Text};
 
 const TAIL: u64 = 256 * 1024;
 const SECOND: i64 = 1_000_000;
 const DAY: i64 = 86400 * SECOND;
+const CODEX_SCAN: usize = 500;
+const CLAUDE_SCAN: usize = 1000;
+const NISI_SCAN: usize = 100;
+
+thread_local! {
+    static COLLECT_CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+// suite_monitor.py: def run_collector(index, collector)
+pub fn install_collect_cancel(flag: Arc<AtomicBool>) {
+    COLLECT_CANCEL.with(|slot| *slot.borrow_mut() = Some(flag));
+}
+
+// suite_monitor.py: def run_collector(index, collector)
+pub fn clear_collect_cancel() {
+    COLLECT_CANCEL.with(|slot| *slot.borrow_mut() = None);
+}
+
+// suite_monitor.py: def collect_suite(now=None, config=None)
+pub fn collect_cancelled() -> bool {
+    COLLECT_CANCEL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    })
+}
 type Collection = (Vec<Value>, Vec<Value>, Vec<Value>);
 type Failure = (&'static str, String);
 
@@ -223,21 +252,53 @@ fn modified(metadata: &fs::Metadata) -> f64 {
 
 // suite_lanes_frontier.py: def _files(path, pattern="*")
 pub fn files(path: &Path, pattern: &str) -> Vec<PathBuf> {
-    files_with_pending(path, pattern, |_| {})
+    files_with_pending(path, pattern, None, false, |_, _| {})
+}
+
+// Keep the newest `keep` matches so a scan cap does not store every path.
+fn files_newest(path: &Path, pattern: &str, keep: usize, files_only: bool) -> Vec<PathBuf> {
+    files_with_pending(path, pattern, Some(keep), files_only, |_, _| {})
+}
+
+struct Hit {
+    mtime: f64,
+    order: usize,
+    path: PathBuf,
+}
+
+fn newer_hit(a: &Hit, b: &Hit) -> std::cmp::Ordering {
+    b.mtime.total_cmp(&a.mtime).then(a.order.cmp(&b.order))
+}
+
+fn trim_hits(entries: &mut Vec<Hit>, keep: usize) {
+    if entries.len() > keep {
+        entries.sort_by(newer_hit);
+        entries.truncate(keep);
+    }
 }
 
 // suite_lanes_frontier.py: def _files(path, pattern="*")
-fn files_with_pending(path: &Path, pattern: &str, mut observe: impl FnMut(usize)) -> Vec<PathBuf> {
+fn files_with_pending(
+    path: &Path,
+    pattern: &str,
+    keep: Option<usize>,
+    files_only: bool,
+    mut observe: impl FnMut(usize, usize),
+) -> Vec<PathBuf> {
     let mut pending = vec![path.to_owned()];
     let mut first_new = 0;
     let mut entries = Vec::new();
+    let mut order = 0;
     let recursive = pattern.starts_with("**/");
     let suffix = pattern
         .strip_prefix("**/")
         .unwrap_or(pattern)
         .trim_start_matches('*');
     while !pending.is_empty() {
-        observe(pending.len());
+        if collect_cancelled() {
+            return vec![];
+        }
+        observe(pending.len(), entries.len());
         // CPython 3.13 matches newly discovered siblings in scandir order.
         // Older stack entries have already been matched.
         for directory in &pending[first_new..] {
@@ -253,7 +314,20 @@ fn files_with_pending(path: &Path, pattern: &str, mut observe: impl FnMut(usize)
                     let Ok(metadata) = child.path().metadata() else {
                         return vec![];
                     };
-                    entries.push((modified(&metadata), child.path()));
+                    if files_only && !metadata.is_file() {
+                        continue;
+                    }
+                    entries.push(Hit {
+                        mtime: modified(&metadata),
+                        order,
+                        path: child.path(),
+                    });
+                    order += 1;
+                    if let Some(limit) = keep {
+                        if entries.len() > limit.saturating_mul(2) {
+                            trim_hits(&mut entries, limit);
+                        }
+                    }
                 }
             }
         }
@@ -272,8 +346,11 @@ fn files_with_pending(path: &Path, pattern: &str, mut observe: impl FnMut(usize)
             }
         }
     }
-    entries.sort_by(|a, b| b.0.total_cmp(&a.0));
-    entries.into_iter().map(|(_, p)| p).collect()
+    if let Some(limit) = keep {
+        trim_hits(&mut entries, limit);
+    }
+    entries.sort_by(newer_hit);
+    entries.into_iter().map(|hit| hit.path).collect()
 }
 
 #[test]
@@ -288,7 +365,7 @@ fn glob_pending_paths_are_linear_in_sibling_count() {
     }
     let mut peak = 0;
     let mut pops = 0;
-    let matches = files_with_pending(&root, "**/*.jsonl", |pending| {
+    let matches = files_with_pending(&root, "**/*.jsonl", None, false, |pending, _| {
         peak = peak.max(pending);
         pops += 1;
     });
@@ -297,6 +374,33 @@ fn glob_pending_paths_are_linear_in_sibling_count() {
     // CPython 3.13.18 select_recursive_step: 73 pops, at most 7 siblings + 8 children.
     assert_eq!(pops, 1 + N + N * N);
     assert_eq!(peak, 2 * N - 1);
+}
+
+#[test]
+// suite_lanes_frontier.py: def _codex(config, now, errors)
+fn newest_scan_keeps_the_cap_and_matches_a_full_sort() {
+    let root = crate::urandom::mkdtemp("agiw-cap-").unwrap();
+    fs::create_dir(root.join("later")).unwrap();
+    for i in 0..40 {
+        let path = if i < 36 {
+            root.join(format!("{i}.jsonl"))
+        } else {
+            root.join("later").join(format!("{i}.jsonl"))
+        };
+        fs::write(&path, b"{}\n").unwrap();
+        // Several files share a timestamp so the cap has to keep the full-sort tie order.
+        let stamp =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + (i / 3) as u64);
+        fs::File::open(&path).unwrap().set_modified(stamp).unwrap();
+    }
+    let mut peak_kept = 0;
+    let bounded = files_with_pending(&root, "**/*.jsonl", Some(6), false, |_, kept| {
+        peak_kept = peak_kept.max(kept);
+    });
+    let full = files(&root, "**/*.jsonl");
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(bounded, full[..6]);
+    assert!(peak_kept <= 12, "{peak_kept}");
 }
 
 // suite_lanes_frontier.py: def _read_tail(path)
@@ -359,11 +463,13 @@ fn parse_row(line: &[u8], frames: usize) -> Result<Option<Value>, Failure> {
 }
 
 // suite_lanes_frontier.py: def _parsed(lines)
+fn ledger_lines(bytes: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    bytes.split(|&b| matches!(b, b'\r' | b'\n'))
+}
+
 fn parsed(bytes: &[u8]) -> impl DoubleEndedIterator<Item = Result<Value, Failure>> + '_ {
-    // CPython 3.13 has two fewer recursion slots inside _parsed than in
-    // _ledger_rows. Empty lines, including the second half of CRLF, are skipped.
-    bytes
-        .split(|&b| matches!(b, b'\r' | b'\n'))
+    // CPython 3.13 has two fewer recursion slots inside _parsed than in _ledger_rows.
+    ledger_lines(bytes)
         .filter(|line| !line.is_empty())
         .filter_map(|line| parse_row(line, 2).transpose())
 }
@@ -585,10 +691,9 @@ pub fn codex(
 ) -> Result<(Value, Vec<Value>), Failure> {
     let root = PathBuf::from(fsencode_with_message(&path(config, "codex_dir", ".codex"))?);
     let show = get(config, "codex_show_project_names") == &Bool(true);
-    let mut sources = files(&root.join("sessions"), "**/*.jsonl");
+    let mut sources = files_newest(&root.join("sessions"), "**/*.jsonl", CODEX_SCAN + 1, false);
     if sources.is_empty() {
-        sources = files(&root.join("logs"), "**/*");
-        sources.retain(|path| path.is_file());
+        sources = files_newest(&root.join("logs"), "**/*", CODEX_SCAN + 1, true);
     }
     codex_from_files(&sources, show, now, errors)
 }
@@ -607,11 +712,16 @@ pub fn codex_from_files(
     let mut activity = Vec::new();
     let cutoff = now - DAY;
     // Discovery sorts newest first. Check the first file outside the scan.
-    let mut counts_complete = sources.get(500).is_none_or(|path| {
-        path.metadata()
-            .is_ok_and(|meta| modified_before(&meta, cutoff))
-    });
+    let mut counts_complete = !sources.is_empty()
+        && sources.get(500).is_none_or(|path| {
+            path.metadata()
+                .is_ok_and(|meta| modified_before(&meta, cutoff))
+        });
     'files: for source in sources.iter().take(500) {
+        if collect_cancelled() {
+            counts_complete = false;
+            break;
+        }
         let mut times = Vec::new();
         let mut session_start = None;
         let mut task_starts = 0;
@@ -619,7 +729,21 @@ pub fn codex_from_files(
         let mut outcome_at = None;
         let mut cwd = Null;
         // Python parses the entire tail before updating any rate evidence.
-        let records = match records(source) {
+        let bytes = read_tail(source).unwrap_or_default();
+        let rows = ledger_lines(&bytes).enumerate().filter_map(|(i, line)| {
+            if line.trim_ascii().is_empty() {
+                return None;
+            }
+            let row = parse_row(line, 2);
+            // A bounded read can start mid-record.
+            if matches!(row, Ok(None))
+                && !(i == 0 && source.metadata().is_ok_and(|m| m.len() > TAIL))
+            {
+                counts_complete = false;
+            }
+            row.transpose()
+        });
+        let records = match rows.collect::<Result<Vec<_>, _>>() {
             Ok(records) => records,
             Err((class, message)) => {
                 counts_complete = false;
@@ -649,15 +773,19 @@ pub fn codex_from_files(
                 .unwrap_or(&Null)
                 .clone();
             }
+            let event = py_unicode(payload.get("type")).to_lowercase();
+            let task_start = kind == "event_msg" && event == "task_started";
             let Some(t) = timestamp else {
+                if kind == "session_meta" || task_start {
+                    counts_complete = false;
+                }
                 continue;
             };
             times.push(t);
             if kind == "session_meta" {
                 session_start.get_or_insert(t);
             }
-            let event = py_unicode(payload.get("type")).to_lowercase();
-            if kind == "event_msg" && event == "task_started" && t >= cutoff {
+            if task_start && t >= cutoff {
                 task_starts += 1;
             }
             let mut rl = obj
@@ -672,14 +800,10 @@ pub fn codex_from_files(
             if matches!(rl, Object(_)) && latest.as_ref().is_none_or(|(old, _)| t > *old) {
                 latest = Some((t, rl.clone()));
             }
-            let status = is_429(get(&obj, "status")) || is_429(get(payload, "status"));
+            let status = rate_limited(&obj) || rate_limited(payload);
             let result = if status {
                 "429"
-            } else if kind.contains("error")
-                || is_429(get(payload, "status_code"))
-                || event.contains("fail")
-                || event.contains("error")
-            {
+            } else if kind.contains("error") || event.contains("fail") || event.contains("error") {
                 "error"
             } else if kind.contains("completed") || kind.ends_with("success") {
                 "ok"
@@ -733,8 +857,10 @@ pub fn codex_from_files(
         ("rate_limited", "Rate limit observed")
     } else if session_seen {
         ("up", "Session activity observed")
-    } else if !sources.is_empty() {
+    } else if counts_complete {
         ("idle", "No recent session activity")
+    } else if !sources.is_empty() {
+        ("unknown", "incomplete session ledger")
     } else {
         ("unknown", "no session ledger found")
     };
@@ -761,7 +887,11 @@ fn calls_24h(path: &Path, rows: &[Value], now: i64, require_status: bool) -> Val
     for row in rows {
         if let Some(at) = iso(get(row, "at")) {
             times.push(at);
-            if at >= cutoff && (!require_status || first(row, &["status", "outcome"]).truthy()) {
+            if at >= cutoff
+                && (!require_status
+                    || get(row, "outcome").truthy()
+                    || first(row, &STATUS_FIELDS).truthy())
+            {
                 calls += 1;
             }
         }
@@ -773,10 +903,15 @@ fn calls_24h(path: &Path, rows: &[Value], now: i64, require_status: bool) -> Val
     }
 }
 
+const STATUS_FIELDS: [&str; 3] = ["status", "http_status", "status_code"];
+
+fn rate_limited(row: &Value) -> bool {
+    STATUS_FIELDS.iter().any(|key| is_429(get(row, key))) || get(row, "outcome") == &s("429")
+}
+
 // suite_lanes_frontier.py: def _rate_fields(row, now)
 pub fn rate_fields(row: &Value, _now: i64) -> Result<(bool, Option<i64>, Option<i64>), Failure> {
-    let limited = is_429(first(row, &["status", "http_status", "status_code"]))
-        || get(row, "outcome") == &s("429");
+    let limited = rate_limited(row);
     let delay = row
         .get("retry_after_s")
         .filter(|v| v.truthy())
@@ -822,14 +957,12 @@ pub fn shared_ledger_state(rows: &[Value], now: i64) -> Result<Option<LedgerStat
     let Some(&(_, mut latest)) = ordered.last() else {
         return Ok(None);
     };
-    if let Some(&(at, row)) = ordered
-        .iter()
-        .rev()
-        .find(|(_, row)| get(row, "outcome") == &s("429") || is_429(get(row, "http_status")))
-    {
+    if let Some(&(at, row)) = ordered.iter().rev().find(|(_, row)| rate_limited(row)) {
         let (_, retry, reset) = rate_fields(row, now)?;
         let success = ordered.iter().rev().find(|(time, record)| {
-            get(record, "outcome") == &s("ok") && *time >= reset.unwrap_or(at)
+            get(record, "outcome") == &s("ok")
+                && !rate_limited(record)
+                && *time >= reset.unwrap_or(at)
         });
         if let Some((_, recovered)) = success.filter(|_| reset.is_none_or(|t| t <= now)) {
             latest = recovered;
@@ -856,16 +989,19 @@ pub fn shared_ledger_state(rows: &[Value], now: i64) -> Result<Option<LedgerStat
 }
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
-fn ledger_outcome(row: &Value, default: &str, pool: bool) -> Value {
+fn ledger_outcome(row: &Value, default: &str) -> Value {
+    if rate_limited(row) {
+        return s("429");
+    }
     let outcome = get(row, "outcome");
     if outcome.truthy() {
         return safe(outcome, 160);
     }
-    let status = get(row, "status");
+    let status = first(row, &STATUS_FIELDS);
     if !status.truthy() {
         return s(default);
     }
-    if pool && !matches!(status, Text(_)) {
+    if !matches!(status, Text(_)) {
         safe(&Value::string(py_str(Some(status))), 160)
     } else {
         safe(status, 160)
@@ -884,7 +1020,7 @@ pub fn ledger_recent(rows: &[Value]) -> Value {
                 recent(
                     stamp(iso(get(row, "at"))),
                     label(get(row, "task"), "run"),
-                    ledger_outcome(row, "unknown", false),
+                    ledger_outcome(row, "unknown"),
                     Null,
                 )
             })
@@ -965,7 +1101,7 @@ pub fn collect_frontier_lanes_with(
                 task,
                 s(id),
                 tier,
-                ledger_outcome(row, "observed", pool),
+                ledger_outcome(row, "observed"),
             ));
         }
         let limited = state.state == "rate_limited";
@@ -1019,7 +1155,7 @@ pub fn claude(config: &Value, now: i64, errors: &mut Vec<Value>) -> Result<Value
         "claude_projects",
         ".claude/projects",
     ))?);
-    let sources = files(&base, "**/*.jsonl");
+    let sources = files_newest(&base, "**/*.jsonl", CLAUDE_SCAN, false);
     Ok(claude_from_files(&sources, now, errors, |path| {
         path.metadata().map(|meta| modified(&meta))
     }))
@@ -1054,6 +1190,9 @@ pub fn claude_from_files(
     let mut active = 0;
     let mut checked = 0;
     for path in sources.iter().take(1000) {
+        if collect_cancelled() {
+            break;
+        }
         let seconds = match read_mtime(path) {
             Ok(seconds) => seconds,
             Err(e) => {
@@ -1104,7 +1243,10 @@ pub fn claude_from_files(
     result.set("observed_at", stamp(starts.into_iter().max()));
     result.set(
         "usage",
-        Value::object(vec![("active_sessions", num(active))]),
+        Value::object(vec![(
+            "active_sessions",
+            if checked > 0 { num(active) } else { Null },
+        )]),
     );
     result.set(
         "recent",
@@ -1263,10 +1405,13 @@ pub fn nisi(config: &Value, _now: i64, errors: &mut Vec<Value>) -> Value {
     let mut activity = Vec::new();
     for report in existing(&reports)
         .into_iter()
-        .flat_map(|dir| files(&dir, "**/*"))
+        .flat_map(|dir| files_newest(&dir, "**/*", NISI_SCAN, false))
         .take(100)
         .filter(|p| p.is_file())
     {
+        if collect_cancelled() {
+            break;
+        }
         let bytes = read_tail(&report).unwrap_or_default();
         let first = parsed(&bytes).next();
         if let Some(result) = first {
@@ -1281,7 +1426,7 @@ pub fn nisi(config: &Value, _now: i64, errors: &mut Vec<Value>) -> Value {
                 Ok(Some(at)) => activity.push(recent(
                     stamp(Some(at)),
                     s("Nisi run"),
-                    ledger_outcome(&row, "unknown", false),
+                    ledger_outcome(&row, "unknown"),
                     Null,
                 )),
                 Ok(None) => {}

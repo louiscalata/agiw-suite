@@ -520,7 +520,6 @@ class ShareControlTests(unittest.TestCase):
             ("127.0.0.1", "suiteuser"),
             ("8.8.8.8", "suiteuser"),
             ("192.0.2.10", "suiteuser"),
-            ("169.254.1.1", "suiteuser"),
         ):
             with mock.patch.dict(os.environ, {"AGIW_SHARE_HOSTS": hosts, "AGIW_SHARE_USERNAME": username}):
                 control = repair.ShareControl()
@@ -537,6 +536,26 @@ class ShareControlTests(unittest.TestCase):
                 bounded.assert_not_called()
                 run.assert_not_called()
                 self.assertEqual(connects, [])
+
+    def test_link_local_share_hosts_are_accepted_and_public_hosts_are_not(self):
+        for hosts, accepted in (
+            ("169.254.1.2", True),
+            ("169.254.0.1,192.168.1.2", True),
+            ("10.0.0.1,169.254.1.2", True),
+            ("192.168.1.2", True),
+            ("8.8.8.8", False),
+            ("127.0.0.1", False),
+            ("192.0.2.10", False),
+            ("169.253.255.255", False),
+        ):
+            with self.subTest(hosts=hosts):
+                with mock.patch.dict(os.environ, {"AGIW_SHARE_HOSTS": hosts, "AGIW_SHARE_USERNAME": "suiteuser"}):
+                    config = repair._share_config_from_env()
+                if accepted:
+                    self.assertIsNotNone(config)
+                    self.assertEqual(config.hosts, tuple(part.strip() for part in hosts.split(",")))
+                else:
+                    self.assertIsNone(config)
 
     def test_hold_owner_ignores_retained_pending_but_respects_a_live_owner(self):
         import fcntl
@@ -598,6 +617,25 @@ class ShareControlTests(unittest.TestCase):
             self.assertEqual(repair.windows_inference_probe(), {"status": "timeout"})
         self.assertGreaterEqual(run.call_args.args[2], repair.PROBE_MODEL_SECONDS + 30)
 
+    def test_cleanup_never_signals_a_reaped_launcher(self):
+        launch = repair.subprocess.Popen
+        killpg = repair.os.killpg
+        children = []
+
+        def start(*args, **kwargs):
+            children.append(launch(*args, **kwargs))
+            return children[-1]
+
+        def signal_group(pid, sig):
+            self.assertIsNone(children[-1].returncode)
+            killpg(pid, sig)
+
+        with mock.patch.object(repair.subprocess, "Popen", start), mock.patch.object(repair.os, "killpg", signal_group):
+            for command, code in (("/usr/bin/true", 0), ("/usr/bin/false", 1)):
+                self.assertEqual(repair._run_bounded([command], None, 2).returncode, code)
+                self.assertEqual(children[-1].returncode, code)
+                self.assertTrue(repair._kill_private_group(children[-1]))
+
     def test_kill_group_treats_macos_eperm_on_a_reaped_leader_as_stopped(self):
         import subprocess as sp
 
@@ -615,6 +653,7 @@ class ShareControlTests(unittest.TestCase):
         with mock.patch.object(repair.os, "killpg", side_effect=fake_killpg):
             self.assertTrue(repair._kill_private_group(child))
         self.assertIsNotNone(child.poll())
+        self.assertEqual(calls, [child.pid])
 
     def test_router_and_owner_locks_are_separate_and_non_blocking(self):
         import fcntl
@@ -734,7 +773,23 @@ class WindowsProbeScriptTests(unittest.TestCase):
             self.assertNotIn(port, hint)
 
     def test_not_ready_is_not_a_verification(self):
-        for output in ("NOT READY", "not ready", "Not Ready.", "I am NOT READY today"):
+        for output in (
+            "NOT READY",
+            "not ready",
+            "Not Ready.",
+            "NOT-READY",
+            "Not yet ready.",
+            "I am not at all ready.",
+            "READY?",
+            "READY secret",
+            ".READY",
+            "READY!!",
+            "ＲＥＡＤＹ",
+            "READY\u200b",
+            "READY, but not quite ready",
+            "NOT: READY",
+            "I am NOT READY today",
+        ):
             with self.subTest(output=output):
                 code, value = self.run_probe(
                     self.owner(
@@ -755,10 +810,21 @@ class WindowsProbeScriptTests(unittest.TestCase):
         for output in ("ALREADY", "UNREADY", "NOTREADY", "READYMADE", "READINESS", "already"):
             with self.subTest(output=output):
                 self.assertIs(windows_probe.probe_answered(output), False)
-        self.assertIs(windows_probe.probe_answered("ALREADY\nREADY"), True)
+        self.assertIs(windows_probe.probe_answered("ALREADY\nREADY"), False)
 
-    def test_ready_word_still_counts_when_extra_text_is_hidden(self):
-        for output in ("READY", "ready", "READY secret"):
+    def test_only_the_ready_word_counts(self):
+        for output in (
+            "READY",
+            "ready",
+            "  Ready\n",
+            "READY.",
+            "Ready!",
+            '"READY"',
+            "**READY**",
+            "`READY`",
+            "\u2003'_ReAdY!_'\x1c",
+            "**READY**.",
+        ):
             with self.subTest(output=output):
                 _, value = self.run_probe(
                     self.owner(
@@ -781,7 +847,7 @@ class WindowsProbeScriptTests(unittest.TestCase):
                     "status": "success",
                     "id": PROBE_JOB,
                     "model": "gpt-oss-20b",
-                    "output": "READY secret",
+                    "output": "READY",
                     "elapsed_seconds": 4.5,
                 }
             )

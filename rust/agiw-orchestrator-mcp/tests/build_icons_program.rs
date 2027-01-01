@@ -1,4 +1,5 @@
 mod fixture_dir;
+mod program_file;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::{checkout::find_checkout, process::ChildGuard};
@@ -39,6 +40,9 @@ fn checkout(root: &Path, mode: &str, seed: u64) {
     if mode != "font" {
         fs::create_dir_all(root.join(set)).unwrap();
         fs::write(root.join(set).join("stale"), "remove me").unwrap();
+    }
+    if mode == "interrupted" {
+        fs::rename(root.join(set), root.join(format!("{set}.previous"))).unwrap();
     }
     fs::write(root.join("brand/agiw-mark.svg"), "old mark".repeat(128)).unwrap();
     fs::write(root.join("windows/other"), "unchanged").unwrap();
@@ -93,6 +97,8 @@ fn install(home: &Path, mode: &str) {
     let script = format!("#!{} -IBS\n{SOURCE}", interpreter.display());
     assert!(interpreter.is_file() && interpreter.as_os_str().len() < 120);
     assert!(!interpreter.to_str().unwrap().contains(char::is_whitespace));
+    let source = home.join("tool-source");
+    fs::write(&source, &script).unwrap();
     for tool in PROGRAMS {
         if mode == tool {
             for system in ["/usr/bin", "/bin"] {
@@ -101,7 +107,7 @@ fn install(home: &Path, mode: &str) {
             continue;
         }
         let file = home.join("bin").join(tool);
-        fs::write(&file, &script).unwrap();
+        program_file::copy_program(&source, &file).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(agiw_posix_sys::access_executable(&file));
     }
@@ -150,6 +156,11 @@ fn run(reference: bool, mode: &str, args: &[&str], seed: u64) -> Outcome {
         fs::write(home.join(name), []).unwrap();
     }
     install(&home, mode);
+    let mode = if mode == "interrupted" {
+        "fail-render"
+    } else {
+        mode
+    };
     let exe = root.join("build-icons");
     let code = if reference {
         execute(
@@ -159,7 +170,7 @@ fn run(reference: bool, mode: &str, args: &[&str], seed: u64) -> Outcome {
             mode,
         )
     } else {
-        fs::copy(BINARY, &exe).unwrap();
+        program_file::copy_program(BINARY, &exe).unwrap();
         let code = execute(&home, &mut Command::new(&exe), args, mode);
         fs::remove_file(exe).unwrap();
         code
@@ -255,6 +266,14 @@ fn partial_builds() {
     ] {
         compare(mode, &[], 0, 1);
     }
+    let failed = run(true, "fail-render", &[], 0);
+    assert_eq!(failed.code, 1, "{}", failed.last);
+    assert!(
+        failed
+            .tree
+            .contains_key(Path::new("wrapper-patch/app-icon/AppIcon.appiconset/stale")),
+        "a failed render must keep the previous catalog"
+    );
     let missing = PROGRAMS
         .into_iter()
         .find(|tool| {
@@ -308,5 +327,16 @@ fn path_format_before_wordmark_failure() {
 fn glyph_subscript_errors() {
     for mode in ["list-glyphs", "string-glyphs", "null-ag"] {
         compare(mode, &[], 0, 1);
+    }
+}
+
+#[test]
+fn interrupted_catalog_swap_recovers_before_rendering() {
+    for reference in [false, true] {
+        let result = run(reference, "interrupted", &[], 0);
+        assert_eq!(result.code, 1, "{}", result.last);
+        assert!(result
+            .tree
+            .contains_key(Path::new("wrapper-patch/app-icon/AppIcon.appiconset/stale")));
     }
 }

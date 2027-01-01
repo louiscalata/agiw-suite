@@ -71,9 +71,14 @@ impl Runtime for FreePool<'_> {
     // free_pool_call.py: def _free_pool_key(machine)
     fn credentials(&self, machine: &Value) -> Credentials<'_> {
         let mut input = Credentials {
-            free_key: self
-                .free
-                .get_or_init(|| std::env::var("OPENAI_FREE_POOL_API_KEY").unwrap_or_default()),
+            free_key: self.free.get_or_init(|| {
+                let inherited = pool::read_inherited_key();
+                if inherited.is_empty() {
+                    std::env::var("OPENAI_FREE_POOL_API_KEY").unwrap_or_default()
+                } else {
+                    inherited
+                }
+            }),
             ..Credentials::default()
         };
         if crate::python_str::strip(input.free_key).is_empty() {

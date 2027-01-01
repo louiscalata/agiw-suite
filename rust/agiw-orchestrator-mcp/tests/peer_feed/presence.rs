@@ -590,7 +590,7 @@ fn projection_length_boundaries() {
         ("", "health", 64),
         ("", "producer", 64),
         ("", "version", 32),
-        ("models", "id", 256),
+        ("models", "id", 120),
         ("models", "host", 64),
         ("models", "activity", 64),
         ("models", "lane", 64),
@@ -685,4 +685,18 @@ fn malformed_projection_rows() {
     check("_projection_keeps", &inputs, |v| {
         projection_keeps(v).map(|()| Null)
     });
+}
+
+#[test]
+fn colliding_public_names() {
+    let snap = json::loads_with_message(
+        r#"{"sampledAt":1700000000,"activityKnown":true,
+        "sources":[{"id":"lmstudio-api","state":"live","route":"direct"}],
+        "models":[{"id":"/a/foo.gguf","host":"mac","loaded":true,"state":"idle"},
+                  {"id":"/b/foo.gguf","host":"mac","loaded":false}]}"#,
+    )
+    .unwrap();
+    let doc = mac_presence(&snap, "example", None, None).unwrap();
+    assert_eq!(doc.get("loadedListComplete"), Some(&Bool(false)));
+    assert_eq!(doc.get("modelsComplete"), Some(&Bool(false)));
 }

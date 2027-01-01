@@ -25,14 +25,13 @@ def merge_adapters(nvidia: list[dict[str, Any]], adapters: list[dict[str, Any]])
     adapter name/LUID; other adapters (the AMD card) get load and memory from the Windows counters only. Every row
     keeps the counters' busiest engine and its per-process split (for the hands-off cause)."""
     rows, used = [], set()
+    single_nvidia = len(nvidia) == 1 and sum(a["vendor"] == "nvidia" for a in adapters) == 1
     for adapter in adapters:
         smi = next(
             (
                 g
                 for i, g in enumerate(nvidia)
-                if adapter["vendor"] == "nvidia"
-                and i not in used
-                and (g["name"] == adapter["name"] or len([a for a in adapters if a["vendor"] == "nvidia"]) == 1)
+                if adapter["vendor"] == "nvidia" and i not in used and (g["name"] == adapter["name"] or single_nvidia)
             ),
             None,
         )
@@ -431,7 +430,7 @@ class Collector:
         return {
             **lane,
             "ageSeconds": display_age,
-            "_slot_observed_at": at if lane["status"] in ("idle", "busy") else None,
+            "slotObservedUnix": at if lane["status"] in ("idle", "busy") else None,
             "liveTokensPerSecond": lane.get("liveTokensPerSecond") if age <= 5.0 else None,
         }
 
@@ -650,7 +649,7 @@ class Collector:
         lanes = [self._lane(spec, sampled) for spec in specs]
         observation_times = []
         for lane in lanes:
-            at = lane.pop("_slot_observed_at", None)
+            at = lane.get("slotObservedUnix")
             if at is not None:
                 observation_times.append(at)
             lane["process"] = servers.get(lane["id"])

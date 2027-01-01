@@ -11,7 +11,6 @@ import math
 import os
 import re
 import selectors
-import signal
 import stat
 import subprocess
 import threading
@@ -21,6 +20,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable
 
+import bounded_child
 import mem_guard
 import speculative_launch
 import telemetry
@@ -89,6 +89,34 @@ def _source_live(snapshot: dict, source_id: str) -> bool:
     )
 
 
+def _inventory_time(snapshot: dict) -> float | None:
+    """An overlay republishes the inventory without observing it again."""
+    published = snapshot.get("sampledAt")
+    sampled = snapshot.get("fullSampledAt", None if "liveGroups" in snapshot else published)
+    if type(published) not in (int, float) or type(sampled) not in (int, float):
+        return None
+    try:
+        if math.isfinite(published) and math.isfinite(sampled) and sampled <= published:
+            return sampled
+    except OverflowError:
+        pass
+    return None
+
+
+def _fresh_elapsed(snapshot: dict, sampled: float) -> float | None:
+    now = time.time()
+    elapsed = now - snapshot["sampledAt"]
+    if elapsed >= -0.5 and now - sampled <= MAX_SNAPSHOT_AGE:
+        return max(0.0, elapsed)
+    return None
+
+
+def _fresh_row(row: dict, elapsed: float) -> bool:
+    # Overlay ages already include the time up to publication.
+    age = row.get("ageSeconds")
+    return type(age) in (int, float) and 0 <= age <= MAX_SNAPSHOT_AGE and age + elapsed <= MAX_SNAPSHOT_AGE
+
+
 def _target(snapshot: dict | None, action: str, model_id: str) -> dict:
     """Resolve the exact selected ID from a recent trusted local observation."""
     if not isinstance(action, str) or action not in {"load", "unload"}:
@@ -97,11 +125,11 @@ def _target(snapshot: dict | None, action: str, model_id: str) -> dict:
         raise ControlError(400, "A valid exact model ID is required.")
     if not isinstance(snapshot, dict):
         raise ControlError(503, "Model inventory is not available yet.")
-    sampled = snapshot.get("sampledAt")
-    if type(sampled) not in (int, float) or not math.isfinite(sampled):
+    sampled = _inventory_time(snapshot)
+    if sampled is None:
         raise ControlError(503, "Model inventory has no valid sample time.")
-    age = time.time() - sampled
-    if age < -0.5 or age > MAX_SNAPSHOT_AGE:
+    elapsed = _fresh_elapsed(snapshot, sampled)
+    if elapsed is None:
         raise ControlError(503, "Model inventory is stale. Wait for a fresh sample.")
     rows = snapshot.get("models")
     if not isinstance(rows, list):
@@ -110,8 +138,7 @@ def _target(snapshot: dict | None, action: str, model_id: str) -> dict:
     if len(matches) != 1:
         raise ControlError(404, "Selected model is not in the current Mac inventory.")
     row = matches[0]
-    row_age = row.get("ageSeconds")
-    if type(row_age) not in (int, float) or not math.isfinite(row_age) or row_age < 0 or row_age > MAX_SNAPSHOT_AGE:
+    if not _fresh_row(row, elapsed):
         raise ControlError(503, "Selected model observation is stale.")
 
     if action == "load":
@@ -245,7 +272,7 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
         env = telemetry._lms_environment(automatic_unload=True)
     if operation is not None:
         operation.check()
-    process = subprocess.Popen(
+    process = bounded_child.start(
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -258,6 +285,7 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
         operation.register(process)
     output = bytearray()
     selector = None
+    exit_code = None
     deadline = time.monotonic() + timeout
     try:
         selector = selectors.DefaultSelector()
@@ -290,7 +318,9 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
             if remaining <= 0:
                 raise ControlError(504, f"LM Studio {action} timed out after {int(timeout)} seconds.")
             try:
-                exit_code = process.wait(timeout=min(0.1, remaining))
+                exit_code = bounded_child.wait_for_exit(process, min(0.1, remaining))
+                if exit_code == 0:
+                    process.wait(timeout=0)
                 break
             except subprocess.TimeoutExpired:
                 continue
@@ -308,8 +338,7 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
             # the leader: its PGID may now belong to an unrelated process.
             if process.returncode is None:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    if operation is not None:
+                    if bounded_child.kill_group(process, exited=exit_code is not None) and operation is not None:
                         operation.group_signal_sent = True
                 except ProcessLookupError:
                     pass
@@ -328,19 +357,20 @@ def _run_cli(action: str, model_id: str, *, operation: _Operation | None = None)
                 operation.cleanup_failed = True
             raise
         finally:
+            if operation is not None:
+                operation.release(process)
+            bounded_child.finish(process)
             if selector is not None:
                 selector.close()
             if process.stdout is not None:
                 process.stdout.close()
-            if operation is not None:
-                operation.release(process)
 
 
 def _observed(snapshot: dict | None, action: str, model_id: str, model_key: str, after: float) -> bool:
     if not isinstance(snapshot, dict):
         return False
-    sampled = snapshot.get("sampledAt")
-    if type(sampled) not in (int, float) or sampled <= after:
+    sampled = _inventory_time(snapshot)
+    if sampled is None or sampled <= after:
         return False
     rows = snapshot.get("models", [])
     if not isinstance(rows, list):
@@ -425,13 +455,11 @@ def _positive_settlement(snapshot: dict | None, action: str, model_id: str, mode
     """Fresh exact inventory evidence suitable for durable confirmation."""
     if not isinstance(snapshot, dict):
         return False
-    sampled = snapshot.get("sampledAt")
-    if (
-        type(sampled) not in (int, float)
-        or not math.isfinite(sampled)
-        or sampled <= after
-        or not -0.5 <= time.time() - sampled <= MAX_SNAPSHOT_AGE
-    ):
+    sampled = _inventory_time(snapshot)
+    if sampled is None or sampled <= after:
+        return False
+    elapsed = _fresh_elapsed(snapshot, sampled)
+    if elapsed is None:
         return False
     if not (_source_live(snapshot, "lmstudio-api") and _source_live(snapshot, "lms-ps")):
         return False
@@ -441,12 +469,7 @@ def _positive_settlement(snapshot: dict | None, action: str, model_id: str, mode
     relevant = [
         row for row in rows if isinstance(row, dict) and row.get("host") == "mac" and row.get("modelKey") == model_key
     ]
-    if not relevant or not all(
-        type(row.get("ageSeconds")) in (int, float)
-        and math.isfinite(row["ageSeconds"])
-        and 0 <= row["ageSeconds"] <= MAX_SNAPSHOT_AGE
-        for row in relevant
-    ):
+    if not relevant or not all(_fresh_row(row, elapsed) for row in relevant):
         return False
     if action == "load":
         if not _exact_loaded_instance(rows, model_id, model_key):
@@ -621,8 +644,11 @@ class ModelControl:
             self._selected_operation(operation_id)
             if self._operation is not operation or self.status != before or self._worker_active():
                 raise ControlError(409, "The model operation changed during reconciliation; retry its status read.")
-            sampled = snapshot.get("sampledAt") if isinstance(snapshot, dict) else None
-            rows = snapshot.get("models") if isinstance(snapshot, dict) else None
+            sampled = _inventory_time(snapshot) if isinstance(snapshot, dict) else None
+            elapsed = _fresh_elapsed(snapshot, sampled) if sampled is not None else None
+            if elapsed is None:
+                raise ControlError(409, "Fresh inventory has not confirmed the selected model operation.")
+            rows = snapshot.get("models")
             relevant = (
                 [
                     row
@@ -632,21 +658,13 @@ class ModelControl:
                 if isinstance(rows, list)
                 else []
             )
-            fresh_rows = relevant and all(
-                type(row.get("ageSeconds")) in (int, float)
-                and math.isfinite(row["ageSeconds"])
-                and 0 <= row["ageSeconds"] <= MAX_SNAPSHOT_AGE
-                for row in relevant
-            )
+            fresh_rows = relevant and all(_fresh_row(row, elapsed) for row in relevant)
             if self.status["action"] == "load":
                 exact_instance = _exact_loaded_instance(rows, self.status["modelId"], operation.model_key)
             else:
                 exact_instance = True  # _observed checks the exact API instance list for an unload.
             if (
-                type(sampled) not in (int, float)
-                or not math.isfinite(sampled)
-                or not -0.5 <= time.time() - sampled <= MAX_SNAPSHOT_AGE
-                or not fresh_rows
+                not fresh_rows
                 or not exact_instance
                 or not (_source_live(snapshot, "lmstudio-api") and _source_live(snapshot, "lms-ps"))
                 or not _observed(
@@ -703,7 +721,14 @@ class ModelControl:
         return self.read()
 
     def request(
-        self, action: str, model_id: str, *, action_guard=None, speculative=None, automatic: bool = False
+        self,
+        action: str,
+        model_id: str,
+        *,
+        action_guard=None,
+        speculative=None,
+        automatic: bool = False,
+        reviewed_key: str | None = None,
     ) -> dict:
         """Accept a model action; an optional internal guard spans the worker's action and
         confirmation. The guard is entered in the worker before its fresh target check.
@@ -716,6 +741,8 @@ class ModelControl:
         if action == "load":  # unload frees memory and is never gated
             _memory_gate(snapshot, selected, self.memory_config)
         model_key = selected["modelKey"]
+        if reviewed_key is not None and model_key != reviewed_key:
+            raise ControlError(409, "The model on this instance changed. Review the current model before unloading.")
         with self.lock:
             self._check_available()
             started = time.time()
@@ -842,7 +869,7 @@ class ModelControl:
                     if positive:
                         operation.check()
                         confirmed = True
-                        observed_at = observed["sampledAt"]
+                        observed_at = _inventory_time(observed)
                         result = ("succeeded", f"Model {action} confirmed by fresh LM Studio inventory.")
                         break
                     operation.cancelled.wait(0.25)

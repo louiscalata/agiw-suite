@@ -1,6 +1,6 @@
 use crate::inference_stats::{record, StatsError};
 use crate::json::{self, PyStr, Value};
-use crate::python_str::{int_from_str, is_word, isprintable, isspace, lstrip};
+use crate::python_str::{int_from_str, isspace};
 use std::io::Write;
 
 pub const PROMPT: &str = "Reply with exactly the word READY and nothing else.";
@@ -78,41 +78,14 @@ pub fn emit(value: &Value, stdout: &mut dyn Write) -> Output {
 }
 
 // windows_probe.py: def probe_answered(output: object) -> bool
-fn probe_uppercase(output: &PyStr) -> String {
-    let mut text = String::new();
-    for point in output.codepoints() {
-        let c = char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER);
-        let upper = c.to_uppercase();
-        // Case mappings involve printable characters. Ignore newer mappings if
-        // either side is unassigned in Python 3.13's Unicode 15.1 tables.
-        if c.is_ascii() || (isprintable(c) && upper.clone().all(isprintable)) {
-            text.extend(upper);
-        } else {
-            text.push(c);
-        }
-    }
-    text
-}
-
-// windows_probe.py: def probe_answered(output: object) -> bool
 pub fn probe_answered(output: &Value) -> bool {
-    let Value::String(text) = output else {
-        return false;
-    };
-    let text = probe_uppercase(text);
-    for (index, _) in text.match_indices("NOT") {
-        let after = &text[index + 3..];
-        if !text[..index].ends_with(is_word)
-            && after.starts_with(isspace)
-            && lstrip(after)
-                .strip_prefix("READY")
-                .is_some_and(|rest| !rest.starts_with(is_word))
-        {
-            return false;
-        }
-    }
-    text.match_indices("READY").any(|(index, word)| {
-        !text[..index].ends_with(is_word) && !text[index + word.len()..].starts_with(is_word)
+    let marks = |c| isspace(c) || matches!(c, '"' | '\'' | '*' | '_' | '`');
+    output.as_str().is_some_and(|text| {
+        let word = text.trim_matches(marks);
+        word.strip_suffix(['.', '!'])
+            .unwrap_or(word)
+            .trim_end_matches(marks)
+            .eq_ignore_ascii_case("READY")
     })
 }
 

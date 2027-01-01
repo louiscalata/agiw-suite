@@ -1211,7 +1211,9 @@ class RegistryTests(ChildCase):
 
     def test_pause_stops_the_job_and_same_user_descendants_then_resume_continues_them(self):
         self.ps.add(VIRTUAL, self.child.pid)  # a descendant
-        self.ps.add(VIRTUAL + 1, VIRTUAL, uid=0)  # another user's: never signalled
+        foreign = 0 if self.uid != 0 else 1
+        self.ps.add(VIRTUAL + 1, VIRTUAL, uid=foreign)  # another user's: never signalled
+        self.assertNotEqual(foreign, self.uid)
         self.registry.register(self.child.pid, "job")
         jobs = self.registry.pause_all()
         self.assertEqual([m["pid"] for m in jobs[0]["members"]], [self.child.pid, VIRTUAL])
@@ -1817,6 +1819,31 @@ def hook_payload(tool, **tool_input):
 
 
 class HookTests(CliCase):
+    def test_printed_command_substitutions(self):
+        for command, expected in (
+            ("bash -c '$(echo npm ci)'", ("npm ci", "build")),
+            ('bash -c "$(echo npm ci)"', ("npm ci", "build")),
+            ('eval "$(echo npm ci)"', ("npm ci", "build")),
+            ("bash -c 'eval \"$(echo npm ci)\"'", ("npm ci", "build")),
+            ("`echo npm ci`", ("npm ci", "build")),
+            ("$(echo 'lms load m')", ("lms load", "model")),
+            ("`printf '%s %s' ollama 'run x'`", ("ollama run", "model")),
+            (r"true && $(printf 'npm ci\n')", ("npm ci", "build")),
+            ("$(echo npm) ci", ("npm ci", "build")),
+            ("echo hello", None),
+            ("echo npm ci", None),
+            ("printf '%s\\n' hello", None),
+            ("bash -c 'echo $(echo npm ci)'", None),
+            ('git commit -m "$(echo npm ci)"', None),
+            ("echo `echo npm ci`", None),
+            ("echo $(printf 'npm ci')", None),
+            ("'$(echo npm ci)'", None),
+            ("$(echo $cmd ci)", None),
+        ):
+            with self.subTest(command=command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                self.assertEqual(mem_guard.hook_match(payload), expected)
+
     TABLE = [
         (hook_payload("Bash", command="xcodebuild -scheme App test"), TIGHT, 2),
         (hook_payload("Bash", command="ls -la"), CRITICAL, 0),

@@ -108,7 +108,7 @@ const canonicalRuntimeGraph=runtimeGraph;runtimeGraph=()=>snapshot?.fleetState?c
   renderActivity,renderActivitySummary,renderVitals,renderSummary,vitalsInput,syncCompactUI,toggleActivity,toggleAbout,closeCompactSidebar,setSidebarOpen,
   rebuildPanel,disclosure,onlineCodeSummary,liveNow,renderInspector,modelControlPollWanted,onlineCodePollWanted,pollOnlineCodeAction,
   renderFleetAttention,renderModelScope,renderList,setModelScope,
-  renderAutoUnload,pollAutoUnload,requestAutoUnload,requestModelAction,openActionReview,closeActionReview,confirmActionReview,get autoUnloadState(){return autoUnloadState;},
+  renderAutoUnload,pollAutoUnload,requestAutoUnload,requestModelAction,pollModelControl,openActionReview,closeActionReview,confirmActionReview,get autoUnloadState(){return autoUnloadState;},
   requestOnlineCodeAction,updateOnlineCodeMode,updateInferenceFix,openFixInference,closeFixInference,renderMemoryBanner,dismissMemoryBanner,
   get memoryDismissed(){return memoryDismissed;},
   get graph(){return graph;},
@@ -156,12 +156,20 @@ for (const offset of [0, 4, 7, 31]) {
     const {api, $} = fleetHarness(offset);
     api.renderSummary();
     const expected = fleet.fleetSummary(fleetFixture, {now: fleetFixture.now + offset});
-    assert.match($('headline').textContent, new RegExp(expected.headline));
-    if (expected.counts.answering === null) {
+    if (offset > 3) {
       assert.match($('headline').textContent, /Answering count unknown; 4 lanes configured/);
-      assert.doesNotMatch($('headline').textContent, /0 of 4 lanes answering/);
-    } else assert.match($('headline').textContent, new RegExp(`${expected.counts.answering} of 4 lanes answering`));
-    assert.equal($('activeCount').textContent, expected.counts.answering === null ? 'Not measured' : String(expected.counts.answering));
+      assert.doesNotMatch($('headline').textContent, /\d of 4 lanes answering/);
+      assert.equal($('activeCount').textContent, 'Not measured');
+      assert.match($('feedFreshness').textContent, /Feed stale/);
+      assert.doesNotMatch($('machineLanes').textContent, /endpoint answering/);
+    } else {
+      assert.match($('headline').textContent, new RegExp(expected.headline));
+      if (expected.counts.answering === null) {
+        assert.match($('headline').textContent, /Answering count unknown; 4 lanes configured/);
+        assert.doesNotMatch($('headline').textContent, /0 of 4 lanes answering/);
+      } else assert.match($('headline').textContent, new RegExp(`${expected.counts.answering} of 4 lanes answering`));
+      assert.equal($('activeCount').textContent, expected.counts.answering === null ? 'Not measured' : String(expected.counts.answering));
+    }
     assert.equal($('loadedCount').textContent, '4');
     assert.match($('attentionReasons').textContent, /Mac Pro.*deep/i);
     assert.doesNotMatch($('headline').textContent, /idle|quiet|blocked|healthy/i);
@@ -1766,6 +1774,23 @@ test('Runtime inspector: absent, stale and paused caller evidence stays unknown'
   }
 });
 
+test('a recorded route with unknown ownership stays unknown across the map', () => {
+  const { api, $, body } = drawerHarness();
+  const route = { runId: 'bound-route', layout: 'legacy', status: 'unverified', live: false };
+  for (const state of ['ready', 'unresolved']) {
+    api.setFeed({ ...pcSnapshot(nowSeconds(), {}), components: [{ id: 'nisi', state }],
+      pipeline: { status: 'unknown', runId: route.runId, pipelines: [route] } });
+    api.select('pipeline');
+    api.renderInspector();
+    api.renderVitals();
+    assert.equal($('vitalRoute').querySelector('small').textContent, 'State unknown');
+    assert.equal(api.nodeSubtitle('pipeline'), 'ROUTE STATE UNKNOWN');
+    assert.equal(body.querySelector('.panel-summary').querySelector('strong').textContent, 'Route state unknown');
+    assert.match(body.textContent, /Owner process unverified/);
+    assert.doesNotMatch(body.textContent, /Unsettled run|still open/);
+  }
+});
+
 test('Fix Nisi + Jev: a pending Nisi record leads the Nisi + Jev inspector with its age and owner; its footer offers the fix', () => {
   const { api, $, body } = drawerHarness();
   api.setFeed(pendingFeed({ pendingMarkerAgeSeconds: 33000, pendingMarkerOwner: 'anonymous (legacy)' }));
@@ -2332,6 +2357,18 @@ test('auto-unload control starts disabled, reads app state, and writes one exact
   assert.equal(calls[2].options.headers['Content-Type'], 'application/json');
 });
 
+test('auto-unload treats a state-unavailable reading as unknown and does not offer a write', async () => {
+  const unavailable = { enabled: false, blocked: 'state unavailable (ValueError)', configError: null };
+  const { api, $, calls } = autoUnloadHarness([{ status: 200, body: unavailable }]);
+  await api.pollAutoUnload(true);
+  assert.equal($('autoUnloadMode').textContent, 'State unknown');
+  assert.equal($('autoUnloadToggle').disabled, true);
+  assert.equal($('autoUnloadToggle').textContent, 'Unavailable');
+  await api.requestAutoUnload({reviewedEnabled: true});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.method, 'GET');
+});
+
 test('auto-unload stays disabled for standalone, malformed, unavailable and invalid configuration states', async () => {
   const { api, $, calls } = autoUnloadHarness([
     { status: 501, body: { message: 'app only' } },
@@ -2857,12 +2894,39 @@ test('the model review names the host the POST acts on, for both hosts', async (
     api.setFeed({...pendingFeed(),host,modelControl:{supported:true},models:[model]});
     api.spyScope();api.setModelScope('all');
     api.select(`model:${host}:fixture/a`);
+    api.setModelControl({status:'idle'});
     await api.requestModelAction();
     assert.equal($('actionReview').open,true,host);
     assert.equal($('actionReviewTarget').textContent,`${word} · fixture/a`);
     assert.equal(calls.length,0,'opening the review sends nothing');
     api.closeActionReview();
   }
+});
+
+test('unload review binds the model key through confirmation and submission', async () => {
+  const writes=[];
+  const {api,$}=harness({extra:{fetch:async(url,options)=>{
+    if(options?.method==='POST')writes.push(JSON.parse(options.body));
+    return {ok:true,status:200,json:async()=>({status:'idle'})};
+  }}});
+  const show=modelKey=>{
+    const model={id:'alias',instanceId:'alias',modelKey,host:'mac',source:'lms-ps',state:'idle',
+      loaded:true,queued:0,loadedInstanceIds:['alias'],ageSeconds:0};
+    api.setFeed({...pendingFeed(),host:'mac',modelControl:{supported:true},models:[model]});
+    api.spyScope();api.setModelScope('all');api.select('model:mac:alias');
+  };
+  show('vendor/model');
+  api.setModelControl({status:'idle'});
+  await api.requestModelAction();
+  assert.equal($('actionReviewTarget').textContent,'This Mac · vendor/model · instance alias');
+  show('other/model');
+  api.confirmActionReview();
+  await settle();
+  assert.equal(writes.length,0);
+  await api.requestModelAction();
+  api.confirmActionReview();
+  await settle();
+  assert.deepEqual(writes,[{action:'unload',modelId:'alias',modelKey:'other/model'}]);
 });
 
 test('model review binds exact model and action and rechecks freshness before confirmation', async () => {
@@ -2876,6 +2940,7 @@ test('model review binds exact model and action and rechecks freshness before co
   api.setFeed(feed());
   api.spyScope();api.setModelScope('all');
   api.select('model:mac:fixture/a');
+  api.setModelControl({status:'idle'});
   $('modelAction').focus();
   await api.requestModelAction();
   assert.equal($('actionReview').open,true);
@@ -3248,4 +3313,31 @@ test('A lost action reply keeps its baseline across operationId 0 and stale read
     assert.equal($('onlineCodeStatus').textContent, 'Local server ready');
     assert.equal($('fixInferenceSubmit').disabled, false);
   }
+});
+
+test('late control reads cannot unlock a newer operation or overwrite a submission', async () => {
+  const reads = [];
+  const {api,$} = harness({extra:{fetch: async (url, options) => {
+    if (options.method === 'POST') return {ok:true,json:async()=>({status:'running',modelId:'fixture/a'})};
+    return {ok:true,json:()=>new Promise(resolve=>reads.push(resolve))};
+  }}});
+  const model = {id:'fixture/a',modelKey:'fixture/a',host:'mac',source:'lmstudio-api',state:'unloaded',loaded:false,ageSeconds:0};
+  api.setFeed({...pendingFeed(),host:'mac',modelControl:{supported:true},models:[model]});
+  api.spyScope();api.setModelScope('all');api.select('model:mac:fixture/a');
+  const old = api.pollModelControl(); await settle();
+  const recent = api.pollModelControl();
+  await settle();
+  reads[1]({status:'running',modelId:model.id}); await recent;
+  reads[0]({status:'idle'}); await old;
+  assert.equal($('modelAction').disabled, true);
+  api.setModelControl({status:'idle'});
+  const pending = api.pollModelControl();
+  await settle();
+  await api.requestModelAction();
+  api.confirmActionReview();
+  await settle();
+  reads[2]({status:'idle'}); await pending;
+  assert.equal($('modelAction').disabled, true);
+  reads[3]({status:'idle'}); await settle();
+  assert.equal($('modelAction').disabled, false);
 });

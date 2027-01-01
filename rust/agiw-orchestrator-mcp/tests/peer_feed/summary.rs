@@ -374,6 +374,111 @@ fn documents_and_partial_inventories() {
 }
 
 #[test]
+fn published_lane_names() {
+    let mut doc = report("windows", "sample");
+    let rows = json::loads_with_message(
+        r#"[{"id":"llama","loadedState":"loaded","lane":"fast"},
+        {"id":"llama.gguf","loadedState":"loaded","lane":"deep"},
+        {"id":"foo%bar","loadedState":"loaded"},{"id":"~foo","loadedState":"loaded"}]"#,
+    )
+    .unwrap();
+    doc.set("modelsTotal", Value::integer(4));
+    doc.set("models", rows.clone());
+    let feed = summary(&doc, "share", 1.0, "windows").unwrap();
+    assert_eq!(feed.get("models"), Some(&rows));
+    assert_eq!(feed.get("modelsComplete"), Some(&Bool(true)));
+}
+
+#[test]
+fn windows_slot_clock() {
+    let mut fixtures = Fixtures::default();
+    for at in [Float(0.), Null, Bool(false), Float(100.)] {
+        let mut doc = report("windows", "sample");
+        let Value::Array(models) = doc.get("models").unwrap() else {
+            panic!()
+        };
+        let row = change(&models[0], "slotObservedUnix", at);
+        doc.set("models", Array(vec![row]));
+        let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+        for now in [10., 15., 15.001] {
+            check_report(&mut fixtures, doc.clone(), "share", now, None, None);
+            check_report(&mut fixtures, projected.clone(), "lan", now, None, None);
+        }
+    }
+    fixtures.compare();
+}
+
+#[test]
+fn served_model_follows_lane() {
+    let mut doc = report("windows", "sample");
+    for (served, expected) in [("org/model", "org/model"), ("", ""), ("/a/foo.gguf", "foo")] {
+        let mut row = json::loads_with_message(
+            r#"{"id":"m","loadedState":"loaded","activity":"busy","lane":"fast"}"#,
+        )
+        .unwrap();
+        row.set("servedModel", Value::string(served));
+        row.set("slotsBusy", Value::integer(1));
+        doc.set("models", Array(vec![row.clone()]));
+        row.set("servedModel", Value::string(expected));
+        let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+        let feed = summary(&doc, "share", 1.0, "windows").unwrap();
+        let wanted = json::dumps(&Array(vec![row]), json::DUMPS_COMPACT);
+        for status in [projected, feed] {
+            assert_eq!(
+                json::dumps(status.get("models").unwrap(), json::DUMPS_COMPACT),
+                wanted
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_paths_remain_incomplete_on_collision() {
+    let mut doc = report("windows", "sample");
+    let rows = json::loads_with_message(
+        r#"[{"id":"/a/foo.gguf","loadedState":"loaded","lane":"fast","servedModel":"/a/foo.gguf"},
+        {"id":"/b/foo.gguf","loadedState":"loaded","lane":"deep"}]"#,
+    )
+    .unwrap();
+    doc.set("modelsTotal", Value::integer(2));
+    doc.set("models", rows);
+    let projected = agiw_orchestrator_mcp::peer_link::project_status(&doc).unwrap();
+    for status in [&doc, &projected] {
+        let feed = summary(status, "share", 1.0, "windows").unwrap();
+        assert_eq!(feed.get("modelsComplete"), Some(&Bool(false)));
+        let Some(Array(models)) = feed.get("models") else {
+            panic!()
+        };
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].get("id"), Some(&Value::string("foo")));
+        assert_eq!(models[0].get("servedModel"), Some(&Value::string("foo")));
+    }
+}
+
+#[test]
+fn conflicting_public_states() {
+    let mut fixtures = Fixtures::default();
+    let mut doc = report("windows", "sample");
+    doc.set("modelsTotal", Value::integer(2));
+    let fast =
+        json::loads_with_message(r#"{"id":"foo","loadedState":"inactive","lane":"fast"}"#).unwrap();
+    let loaded = change(&fast, "loadedState", Value::string("loaded"));
+    for (lane, separate) in [("fast", false), ("deep", true)] {
+        let rows = Array(vec![
+            fast.clone(),
+            change(&loaded, "lane", Value::string(lane)),
+        ]);
+        doc.set("models", rows.clone());
+        let feed = summary(&doc, "lan", 1.0, "windows").unwrap();
+        assert_eq!(feed.get("modelsComplete"), Some(&Bool(separate)));
+        let expected = if separate { rows } else { Array(vec![]) };
+        assert_eq!(feed.get("models"), Some(&expected));
+        check_report(&mut fixtures, doc.clone(), "lan", 1.0, None, None);
+    }
+    fixtures.compare();
+}
+
+#[test]
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
 fn surrogate_model_ids() {
     let mut fixtures = Fixtures::default();
@@ -850,4 +955,27 @@ fn merged_identities_and_legacy_fallback() {
     }
     assert_eq!(fixtures.inputs.len(), 13 + cases());
     fixtures.compare();
+}
+
+#[test]
+fn monitor_legacy_inventory_requires_true() {
+    let mut doc = report("windows", "windows");
+    doc.set("kind", Null);
+    doc.set("models", Array(vec![]));
+    for flag in [Null, Value::integer(1), Bool(false), Bool(true)] {
+        doc.set("modelsComplete", flag.clone());
+        let feed = summary(&doc, "share", 0., "windows").unwrap();
+        assert_eq!(feed.get("modelsComplete"), Some(&Bool(flag == Bool(true))));
+    }
+}
+
+#[test]
+fn monitor_unknown_windows_health_keeps_memory() {
+    let doc = change(&report("windows", "pc"), "health", Value::string("unknown"));
+    let entry = summarize_document(&doc, "lan", 0., None, None);
+    let feed = entry.get("feed").unwrap();
+    let memory = feed.get("memory").unwrap();
+    assert_eq!(memory.get("level"), Some(&Value::string("tight")));
+    assert_eq!(memory.get("availablePercent"), Some(&Float(35.)));
+    assert_eq!(feed.get("health"), doc.get("health"));
 }

@@ -233,6 +233,25 @@ fn clean_output_parity() {
 }
 
 #[test]
+fn failed_cli_stops_detached_writer() {
+    let root = Temp::new();
+    install_mock(
+        &root.0,
+        "#!/bin/sh\n(/bin/sleep .3; touch done) >/dev/null 2>&1 &\nexit 7\n",
+    );
+    let home = root.0.clone();
+    let cli = Cli::new(home.clone(), move |exe| {
+        let mut command = Command::new(exe);
+        command.current_dir(&home);
+        command
+    });
+    let error = run_cli(&cli, "unload", "fixture", None).unwrap_err();
+    assert_eq!(error.status, Some(502));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!root.0.join("done").exists());
+}
+
+#[test]
 // model_control.py: def _run_cli(action, model_id, *, operation=None)
 fn run_cli_parity() {
     let root = Temp::new();

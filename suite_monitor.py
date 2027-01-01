@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import heapq
 import json
 import os
 import re
@@ -12,15 +13,18 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
+from itertools import chain
 from pathlib import Path
 from time import monotonic as _wait_clock
 
 import suite_lanes_local
 
 try:
+    import suite_lanes_frontier
     from suite_lanes_frontier import _lane as _frontier_lane
     from suite_lanes_frontier import collect_frontier_lanes, collect_tool_lanes
 except ImportError:
+    suite_lanes_frontier = None
 
     def _missing(now, config):
         return [], [], [{"lane": "frontier", "error": "collector missing"}]
@@ -60,6 +64,7 @@ _CACHE = {"at": 0.0, "value": None}
 _LOCK = threading.Lock()
 _COLLECT_TIMEOUT_SECONDS = 2.5
 _COLLECTING = (threading.Lock(), threading.Lock())
+_COLLECT_CANCEL = (threading.Event(), threading.Event())
 
 
 def load_config():
@@ -97,6 +102,60 @@ def _collector_errors(lane_id, exc):
     return {"lane": lane_id, "error": f"{type(exc).__name__}: {suite_lanes_local._clean(message)}"}
 
 
+_MAX_ROUTE_BYTES = 64 * 1024
+
+
+def _route(raw):
+    try:
+        row = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    lane = row.get("lane") if isinstance(row, dict) else None
+    if (
+        not isinstance(lane, str)
+        or lane not in LANE_TIERS
+        or not all(isinstance(row.get(key), str) for key in ("at", "task", "outcome"))
+        or (row.get("escalated_from") is not None and not isinstance(row.get("escalated_from"), str))
+    ):
+        return None
+    return {
+        "at": row["at"],
+        "task": row["task"],
+        "lane": lane,
+        "tier": LANE_TIERS[lane],
+        "outcome": row["outcome"],
+        "escalated_from": row.get("escalated_from"),
+    }
+
+
+def _ledger_routes(config, errors):
+    invalid = 0
+    try:
+        route_path = Path(config.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
+        if not route_path.is_absolute():
+            route_path = Path(config.get("home") or Path.home()) / route_path
+        with route_path.open("rb") as stream:
+            while raw := stream.readline(_MAX_ROUTE_BYTES + 1):
+                if len(raw) > _MAX_ROUTE_BYTES and not raw.endswith(b"\n"):
+                    # Drain the same line without parsing fragments as routes.
+                    while raw and not raw.endswith(b"\n"):
+                        raw = stream.readline(_MAX_ROUTE_BYTES)
+                    invalid += 1
+                elif (row := _route(raw)) is None:
+                    invalid += 1
+                else:
+                    yield row
+    except UnicodeEncodeError:
+        errors.append({"lane": "routes", "error": "UnicodeEncodeError: cannot encode route ledger path"})
+    except OSError:
+        pass
+    if invalid:
+        error = {"lane": "routes", "error": "ValueError: invalid route row"}
+        if invalid > 1:
+            error["count"] = invalid
+        errors.append(error)
+
+
 def collect_suite(now=None, config=None):
     config = load_config() if config is None else config
     when = dt.datetime.now(dt.timezone.utc) if now is None else now
@@ -112,11 +171,15 @@ def collect_suite(now=None, config=None):
     collectors = (collect_tool_lanes, collect_frontier_lanes)
 
     def run_collector(index, collector):
+        if suite_lanes_frontier is not None:
+            suite_lanes_frontier.install_collect_cancel(_COLLECT_CANCEL[index])
         try:
             results[index] = collector(when, local_config)
         except Exception as exc:  # noqa: BLE001 - collector boundary
             failures[index] = exc
         finally:
+            if suite_lanes_frontier is not None:
+                suite_lanes_frontier.clear_collect_cancel()
             _COLLECTING[index].release()
             done[index].set()
 
@@ -127,6 +190,7 @@ def collect_suite(now=None, config=None):
     for index, worker in enumerate(workers):
         if not _COLLECTING[index].acquire(blocking=False):
             continue
+        _COLLECT_CANCEL[index].clear()
         try:
             worker.start()
         except BaseException:
@@ -138,6 +202,7 @@ def collect_suite(now=None, config=None):
             done[index].wait(max(0, deadline - time.monotonic()))
         lane_id = "claude-code" if collector is collect_tool_lanes else "frontier"
         if not done[index].is_set():
+            _COLLECT_CANCEL[index].set()
             errors.append({"lane": lane_id, "error": "collector timed out"})
             group = _TOOL_TIMEOUT_LANES if collector is collect_tool_lanes else _FRONTIER_TIMEOUT_LANES
             for spec in group:
@@ -169,42 +234,7 @@ def collect_suite(now=None, config=None):
     for lane in lanes:
         lane["tier"] = LANE_TIERS.get(lane.get("id"), lane.get("tier", 99))
     lanes.sort(key=lambda lane: (lane.get("tier", 99), positions.get(lane.get("id"), 999)))
-    try:
-        route_path = Path(config.get("routes_ledger", "~/.local/state/agiw/lanes/routes.jsonl")).expanduser()
-        if not route_path.is_absolute():
-            route_path = Path(config.get("home") or Path.home()) / route_path
-        if route_path.exists():
-            with route_path.open("rb") as stream:
-                for raw in stream:
-                    try:
-                        row = json.loads(raw.decode("utf-8"))
-                        lane_id = row.get("lane") if isinstance(row, dict) else None
-                        if (
-                            lane_id not in LANE_TIERS
-                            or not isinstance(row.get("at"), str)
-                            or not isinstance(row.get("task"), str)
-                            or not isinstance(row.get("outcome"), str)
-                            or (
-                                row.get("escalated_from") is not None and not isinstance(row.get("escalated_from"), str)
-                            )
-                        ):
-                            errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
-                            continue
-                        routes.append(
-                            {
-                                "at": row["at"],
-                                "task": row["task"],
-                                "lane": lane_id,
-                                "tier": LANE_TIERS[lane_id],
-                                "outcome": row["outcome"],
-                                "escalated_from": row.get("escalated_from"),
-                            }
-                        )
-                    except (ValueError, TypeError):
-                        errors.append({"lane": "routes", "error": "ValueError: invalid route row"})
-    except OSError:
-        pass
-    routes = sorted(routes, key=lambda row: row.get("at") or "", reverse=True)[:50]
+    routes = heapq.nlargest(50, chain(routes, _ledger_routes(config, errors)), key=lambda row: row.get("at") or "")
     tier_labels = (
         config.get("pipeline", {}).get("tier_labels", DEFAULT_TIERS)
         if isinstance(config.get("pipeline", {}), dict)

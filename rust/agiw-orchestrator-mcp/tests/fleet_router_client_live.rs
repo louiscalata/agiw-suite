@@ -91,6 +91,17 @@ fn listener() -> (TcpListener, u16) {
 }
 
 #[test]
+fn default_and_explicit_wait_at_same_value() {
+    let mut oracle = oracle();
+    for wait in [Value::Null, Value::integer(90)] {
+        let mut item = row(&oracle.home, 9);
+        item.set("job_timeout_s", wait);
+        save(&oracle.home, &config(item));
+        compare_load(&mut oracle, None);
+    }
+}
+
+#[test]
 // agiw/fleet_router_client.py: def load_workers(path)
 fn load_workers_parity() {
     let mut oracle = oracle();
@@ -351,7 +362,10 @@ fn compare_request(oracle: &mut Oracle, method: &str, body: Value, response: Opt
         ("body", body.clone()),
     ]));
     let (workers, _) = load_workers(&oracle.home, &oracle.home.join("config.json")).unwrap();
-    let mut transport = LiveTransport { workers: &workers };
+    let mut transport = LiveTransport {
+        workers: &workers,
+        worker_timeouts: Default::default(),
+    };
     let actual =
         match transport.request(WORKER, method, path, (body != Value::Null).then_some(&body)) {
             Ok((status, value)) => Value::Array(vec![Value::integer(status.into()), value]),
@@ -476,7 +490,9 @@ fn compare_dispatch(oracle: &mut Oracle, post: impl AsRef<[u8]>, code: u8, marke
     save(&oracle.home, &config(row(&oracle.home, port)));
     let ready = reply(
         200,
-        &format!(r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true}}"#),
+        &format!(
+            r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true,"model":"fixture-model"}}"#
+        ),
     );
     let wire = serve(listener, vec![ready.into_bytes(), post.as_ref().to_vec()]);
     let file = oracle.home.join("config.json");
@@ -609,7 +625,9 @@ fn main_parity() {
     assert!(compare_cli(&mut oracle, &["--config", path], 2).contains("CONFIG_INVALID"));
     let ready = reply(
         200,
-        &format!(r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true}}"#),
+        &format!(
+            r#"{{"worker_id":"{WORKER}","busy":false,"model_ready":true,"model":"fixture-model"}}"#
+        ),
     );
     for (replies, code, marker) in [
         (vec![reply(302, "{}")], 2, "no-verified-local-worker"),

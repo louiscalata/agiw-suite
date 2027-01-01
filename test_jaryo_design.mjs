@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import * as fs from 'node:fs';
-import { existsSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -14,7 +15,7 @@ import { applyTheme, escapeHtml, nextIndex, pipelineMarkup, readThemeChoice } fr
 import { checkKit, contrastRatio } from './jaryo/contract.mjs';
 import { parseArgs, run } from './jaryo/cli.mjs';
 import { installKit, KIT_FILES, kitRoot } from './jaryo/install.mjs';
-import { frameMessage, handleMessage, readFrames } from './jaryo/mcp.mjs';
+import { frameMessage, handleMessage, readFrames, serveMcp } from './jaryo/mcp.mjs';
 import { resolveTheme } from './jaryo/theme.mjs';
 
 const kit = kitRoot();
@@ -175,6 +176,261 @@ test('the install manifest includes every kit module', () => {
   assert.deepEqual(KIT_FILES.filter(isKitModule).sort(), modules);
 });
 
+function fakeKit(root) {
+  const source = join(root, 'kit');
+  for (const rel of KIT_FILES) {
+    const file = join(source, rel);
+    fs.mkdirSync(dirname(file), { recursive: true });
+    fs.writeFileSync(file, rel === 'contract.mjs'
+      ? '/** File-level contract for the kit */\nexport function checkKit() {}\n' : rel);
+  }
+  return source;
+}
+
+test('install refuses destinations below a link to the source before writing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-source-'));
+  try {
+    const source = fakeKit(root);
+    const link = join(root, 'link');
+    symlinkSync(source, link, 'junction');
+    for (const rel of ['nested-out', 'one/two/deep', 'demo']) {
+      assert.throws(() => installKit(join(link, rel), source), /Refusing to install into the kit source/);
+    }
+    assert.equal(existsSync(join(source, 'nested-out')), false);
+    assert.equal(existsSync(join(source, 'one')), false);
+    assert.equal(existsSync(join(source, 'demo', 'tokens.json')), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('install distinguishes a case alias of the source from a separate directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-case-'));
+  try {
+    const source = fakeKit(root);
+    const other = join(root, 'Kit');
+    if (existsSync(other)) {
+      for (const [from, to] of [[source, other], [other, source]]) {
+        for (const rel of ['', 'nested', 'demo/one/two']) {
+          assert.throws(() => installKit(join(to, rel), from), /Refusing to install into the kit source/);
+        }
+      }
+      assert.equal(existsSync(join(source, 'nested')), false);
+      assert.equal(existsSync(join(source, 'demo/one')), false);
+    } else {
+      fs.mkdirSync(other);
+      assert.equal(installKit(other, source), other);
+      assert.equal(readFileSync(join(other, 'README.md'), 'utf8'), 'README.md');
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('install keeps new, nested and linked destinations outside the source usable', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-outside-'));
+  try {
+    const source = fakeKit(root);
+    const folder = join(root, 'kit-other');
+    fs.mkdirSync(folder);
+    symlinkSync(folder, join(root, 'link'), 'junction');
+    for (const rel of ['fresh', 'kit2', 'several/missing/levels', 'link/child', 'link', 'fresh']) {
+      const dest = join(root, rel);
+      assert.equal(installKit(dest, source), dest);
+      assert.equal(readFileSync(join(dest, 'README.md'), 'utf8'), 'README.md');
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('install accepts a destination linked to a directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-dest-'));
+  try {
+    const folder = join(root, 'folder');
+    const dest = join(root, 'link');
+    fs.mkdirSync(folder);
+    symlinkSync(folder, dest, 'junction');
+    assert.equal(installKit(dest), dest);
+    assert.equal(lstatSync(dest).isSymbolicLink(), true);
+    for (const rel of KIT_FILES) {
+      assert.deepEqual(readFileSync(join(folder, rel)), readFileSync(join(kit, rel)));
+    }
+    assert.throws(() => installKit(dest, folder), /Refusing to install into the kit source/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('install refuses a file, a link to a file and a dangling destination before copying', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jaryo-dest-'));
+  try {
+    const file = join(root, 'file');
+    const linked = join(root, 'linked');
+    const dangling = join(root, 'dangling');
+    fs.writeFileSync(file, 'keep');
+    symlinkSync(file, linked, 'junction');
+    symlinkSync(join(root, 'missing'), dangling, 'junction');
+    for (const dest of [file, linked, dangling]) {
+      assert.throws(() => installKit(dest), /Refusing to install: .*(file|directory)/);
+    }
+    assert.equal(readFileSync(file, 'utf8'), 'keep');
+    assert.equal(lstatSync(linked).isSymbolicLink(), true);
+    assert.equal(lstatSync(dangling).isSymbolicLink(), true);
+    assert.deepEqual(fs.readdirSync(root).sort(), ['dangling', 'file', 'linked']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('install refuses colliding files before copying anything', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-collide-'));
+  try {
+    const readme = join(dest, 'README.md');
+    fs.writeFileSync(readme, 'my notes');
+    assert.throws(() => installKit(dest), /README\.md/);
+    assert.equal(readFileSync(readme, 'utf8'), 'my notes');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+    assert.equal(existsSync(join(dest, 'contract.mjs')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('reinstall over an existing kit copy keeps working', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-reinstall-'));
+  try {
+    installKit(dest);
+    fs.writeFileSync(join(dest, 'README.md'), 'earlier kit copy');
+    assert.equal(installKit(dest), dest);
+    assert.notEqual(readFileSync(join(dest, 'README.md'), 'utf8'), 'earlier kit copy');
+    assert.equal(existsSync(join(dest, 'contract.mjs')), true);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('a project contract.mjs does not let install overwrite README', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-project-contract-'));
+  try {
+    const readme = join(dest, 'README.md');
+    const contract = join(dest, 'contract.mjs');
+    fs.writeFileSync(readme, 'my notes');
+    fs.writeFileSync(contract, 'export function check(root) { return []; }\n');
+    assert.throws(() => installKit(dest), /README\.md/);
+    assert.equal(readFileSync(readme, 'utf8'), 'my notes');
+    assert.equal(readFileSync(contract, 'utf8'), 'export function check(root) { return []; }\n');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('reinstall recognises an earlier kit copy by contract content', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-old-kit-'));
+  try {
+    fs.writeFileSync(join(dest, 'contract.mjs'),
+      '/** File-level contract for the kit. Returns human-readable problems. */\nexport function checkKit(root) { return []; }\n');
+    fs.writeFileSync(join(dest, 'README.md'), 'earlier kit copy');
+    assert.equal(installKit(dest), dest);
+    assert.notEqual(readFileSync(join(dest, 'README.md'), 'utf8'), 'earlier kit copy');
+    assert.match(readFileSync(join(dest, 'contract.mjs'), 'utf8'), /KIT_TOKENS_SHA256/);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('install refuses a dangling symlink instead of writing through it', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-dangling-'));
+  const outside = join(tmpdir(), `jaryo-outside-${process.pid}-${Date.now()}`);
+  try {
+    symlinkSync(outside, join(dest, 'README.md'));
+    assert.throws(() => installKit(dest), /README\.md/);
+    assert.equal(lstatSync(join(dest, 'README.md')).isSymbolicLink(), true);
+    assert.equal(existsSync(outside), false);
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+    await rm(outside, { force: true });
+  }
+});
+
+const executable = file => readFileSync(file, 'utf8')
+  .replace(/^#![^\n]*\n/, '').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '')
+  .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(realpathSync(file)).href));
+
+test('Windows install compares source paths without case and keeps the destination spelling', () => {
+  const check = runInNewContext(`${executable(join(kit, 'install.mjs'))}\nassertInstallDest`, {
+    ...path.win32, fileURLToPath, process: { platform: 'win32' },
+  });
+  assert.throws(() => check('C:\\Kit', 'c:\\KIT\\child'), /Refusing to install into the kit source/);
+  assert.equal(check('C:\\Kit', 'C:\\Kit-Other'), 'C:\\Kit-Other');
+  assert.equal(check('C:\\Kit', 'D:\\Kit'), 'D:\\Kit');
+});
+
+test('install refuses clearly when a parent path is a file', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-parent-file-'));
+  try {
+    fs.writeFileSync(join(dest, 'demo'), 'not a directory');
+    assert.throws(() => installKit(dest), /Refusing to install: .*demo/);
+    assert.equal(readFileSync(join(dest, 'demo'), 'utf8'), 'not a directory');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('install refuses before copying when Windows reports ENOENT below a file', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-parent-file-'));
+  try {
+    const parent = join(dest, 'demo');
+    fs.writeFileSync(parent, 'not a directory');
+    const install = runInNewContext(`${executable(join(kit, 'install.mjs'))}\ninstallKit`, {
+      ...fs, ...path, fileURLToPath, pathToFileURL,
+      lstatSync(file, ...args) {
+        if (dirname(file) === parent) throw Object.assign(new Error('missing child'), { code: 'ENOENT' });
+        return lstatSync(file, ...args);
+      },
+    });
+    assert.throws(() => install(dest), /demo/);
+    assert.deepEqual(fs.readdirSync(dest), ['demo']);
+    assert.equal(readFileSync(parent, 'utf8'), 'not a directory');
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('reinstall refuses a linked parent before replacing kit files', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-linked-parent-'));
+  try {
+    const outside = join(dest, 'other');
+    fs.mkdirSync(outside);
+    symlinkSync(outside, join(dest, 'marks'), 'junction');
+    fs.copyFileSync(join(kit, 'contract.mjs'), join(dest, 'contract.mjs'));
+    fs.writeFileSync(join(dest, 'tokens.json'), 'earlier kit copy');
+    assert.throws(() => installKit(dest), /Refusing.*marks/);
+    assert.equal(readFileSync(join(dest, 'tokens.json'), 'utf8'), 'earlier kit copy');
+    assert.deepEqual(fs.readdirSync(outside), []);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+test('install refuses an unreadable destination path', async () => {
+  const dest = await mkdtemp(join(tmpdir(), 'jaryo-unreadable-'));
+  try {
+    fs.writeFileSync(join(dest, 'README.md'), 'secret notes');
+    chmodSync(dest, 0);
+    assert.throws(() => installKit(dest), /EACCES|permission denied|unreadable|Refusing/);
+    chmodSync(dest, 0o700);
+    assert.equal(readFileSync(join(dest, 'README.md'), 'utf8'), 'secret notes');
+    assert.equal(existsSync(join(dest, 'tokens.json')), false);
+  } finally {
+    try { chmodSync(dest, 0o700); } catch { /* already restored or gone */ }
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
 test('a fresh install serves the pipeline page', async () => {
   const dest = await mkdtemp(join(tmpdir(), 'jaryo-kit-'));
   let linkDir = '';
@@ -196,9 +452,6 @@ test('a fresh install serves the pipeline page', async () => {
     server.listen = (port, host, ready) => { listeners.push({ port, host }); ready(); };
     server.address = () => ({ port: 0 });
     server.close = done => { closed = true; done(); };
-    const executable = file => readFileSync(file, 'utf8')
-      .replace(/^#![^\n]*\n/, '').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '')
-      .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(realpathSync(file)).href));
     const context = {
       ...fs, ...path, fileURLToPath, pathToFileURL, URL, process: localProcess,
       createServer: callback => { assert.equal(handler, undefined); handler = callback; return server; },
@@ -251,6 +504,62 @@ test('a fresh install serves the pipeline page', async () => {
     if (linkDir) await rm(linkDir, { recursive: true, force: true });
     await rm(dest, { recursive: true, force: true });
   }
+});
+
+test('MCP accepts newline-delimited JSON and answers in the same framing', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  let text = '';
+  output.on('data', (chunk) => { text += chunk.toString(); });
+  const done = serveMcp(input, output);
+  input.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } })}\n`);
+  await done;
+  assert.equal(text.includes('Content-Length'), false);
+  const reply = JSON.parse(text.trim());
+  assert.equal(reply.id, 1);
+  assert.equal(reply.result.serverInfo.name, 'jaryo');
+});
+
+test('MCP newline mode ignores a spaces-only line and answers a last message without a newline', async () => {
+  const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } };
+  const ping = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
+  {
+    const input = new PassThrough(), output = new PassThrough();
+    let text = '';
+    output.on('data', (chunk) => { text += chunk.toString(); });
+    const done = serveMcp(input, output);
+    input.end(`   \n${JSON.stringify(init)}\n`);
+    await done;
+    const reply = JSON.parse(text.trim());
+    assert.equal(reply.id, 1);
+    assert.equal(reply.error, undefined);
+    assert.equal(reply.result.serverInfo.name, 'jaryo');
+  }
+  {
+    const input = new PassThrough(), output = new PassThrough();
+    let text = '';
+    output.on('data', (chunk) => { text += chunk.toString(); });
+    const done = serveMcp(input, output);
+    input.end(`${JSON.stringify(init)}\n${JSON.stringify(ping)}`);
+    await done;
+    const replies = text.trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0].id, 1);
+    assert.equal(replies[1].id, 2);
+    assert.equal(Array.isArray(replies[1].result.tools), true);
+  }
+});
+
+test('MCP keeps Content-Length framing when the client uses it', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  let text = '';
+  output.on('data', (chunk) => { text += chunk.toString(); });
+  const done = serveMcp(input, output);
+  input.end(frameMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } }));
+  await done;
+  assert.match(text, /^Content-Length: /);
+  const read = readFrames(Buffer.from(text));
+  assert.equal(read.messages[0].id, 1);
+  assert.equal(read.messages[0].result.serverInfo.name, 'jaryo');
 });
 
 test('the stdio tool installs a kit', async () => {

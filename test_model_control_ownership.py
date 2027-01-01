@@ -332,6 +332,7 @@ class OwnershipTests(unittest.TestCase):
             patch("model_control.selectors.DefaultSelector") as selector,
             patch("model_control.os.read", return_value=b""),
             patch.object(process.stdout, "fileno", return_value=99),
+            patch("model_control.bounded_child.wait_for_exit", return_value=0),
             patch.object(process, "wait", side_effect=reaped),
             patch("model_control.os.killpg") as kill,
         ):

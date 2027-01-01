@@ -297,6 +297,92 @@ class TelemetryParsingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telemetry._bounded_command(command, merge_stderr=True, limit=4)
 
+    def test_bounded_command_stops_failed_group_before_reap(self):
+        start = telemetry.bounded_child.start
+        killpg = os.killpg
+        children = []
+
+        def track(*args, **kwargs):
+            children.append(start(*args, **kwargs))
+            return children[-1]
+
+        def stop(pid, sig):
+            self.assertEqual(pid, children[-1].pid)
+            self.assertIsNone(children[-1].returncode)
+            killpg(pid, sig)
+
+        for body, error in (
+            ("exit 7", OSError),
+            (r"printf '\377'", UnicodeDecodeError),
+            ("printf abc", ValueError),
+            ("exec 1>&-; sleep 2", TimeoutError),
+        ):
+            with (
+                self.subTest(body=body),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch.object(telemetry.bounded_child, "start", track),
+                mock.patch.object(os, "killpg", side_effect=stop) as signal_group,
+            ):
+                marker = Path(directory) / "survived"
+                script = '(sleep .4; touch "$1") >/dev/null 2>&1 &\n' + body
+                with self.assertRaises(error):
+                    telemetry._bounded_command(
+                        ["/bin/sh", "-c", script, "fixture", str(marker)],
+                        limit=2,
+                        timeout=0.2 if error is TimeoutError else 2,
+                    )
+                signal_group.assert_called_once_with(children[-1].pid, signal.SIGKILL)
+                self.assertIsNotNone(children[-1].returncode)
+                time.sleep(0.5)
+                self.assertFalse(marker.exists())
+
+    def test_bounded_command_accepts_lsof_exit_without_signaling(self):
+        with mock.patch.object(os, "killpg") as signal_group:
+            self.assertEqual(telemetry._bounded_command(["/usr/bin/false"], ok_codes=(0, 1)), "")
+        signal_group.assert_not_called()
+
+    def test_bounded_child_finish_once_per_start(self):
+        children = telemetry.bounded_child
+        for running in (False, True):
+            with self.subTest(running=running), children._condition:
+                child = children.start(["/bin/cat"], stdin=subprocess.PIPE)
+                try:
+                    if not running:
+                        child.stdin.close()
+                        child.wait(timeout=2)
+                    children.finish(child)
+                    children.finish(child)
+                    self.assertEqual(children._pending.count(child), int(running))
+                finally:
+                    child.stdin.close()
+                    child.wait(timeout=2)
+
+    def test_exited_leader_pins_group_while_descendant_holds_stdout(self):
+        import online_code_repair
+
+        script = (
+            "import os, sys, time\n"
+            "if os.fork(): os._exit(0)\n"
+            "with open(sys.argv[1], 'w') as marker:\n"
+            "    for _ in range(150):\n"
+            "        marker.write('x'); marker.flush(); time.sleep(.02)\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("metadata", "launcher"):
+                marker = Path(directory) / name
+                command = [sys.executable, "-B", "-c", script, str(marker)]
+                with self.subTest(name=name):
+                    if name == "metadata":
+                        with self.assertRaises(TimeoutError):
+                            telemetry._bounded_command(command, timeout=0.5)
+                    else:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            online_code_repair._run_bounded(command, None, 0.5)
+                    size = marker.stat().st_size
+                    self.assertGreater(size, 0)
+                    time.sleep(0.15)
+                    self.assertEqual(marker.stat().st_size, size)
+
     def test_bounded_command_timeout_stops_nested_reader(self):
         # A timed-out dispatcher must not leave its SMB I/O child alive.
         with tempfile.TemporaryDirectory() as temp:
@@ -434,6 +520,108 @@ class TelemetryParsingTests(unittest.TestCase):
         self.assertEqual(invalid["state"], "inactive")
         self.assertIs(invalid["active"], False)
         self.assertIn("invalid or unreadable", invalid["evidence"])
+
+    def test_failed_owner_lookup_is_unknown_even_with_a_matching_twin(self):
+        now = 2_000_000_000.0
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve() / "router"
+            record = self._active_route(now)
+            self._router_journal(root, record)
+            with (
+                mock.patch.object(telemetry, "_ROUTER_ROOT", root),
+                mock.patch.object(telemetry, "_ACTIVE_PATH", root / "active.json"),
+                mock.patch.object(telemetry, "_windows_worker_reader_blocked", return_value=False),
+                self._owner_lock_held(root),
+            ):
+                listing = f"p123\nf3\nau\nn{root}/owner.lock\n"
+                process = f"123 Wed May 18 03:33:04 2033 python3 -I -B {telemetry._ROUTER_SCRIPT} work"
+                for replies in ([TimeoutError()], [listing, PermissionError()], [listing, process, OSError()]):
+                    with mock.patch.object(telemetry, "_bounded_command", side_effect=replies):
+                        router = telemetry._router_observation(now)
+                        mode = telemetry._online_code_mode(now, "now", router)
+                    self.assertEqual(router["primary"]["state"], "unverified")
+                    self.assertEqual(mode["taskState"], "unknown")
+                    self.assertIsNone(mode["active"])
+                    self.assertFalse(mode["runCountsComplete"])
+                    self.assertEqual(mode["runCounts"]["unresolved"], 0)
+                    pipeline = telemetry._pipeline(now, router)[0]
+                    self.assertEqual((pipeline["status"], pipeline["runId"]), ("unknown", "bound-route"))
+                    self.assertEqual(pipeline["pipelines"][0]["status"], "unverified")
+                (root / "active").mkdir(mode=0o700)
+                (root / "locks").mkdir(mode=0o700)
+                lock = root / "locks/bound-route.lock"
+                _private_write(lock, "")
+                info = lock.stat()
+                twin = dict(record, runLock={"dev": info.st_dev, "ino": info.st_ino})
+                _private_write(root / "active/bound-route.json", json.dumps(twin))
+                with mock.patch.object(telemetry, "_bounded_command", side_effect=TimeoutError()):
+                    router = telemetry._router_observation(now)
+                self.assertEqual(router["collisions"], ["bound-route"])
+                self.assertEqual(telemetry._online_code_mode(now, "now", router)["taskState"], "unknown")
+                self.assertEqual(telemetry._pipeline(now, router)[0]["status"], "unknown")
+                import activity
+
+                with (
+                    mock.patch.object(activity, "_ACTIVE", root / "active.json"),
+                    mock.patch.object(telemetry, "last_router_observation", return_value=router),
+                ):
+                    rows, _, _ = activity._active_rows(now)
+                self.assertIn(
+                    ("legacy", "unverified", "unknown"), [(r["layout"], r["status"], r["activity"]) for r in rows]
+                )
+                self.assertEqual(
+                    {r["layout"]: r["state"] for r in router["rows"]}, {"legacy": "unverified", "per-run": "unresolved"}
+                )
+                with mock.patch.object(telemetry, "_bounded_command", return_value=""):
+                    router = telemetry._router_observation(now)
+                self.assertEqual([r["layout"] for r in router["rows"]], ["per-run"])
+
+    def test_router_metadata_uses_one_deadline(self):
+        now = 2_000_000_000.0
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve() / "router"
+            self._router_journal(root, self._active_route(now))
+            clock = [0.0]
+            budgets = []
+
+            def command(args, **kwargs):
+                budgets.append(kwargs.get("timeout", 0.5))
+                clock[0] += 0.6 if args[0].endswith("lsof") else 0.35
+                if args[0].endswith("lsof"):
+                    return f"p123\nf3\nau\nn{root}/owner.lock\n"
+                return f"123 Wed May 18 03:33:04 2033 python3 -I -B {telemetry._ROUTER_SCRIPT} work"
+
+            with (
+                mock.patch.object(telemetry, "_ROUTER_ROOT", root),
+                mock.patch.object(telemetry, "_ACTIVE_PATH", root / "active.json"),
+                mock.patch.object(telemetry, "_windows_worker_reader_blocked", return_value=False),
+                mock.patch.object(telemetry.time, "monotonic", side_effect=lambda: clock[0]),
+                mock.patch.object(telemetry, "_bounded_command", command),
+                self._owner_lock_held(root),
+            ):
+                router = telemetry._router_observation(now)
+            self.assertTrue(router["primary"]["live"])
+            self.assertEqual(len(budgets), 4)
+            self.assertGreater(min(budgets[0], budgets[2]), 0.57)
+            self.assertAlmostEqual(budgets[-1], 0.45)
+
+    def test_late_child_is_reaped_without_another_sample(self):
+        child = subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+        try:
+            with (
+                mock.patch.object(telemetry.subprocess, "Popen", return_value=child),
+                mock.patch.object(telemetry.os, "killpg", side_effect=PermissionError()),
+                self.assertRaises(TimeoutError),
+            ):
+                telemetry._bounded_command(["fixture"], timeout=0)
+            child.stdin.close()
+            deadline = time.monotonic() + 2
+            while child.returncode is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(child.returncode, 0)
+        finally:
+            child.stdin.close()
+            child.wait(timeout=3)
 
     def test_online_mode_processing_requires_fresh_bound_pointer_and_live_owner(self):
         now = 2_000_000_000.0
@@ -664,7 +852,8 @@ class TelemetryParsingTests(unittest.TestCase):
             mock.patch.object(telemetry, "_windows_worker_reader_blocked", return_value=True),
             mock.patch.object(telemetry, "_bounded_command") as bounded,
         ):
-            self.assertIsNone(telemetry._router_owner_process())
+            with self.assertRaises(OSError):
+                telemetry._router_owner_process()
             bounded.assert_not_called()
 
     @staticmethod
@@ -2102,6 +2291,8 @@ class WindowsJobsJournalTests(unittest.TestCase):
         self.assertFalse(cache.get("probeRunning"))
 
     def test_fresh_degraded_worker_is_reported_not_inconclusive(self):
+        from server import SnapshotStore
+
         payload = {
             "ok": False,
             "reason": "worker status degraded",
@@ -2136,7 +2327,16 @@ class WindowsJobsJournalTests(unittest.TestCase):
         self.assertIn("configured lanes", worker["detail"])
         for port in ("1234", "1235", "1236", "1245"):
             self.assertNotIn(port, worker["detail"])
-        self.assertEqual(source["state"], "error")
+        for condition in ("degraded", "stopped"):
+            with (
+                mock.patch.object(telemetry, "_WINDOWS_WORKER_CACHE", dict(cache, workerCondition=condition)),
+                mock.patch.object(telemetry, "_WINDOWS_WORKER_CANCEL", is_set=lambda: True),
+            ):
+                worker, source = telemetry._windows_worker(time.time())
+            self.assertEqual(source["state"], "recorded")
+            store = SnapshotStore()
+            store.publish({"sampledAt": time.time(), "windowsWorker": worker, "sources": [source]})
+            self.assertEqual(store.read()["windowsWorker"]["state"], condition)
         payload["reason"] = "queue I/O unavailable or timed out"
         with (
             mock.patch.object(telemetry, "_windows_worker_reader_blocked", return_value=False),
@@ -3434,13 +3634,38 @@ class RouterDualReadTests(unittest.TestCase):
             finally:
                 process.stderr.close()
 
-    def observe(self):
-        now = time.time()
+    def observe(self, now=None):
+        now = time.time() if now is None else now
         router = telemetry._router_observation(now)
         mode = telemetry._online_code_mode(now, "now", router)
         pipeline, source = telemetry._pipeline(now, router)
         telemetry._mark_live_route(pipeline, source, mode)
         return router, mode, pipeline, source
+
+    def observe_holder(self, run_id, pid, *, layout="legacy", now=None):
+        """Retry failed metadata reads, never a completed lookup with no match."""
+        command = telemetry._bounded_command
+
+        def lookup(*args, **kwargs):
+            nonlocal failed
+            try:
+                return command(*args, **kwargs)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                failed = True
+                raise
+
+        deadline = time.monotonic() + 5
+        with mock.patch.object(telemetry, "_bounded_command", lookup):
+            for attempt in range(3):
+                failed = False
+                sample = self.observe(now)
+                row = next(r for r in sample[0]["rows"] if (r["runId"], r["layout"]) == (run_id, layout))
+                actual = row["pid"]
+                if layout == "legacy":
+                    failed = row["state"] == "unverified"
+                if actual is not None or not failed or attempt == 2 or time.monotonic() >= deadline:
+                    self.assertEqual(actual, pid)
+                    return sample
 
     @staticmethod
     def row(router, run_id):
@@ -3472,7 +3697,7 @@ class RouterDualReadTests(unittest.TestCase):
             self.assertTrue((self.root / "active.json").is_file())
             for name in ("locks", "active", "notes", "install-fence.json", "policy.json"):
                 self.assertFalse((self.root / name).exists(), name)
-            router, mode, pipeline, source = self.observe()
+            router, mode, pipeline, source = self.observe_holder("legacy-live", pid)
             row = self.row(router, "legacy-live")
             self.assertEqual((row["layout"], row["live"], row["state"], row["pid"]), ("legacy", True, "running", pid))
             self.assertEqual(
@@ -3489,7 +3714,7 @@ class RouterDualReadTests(unittest.TestCase):
             # single-run router writes the anonymous 3-key marker; it is this route's call, so
             # the route stays running and the marker is not a recovery.
             self.write_marker(None)
-            _router, _mode, pipeline, source = self.observe()
+            _router, _mode, pipeline, source = self.observe_holder("legacy-live", pid)
             self.assertEqual(
                 (
                     pipeline["status"],
@@ -3503,7 +3728,7 @@ class RouterDualReadTests(unittest.TestCase):
             self.assertEqual(source["state"], "live")
             # After P1 the same route's chat call writes the 5-key form: attributed by exact runId.
             self.write_marker("legacy-live.answer", operation="answer")
-            _router, _mode, pipeline, source = self.observe()
+            _router, _mode, pipeline, source = self.observe_holder("legacy-live", pid)
             components = {
                 c["id"]: c
                 for c in telemetry._route_components(
@@ -3525,7 +3750,7 @@ class RouterDualReadTests(unittest.TestCase):
             # Openers are not a test: a waiter-like process that merely opens owner.lock changes nothing.
             opener = os.open(str(self.root / "owner.lock"), os.O_RDONLY)
             try:
-                self.assertEqual(self.observe()[1]["state"], "processing")
+                self.assertEqual(self.observe_holder("legacy-live", pid)[1]["state"], "processing")
             finally:
                 os.close(opener)
             # (iii) While this Monitor may hold owner.lock, the EX holder is not provably the route.
@@ -3543,7 +3768,7 @@ class RouterDualReadTests(unittest.TestCase):
                 os.close(fd)
             self.assertEqual((blocked["state"], blocked["taskState"]), ("unknown", "unfinished"))
             self.assertIn("per-run router lock is held", blocked["evidence"])
-            self.assertEqual(self.observe()[1]["state"], "processing")
+            self.assertEqual(self.observe_holder("legacy-live", pid)[1]["state"], "processing")
             self.assert_no_lock_left_except_owner()
         # The holder died without finishing: a quarantined legacy run, never idle.
         router, mode, pipeline, _ = self.observe()
@@ -3588,6 +3813,26 @@ class RouterDualReadTests(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_live_holder_retries_a_timed_out_process_lookup(self):
+        pid = os.getpid()
+        started = time.time() - 1
+        self.run_in_process(self.per_run_layout(), "run-live", "a" * 64, stage="backend_draft")
+        listing = f"p{pid}\nf3\nau\nn{self.root}/locks/run-live.lock\n"
+        argv = ["python3", "-I", "-B", str(self.driver), "work"]
+        with (
+            mock.patch.object(telemetry, "_bounded_command", side_effect=[TimeoutError(), PermissionError(), listing]),
+            mock.patch.object(telemetry, "_process_table", return_value={pid: (started, argv)}),
+        ):
+            router, mode, _, _ = self.observe_holder("run-live", pid, layout="per-run")
+        self.assertEqual((self.row(router, "run-live")["pid"], mode["state"]), (pid, "processing"))
+
+    def test_holder_does_not_retry_a_completed_lookup_without_a_match(self):
+        self.run_in_process(self.per_run_layout(), "run-live", "a" * 64, stage="backend_draft")
+        with mock.patch.object(telemetry, "_bounded_command", return_value="") as command:
+            with self.assertRaises(AssertionError):
+                self.observe_holder("run-live", os.getpid(), layout="per-run")
+        command.assert_called_once()
+
     def test_dual_read_per_run_live_holder(self):
         """New layout: a live run is its L1 held (SH|NB probe fails) on the inode its record binds;
         the process is attributed separately; N runs project as separate rows."""
@@ -3616,7 +3861,7 @@ class RouterDualReadTests(unittest.TestCase):
                 meta={"client": "codex", "host": "windows", "operation": "work"},
                 note=("waiting", "pc-route", "pre-begin"),
             )
-            router, mode, pipeline, source = self.observe()
+            router, mode, pipeline, source = self.observe_holder("run-live", pid, layout="per-run")
             live = self.row(router, "run-live")
             record = json.loads((self.root / "active" / "run-live.json").read_text())
             self.assertEqual(record["runLock"]["ino"], os.stat(self.root / "locks" / "run-live.lock").st_ino)
@@ -3819,7 +4064,7 @@ class RouterDualReadTests(unittest.TestCase):
         for legacy liveness; an invalid fence never proves a legacy route live."""
         state, path = self.writer("per-run")
         fence = runpy.run_path(str(path.with_name("router_fence.py")))
-        with self.holder("legacy", "legacy-live", "a" * 64, stage="backend_draft"):
+        with self.holder("legacy", "legacy-live", "a" * 64, stage="backend_draft") as pid:
             for fence_state, in_progress, live in (
                 ("installing", True, False),
                 ("rolling-back", True, False),
@@ -3828,7 +4073,7 @@ class RouterDualReadTests(unittest.TestCase):
             ):
                 with self.subTest(fence=fence_state):
                     fence["write"](self.root, fence_state, "c" * 64, "20260927T120000Z")
-                    router, mode, pipeline, _ = self.observe()
+                    router, mode, pipeline, _ = self.observe_holder("legacy-live", pid) if live else self.observe()
                     self.assertEqual(
                         (router["install"]["state"], router["install"]["inProgress"]), (fence_state, in_progress)
                     )
@@ -3853,7 +4098,7 @@ class RouterDualReadTests(unittest.TestCase):
             self.assertEqual((pipeline["status"], source["state"]), ("installing", "unavailable"))
             self.assertNotIn("unsafe", mode["evidence"].lower())
             os.unlink(self.root / "owner.lock.install-barrier")
-            self.assertEqual(self.observe()[1]["state"], "processing")
+            self.assertEqual(self.observe_holder("legacy-live", pid)[1]["state"], "processing")
 
     def test_dual_read_single_policy_reports_draining_until_shared_holders_leave(self):
         """R2.2: a switch to single does not convert runs admitted shared; the drain state comes
@@ -4030,10 +4275,7 @@ class RouterDualReadTests(unittest.TestCase):
         last checkpoint is live but stalled (it stops blinking), never an unresolved run."""
         with self.holder("legacy", "legacy-live", "a" * 64, stage="backend_draft") as pid:
             later = time.time() + 301
-            router = telemetry._router_observation(later)
-            mode = telemetry._online_code_mode(later, "later", router)
-            pipeline, source = telemetry._pipeline(later, router)
-            telemetry._mark_live_route(pipeline, source, mode)
+            router, mode, pipeline, source = self.observe_holder("legacy-live", pid, now=later)
         row = self.row(router, "legacy-live")
         self.assertEqual((row["live"], row["state"], row["stalled"], row["pid"]), (True, "running", True, pid))
         self.assertEqual(
@@ -4564,7 +4806,7 @@ class RouterDualReadTests(unittest.TestCase):
         with self.holder("legacy", "run-c", "a" * 64, stage="backend_draft") as pid:
             os.mkdir(self.root / "active", 0o700)
             _private_write(self.root / "active" / "run-c.json", "{not json")
-            router, mode, _pipeline, _source = self.observe()
+            router, mode, _pipeline, _source = self.observe_holder("run-c", pid)
             rows = {(r["runId"], r["layout"]): r for r in router["rows"]}
             # The per-run row has no run lock file either: unverified, never live.
             self.assertEqual(
@@ -4629,7 +4871,7 @@ class RouterDualReadTests(unittest.TestCase):
                 self.root / "active" / "run-t.json",
                 json.dumps(dict(record, runLock={"dev": lock.st_dev, "ino": lock.st_ino})),
             )
-            router, mode, _pipeline, _source = self.observe()
+            router, mode, _pipeline, _source = self.observe_holder("run-t", pid)
         rows = {r["layout"]: r for r in router["rows"]}
         self.assertEqual(
             {layout: (r["state"], r["live"], r["valid"], r["collision"]) for layout, r in rows.items()},
@@ -5064,6 +5306,19 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         with mock.patch.object(telemetry.subprocess, "Popen", popen):
             yield started
 
+    def test_fifo_pointer_uses_default_without_waiting(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(telemetry, "_HOME", Path(temp)):
+            os.environ.pop("LMS_API_SERVER_INFO_PATH", None)
+            os.mkfifo(Path(temp) / ".lmstudio-home-pointer")
+            result = []
+            reader = threading.Thread(target=lambda: result.append(telemetry._lms_environment()), daemon=True)
+            reader.start()
+            reader.join(2)
+            self.assertFalse(reader.is_alive(), "blocked opening the home pointer")
+            self.assertEqual(
+                result[0]["LMS_API_SERVER_INFO_PATH"], str(Path(temp) / ".lmstudio/.internal/http-server.json")
+            )
+
     def test_bounded_lms_json_runs_lms_with_a_cap_and_deadline(self):
         # The first run of a newly written script can take seconds on macOS (measured here:
         # median 0.17 s, worst 3.0 s), so the outcomes that do not depend on the deadline get a
@@ -5171,6 +5426,7 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         self.assertEqual(str(raised.exception), "lms status timed out")
         self.assertEqual(calls, [("wait", True), ("wait", True)])
         killpg.assert_called_once_with(Lingering.pid, signal.SIGKILL)
+        Lingering.returncode = -signal.SIGKILL
         self.assertTrue(Lingering.stdout.closed)
 
     def test_bounded_lms_json_returns_when_sigkill_does_not_reap(self):
@@ -5206,6 +5462,7 @@ class LmStudioPortAndPairAttributionTests(unittest.TestCase):
         ):
             telemetry._bounded_lms_json(["server", "status", "--json"], 4096, timeout=0.05)
         self.assertLess(time.monotonic() - started, 2.0)
+        Stuck.returncode = -signal.SIGKILL
         self.assertIn(("killpg", Stuck.pid, signal.SIGKILL), killed)
 
     def test_bounded_lms_json_does_not_wait_for_a_descendant_that_keeps_the_pipe_open(self):

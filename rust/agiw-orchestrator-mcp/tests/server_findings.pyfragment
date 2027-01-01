@@ -59,6 +59,7 @@ def failure(code):
 
 def status(raw):
     sock = MagicMock()
+    sock.getsockname.return_value = ("127.0.0.1", 0)
     sock.makefile.return_value = io.BytesIO(raw.encode())
     output, errors = io.BytesIO(), io.StringIO()
     sock.sendall.side_effect = output.write

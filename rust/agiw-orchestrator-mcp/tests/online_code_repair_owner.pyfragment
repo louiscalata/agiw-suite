@@ -60,7 +60,7 @@ def run(request):
             try:
                 m._run_bounded(args[0], None, 5.0)
             finally:
-                assert signal_group.call_count == 2
+                assert signal_group.call_count == 1
         raise AssertionError("unconfirmed group")
     if op == "run":
         argv, data, timeout, cancel = args

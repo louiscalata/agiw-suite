@@ -173,9 +173,12 @@ pub fn model_ids(rows: &[Value], loaded_only: bool) -> Result<Vec<PyStr>> {
     let ids: Vec<_> = rows
         .iter()
         .filter(|item| {
-            !loaded_only
-                || field(item, "state") == &Null
-                || text(field(item, "state")) == Some("loaded")
+            if loaded_only {
+                lmstudio_resident(item)
+            } else {
+                item.get("status")
+                    .is_none_or(|status| text(field(status, "value")) == Some("loaded"))
+            }
         })
         .filter_map(|m| m.get("id").and_then(Value::as_pystr))
         .filter(|id| (1..=200).contains(&id.len()))
@@ -192,9 +195,22 @@ pub fn detect_models(
     base: &str,
     mut getter: impl FnMut(&str) -> Result<Value>,
 ) -> Result<(Vec<PyStr>, &'static str)> {
-    let (data, fallback) = match getter(&format!("{base}/v1/models")) {
-        Ok(data) => (data, false),
-        Err(_) => (
+    let llama = llama_healthy(base, &mut getter);
+    catalog(base, getter, llama)
+}
+
+fn llama_healthy(base: &str, mut getter: impl FnMut(&str) -> Result<Value>) -> bool {
+    getter(&format!("{base}/health")).is_ok_and(|v| v.get("status").and_then(text) == Some("ok"))
+}
+
+fn catalog(
+    base: &str,
+    mut getter: impl FnMut(&str) -> Result<Value>,
+    llama: bool,
+) -> Result<(Vec<PyStr>, &'static str)> {
+    let (data, fallback) = match llama.then(|| getter(&format!("{base}/v1/models"))) {
+        Some(Ok(data)) => (data, false),
+        _ => (
             getter(&format!("{base}/api/v0/models")).map_err(|_| refused("MODELS_UNAVAILABLE"))?,
             true,
         ),
@@ -214,8 +230,11 @@ pub fn detect_models(
 
 // fleet_local_pilot.py: def _lmstudio_loaded(item, model)
 pub fn lmstudio_loaded(item: &Value, model: &str) -> bool {
-    item.get("id").and_then(text) == Some(model)
-        && item.get("state").and_then(text) == Some("loaded")
+    item.get("id").and_then(text) == Some(model) && lmstudio_resident(item)
+}
+
+fn lmstudio_resident(item: &Value) -> bool {
+    item.get("state").and_then(text) == Some("loaded")
         && matches!(item.get("loaded_context_length"),Some(Integer(n)) if n!="0"&&!n.starts_with('-'))
 }
 
@@ -251,9 +270,8 @@ pub fn readiness(
     clock: impl FnOnce() -> f64,
 ) -> Result<WorkerEvidence> {
     let base = endpoint(url)?;
-    if getter(&format!("{base}/health")).is_ok_and(|v| v.get("status").and_then(text) == Some("ok"))
-    {
-        let (models, _) = detect_models(&base, &mut getter)?;
+    if llama_healthy(&base, &mut getter) {
+        let (models, _) = catalog(&base, &mut getter, true)?;
         if !models.iter().any(|m| m == model) {
             return Err(refused("MODEL_NOT_VERIFIED"));
         }

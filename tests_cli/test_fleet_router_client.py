@@ -106,6 +106,82 @@ class RouterClientTests(unittest.TestCase):
                 client.request.assert_called_once_with(worker, "GET", "/v1/ready")
                 judge.assert_not_called()
 
+    def test_refresh_readiness_after_slow_preanalysis(self):
+        worker = "m5-macbook-pro"
+        ready = {"worker_id": worker, "busy": False, "model_ready": True}
+        for delay, busy, methods in (
+            (30, False, ["GET", "POST"]),
+            (31, False, ["GET", "GET", "POST"]),
+            (31, True, ["GET", "GET"]),
+        ):
+            with self.subTest(delay=delay, busy=busy):
+                clock = Mock(side_effect=[100, 100 + delay, 100 + delay, 100 + delay])
+                client = rc.FleetRouterClient({worker: {}}, now_fn=clock)
+                replies = [(200, ready)]
+                if delay > 30:
+                    replies.append((200, dict(ready, busy=busy)))
+                client.request = Mock(side_effect=[*replies, (409, {})])
+                with patch.object(jev, "preanalyze", return_value={"status": "ok"}) as pre:
+                    result = client.run("job")
+                pre.assert_called_once()
+                self.assertEqual([c.args[1] for c in client.request.call_args_list], methods)
+                self.assertEqual(result["reason"], "no-verified-local-worker" if busy else "DISPATCH_REFUSED")
+
+    def test_reroute_checks_worker_model(self):
+        first, second = "m5-macbook-pro", "dual-gpu-pc"
+        for fields, allowed in (
+            ({"model": "B", "models": ["A", "B"]}, False),
+            ({"models": ["B"]}, False),
+            ({"models": ["A", "B"]}, False),
+            ({}, False),
+            ({"models": ["A"]}, True),
+            ({"model": "A", "models": ["A", "B"]}, True),
+        ):
+            with self.subTest(fields=fields):
+                client = rc.FleetRouterClient(
+                    {first: {}, second: {"model": "A"}},
+                    now_fn=iter([100, 131, 131, 131]).__next__,
+                    jev_preanalysis="off",
+                )
+                ready = {"worker_id": first, "model_ready": True, "busy": False}
+                other = dict(ready, worker_id=second, model="A")
+                client.request = Mock(
+                    side_effect=[
+                        (200, ready),
+                        (200, other),
+                        (200, dict(ready, busy=True)),
+                        (200, dict(ready, worker_id=second, **fields)),
+                        (409, {}),
+                    ]
+                )
+                result = client.run("job")
+                if allowed:
+                    self.assertEqual(client.request.call_args.args[3]["expected_model"], "A")
+                else:
+                    self.assertEqual(result["reason"], "no-verified-local-worker")
+                    self.assertEqual(client.request.call_count, 4)
+
+    def test_expired_route_uses_fresh_worker_settings(self):
+        first, second = "m5-macbook-pro", "dual-gpu-pc"
+        workers = {first: {"model_timeout_s": 10}, second: {"model_timeout_s": 20}}
+        clock = Mock(side_effect=[100, 131, 131, 131])
+        client = rc.FleetRouterClient(workers, now_fn=clock)
+        ready = (200, {"worker_id": second, "busy": False, "model_ready": True})
+        client.request = Mock(
+            side_effect=[
+                (200, {"worker_id": first, "busy": False, "model_ready": True}),
+                ready,
+                (503, {}),
+                ready,
+                (409, {}),
+            ]
+        )
+        with patch.object(jev, "preanalyze", return_value={"status": "ok"}) as pre:
+            client.run("job")
+        pre.assert_called_once()
+        name, method, _, body = client.request.call_args.args
+        self.assertEqual((name, method, body["route"]["worker"], body["model_timeout_s"]), (second, "POST", second, 20))
+
     def test_required_jev_preanalysis_controls_dispatch_and_stored_receipt(self):
         worker = "m5-macbook-pro"
         program = "tiny-arithmetic.mjs"
@@ -306,7 +382,9 @@ class RouterClientTests(unittest.TestCase):
                 return self.items.pop(0)
 
         def client_for(*payloads):
-            ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False}).encode()
+            ready = json.dumps(
+                {"worker_id": worker, "model_ready": True, "busy": False, "model": "fixture-model"}
+            ).encode()
             return rc.FleetRouterClient(
                 {worker: {"url": "http://127.0.0.1:9", "token": TOKEN, "model": "fixture-model"}},
                 opener=Opener([Body(ready), *(Body(item) for item in payloads)]),
@@ -380,6 +458,51 @@ class RouterClientTests(unittest.TestCase):
         with self.assertRaisesRegex(rc._ReceiptUnreadError, "RECEIPT_INCOMPLETE"):
             rc._read_capped(Reset())
 
+    def test_ready_shutdown_during_status(self):
+        worker = "m5-macbook-pro"
+        client = rc.FleetRouterClient({worker: {"url": "http://fixture", "token": TOKEN}})
+        for fire in (False, True):
+            sock = Mock()
+
+            def makefile(mode, fire=fire):
+                if fire:
+                    timer.call_args.args[1]()
+                return BytesIO(b"HTTP/1.")
+
+            sock.makefile.side_effect = makefile
+            with (
+                self.subTest(fire=fire),
+                patch.object(rc.socket, "create_connection", return_value=sock),
+                patch.object(rc, "monotonic", side_effect=[0, 2, 3 if fire else 2.5]),
+                patch.object(rc.threading, "Timer") as timer,
+            ):
+                with self.assertRaises(TimeoutError if fire else rc.http.client.BadStatusLine) as raised:
+                    client.request(worker, "GET", "/v1/ready")
+                if fire:
+                    sock.shutdown.assert_called_once_with(rc.socket.SHUT_RDWR)
+                    self.assertEqual(str(raised.exception), "")
+                timer.return_value.cancel.assert_called_once()
+
+    def test_ready_deadline_includes_read(self):
+        worker = "m5-macbook-pro"
+        body = json.dumps({"worker_id": worker, "busy": False}).encode()
+        client = rc.FleetRouterClient({worker: {"url": "http://fixture", "token": TOKEN}})
+
+        def connect(conn):
+            conn.sock = Mock()
+            conn.sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\n\r\n" + body)
+
+        for elapsed in (2.5, 3.5):
+            with (
+                patch.object(rc.http.client.HTTPConnection, "connect", connect),
+                patch.object(rc, "monotonic", side_effect=[0, 2, elapsed]),
+                patch.object(rc.threading, "Timer") as timer,
+            ):
+                evidence, _ = client.probe()
+                self.assertEqual(worker in evidence, elapsed < rc.TIMEOUT)
+                self.assertEqual(timer.call_args.args[0], rc.TIMEOUT - 2)
+                timer.return_value.cancel.assert_called_once()
+
     def test_ready_probe_rejects_an_oversize_metadata_body(self):
         worker = "m5-macbook-pro"
         ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False, "pad": "y" * 70000}).encode()
@@ -445,7 +568,7 @@ class RouterClientTests(unittest.TestCase):
             def open(self, _req, timeout=None):
                 return self.items.pop(0)
 
-        ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False}).encode()
+        ready = json.dumps({"worker_id": worker, "model_ready": True, "busy": False, "model": "fixture-model"}).encode()
         receipt = {
             "kind": rc.receipts.JOB_KIND,
             "schema_version": rc.receipts.JOB_SCHEMA_VERSION,

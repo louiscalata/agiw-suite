@@ -201,7 +201,13 @@ pub(crate) fn router_projection_with(
             item.set("collision", required(row, "collision")?.clone());
             if required(row, "live")?.truthy() {
                 running += 1;
-            } else if required(row, "state")?.as_str() != Some("changing") {
+            } else if !matches!(
+                (
+                    required(row, "layout")?.as_str(),
+                    required(row, "state")?.as_str()
+                ),
+                (_, Some("changing")) | (Some("legacy"), Some("unverified"))
+            ) {
                 unresolved += 1;
             }
             active.push(item);

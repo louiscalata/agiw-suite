@@ -54,6 +54,31 @@ test('a working Mac shows what is done and what is next', () => {
   assert.deepEqual(setupProgress(Object.values(s)), { done: 6, total: 7 });
 });
 
+test('incomplete inventory never means none loaded', () => {
+  for (const extra of [
+    { models: [{ id: 'a', loaded: null, state: 'unknown' }] },
+    { models: [{ id: 'a', loaded: false, inventoryComplete: false }] },
+    { models: [{ id: 'a', loaded: false, ageSeconds: 4 }] },
+    { models: [null] },
+    { sources: [{ id: 'lmstudio-api', state: 'live', modelsComplete: false }] },
+    { machines: [{ host: 'mac', trust: 'local', state: 'up', modelsComplete: false }] },
+  ]) {
+    const { model } = byId(setupSteps({ snapshot: { ...snapshot, ...extra }, fresh: true }));
+    assert.equal(model.status, 'UNKNOWN');
+    assert.doesNotMatch(model.evidence, /none loaded|No model is installed/);
+  }
+});
+
+test('setup counts a local catalog model and its instance alias once', () => {
+  const models = [
+    { host: 'mac', id: 'a', modelKey: 'a', loaded: true, representedByInstances: true },
+    { host: 'mac', id: 'alias', modelKey: 'a', loaded: true, source: 'lms-ps' },
+    { host: 'windows', id: 'other', loaded: true },
+  ];
+  const { model } = byId(setupSteps({ snapshot: { ...snapshot, models }, fresh: true }));
+  assert.equal(model.evidence, '1 model loaded of 1 installed.');
+});
+
 test('no paths from the replies are shown', () => {
   const all = JSON.stringify(setupSteps({ snapshot, fresh: true, components, jev }));
   assert.doesNotMatch(all, /\/Users\/|\/usr\/local/);
@@ -332,11 +357,41 @@ test('setup uses independently aged canonical endpoint facts rather than an encl
     {id: 'pc:slow', parentId: 'pc', scope: 'lane', state: 'endpoint answering', observedAt: at(100), expiresAt: at(106)},
   ];
   const input = {host: 'mac', sampledAt: 100, machines: [{host: 'pc', state: 'up'}], fleetState: {schemaVersion: 1, facts}};
-  const partial = byId(setupSteps({snapshot: projectEvidence(input, 104), fresh: false})).machines;
+  const partial = byId(setupSteps({snapshot: projectEvidence(input, 104), fresh: true})).machines;
   assert.equal(partial.status, 'DONE');
   assert.match(partial.evidence, /1 of 2 configured identity endpoints answering/);
   assert.match(partial.evidence, /Host health is not measured/);
-  const expired = byId(setupSteps({snapshot: projectEvidence(input, 107), fresh: false})).machines;
+  const expired = byId(setupSteps({snapshot: projectEvidence(input, 107), fresh: true})).machines;
   assert.equal(expired.status, 'UNKNOWN');
   assert.match(expired.evidence, /stale/);
+});
+
+test('setup keeps other machines unknown while the full sample is not fresh', async () => {
+  const {projectEvidence} = await import('./web/monitor-store.mjs');
+  const at = second => new Date(second * 1000).toISOString();
+  const facts = [
+    {id: 'mac', scope: 'machine', state: 'reported', observedAt: at(100), expiresAt: at(103), evidence: {trust: 'local'}},
+    {id: 'pc', scope: 'machine', state: 'unknown', observedAt: at(100), expiresAt: at(130)},
+    {id: 'pc:fast', parentId: 'pc', scope: 'lane', state: 'endpoint answering', observedAt: at(100), expiresAt: at(130)},
+  ];
+  const input = {host: 'mac', sampledAt: 100, machines: [{host: 'pc', state: 'up'}], fleetState: {schemaVersion: 1, facts}};
+  const steps = byId(setupSteps({snapshot: projectEvidence(input, 104), fresh: false}));
+  assert.equal(steps.monitor.status, 'NOT YET');
+  assert.equal(steps.machines.status, 'UNKNOWN');
+  assert.match(steps.machines.evidence, /stale or unavailable/);
+  assert.doesNotMatch(steps.machines.evidence, /answering/);
+});
+
+test('setup does not call a failed poll a fresh sample', () => {
+  const els = {}, make = () => ({children: [], className: '', setAttribute() {}, append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; }, textContent: '', hidden: false});
+  const document = {getElementById: id => (els[id] ||= make()), createElement: make};
+  let listener;
+  const current = {...snapshot, sampledAt: 1000};
+  const store = {getState: () => ({snapshot: current, snapshotStatus: {available: true, fresh: true, error: {stage: 'snapshot_request'}}}),
+    subscribe(fn) { listener = fn; fn(store.getState()); return () => {}; }, start() {}};
+  const handle = mountStoredSetup({document, store, fetch: async () => ({ok: true, json: async () => ({})}),
+    setTimeout: () => 1, clearTimeout() {}, now: () => 1000});
+  assert.match(els.setupSteps.children[0].className, /j-setup-not-yet/);
+  handle.destroy();
 });

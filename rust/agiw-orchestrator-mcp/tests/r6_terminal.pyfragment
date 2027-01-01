@@ -33,14 +33,15 @@ def accept():
         try:
             status = cli.main(["--state-dir", str(Path.home()), "accept"], kind="mac", out=lambda _: None)
         except termios.error as exc:
-            assert not control.called
+            assert control.call_count == 1
             sys.stderr.write(f"{type(exc).__module__}.{type(exc).__name__}: {exc}\n")
             return 1
         except UnicodeDecodeError as exc:
-            assert not control.called
+            assert control.call_count == 1
             sys.stderr.write(f"UnicodeDecodeError: {exc}\n")
             return 1
-        assert control.call_count == 1
+        assert control.call_count == 2
+        assert control.call_args_list[0].args[-2:] == ("GET", "/control/peers")
         assert control.call_args.args[-1]["pin"] == "x" * int(os.environ["AGIW_TEST_WIDTH"])
         return status
 

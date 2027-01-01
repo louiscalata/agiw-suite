@@ -229,7 +229,8 @@ def top_processes(
         max_pids = min(max_pids * 2, 65536)
     samples: list[tuple[str, int, int, str | None]] = []
     query = 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
-    for pid in pids[: needed.value // ctypes.sizeof(ctypes.c_ulong)]:
+    enumerated = pids[: needed.value // ctypes.sizeof(ctypes.c_ulong)]
+    for pid in enumerated:
         if not pid:
             continue
         handle = kernel32.OpenProcess(query, False, pid)
@@ -248,6 +249,8 @@ def top_processes(
             samples.append((name, int(counters.WorkingSetSize), int(pid), image_owner(buffer.value) if named else None))
         finally:
             kernel32.CloseHandle(handle)
+    if not samples and any(enumerated):
+        raise OSError("No process working sets available")
     return group_processes(samples, limit, lane_pids)
 
 

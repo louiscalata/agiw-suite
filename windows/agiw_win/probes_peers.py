@@ -88,6 +88,8 @@ def peer_presence(snapshot: dict[str, Any], host: str) -> dict[str, Any]:
     models = []
     for model in status_models:
         row = {key: model[key] for key in ("id", "aliases", "loadedState", "activity", "slotsBusy", "slotsTotal")}
+        if "slotObservedUnix" in model:
+            row["slotObservedUnix"] = model["slotObservedUnix"]
         # The Mac can select presence ahead of status from the same sample.
         # Keep its model details, using pc_status's path-safe servedModel.
         for key in ("lane", "servedModel"):
@@ -112,9 +114,11 @@ def peer_presence(snapshot: dict[str, Any], host: str) -> dict[str, Any]:
         "health": status["health"],
         "modelsTotal": models_total,
         "models": models,
+        **({"modelsComplete": False} if not status["modelsComplete"] else {}),
         # Complete only when every lane is listed (none cut off) and each one has a known residency.
         "loadedListComplete": (
-            models_total <= 32
+            status["modelsComplete"]
+            and models_total <= 32
             and len(models) == models_total
             and all(model["loadedState"] in ("loaded", "inactive") for model in models)
         ),
@@ -142,8 +146,13 @@ def peer_link_status_doc(snapshot: dict[str, Any], host: str) -> dict[str, Any]:
     return doc
 
 
-def _peer_models(raw_models: Any, legacy: bool = False) -> tuple[list[dict[str, Any]], bool]:
+def _peer_models(
+    raw_models: Any, legacy: bool = False, *, now: float | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     """Keep a bounded, unique list and distinguish retained rows from a complete inventory."""
+    from machine_state import slot_current
+    from peer_link import published_id
+
     if not isinstance(raw_models, list):
         return [], False
     models, seen = [], set()
@@ -157,17 +166,16 @@ def _peer_models(raw_models: Any, legacy: bool = False) -> tuple[list[dict[str, 
             and model.get("host") != "mac"
         ):
             continue
-        model_id = model["id"][:120]
-        if model_id in seen:
+        model_id = published_id(model["id"])
+        if model_id is None or model_id in seen:
             continue
         seen.add(model_id)
         loaded = model.get("loadedState")
         if loaded not in STATUS_LOADED_STATES:
             valid = False
             loaded = "unknown"
-        models.append(
-            {"id": model_id, "loadedState": loaded, "activity": _string(model.get("activity"), 24) or "unknown"}
-        )
+        activity = _string(model.get("activity"), 24) if slot_current(model, now) else None
+        models.append({"id": model_id, "loadedState": loaded, "activity": activity or "unknown"})
     complete = valid and len(raw_models) <= 32 and len(models) == len(raw_models)
     return models, complete
 
@@ -198,7 +206,7 @@ def _validate_peer(value: Any, now: float) -> dict[str, Any] | None:
     ):
         return None
     raw_models = value.get("models")
-    models, complete = _peer_models(raw_models)
+    models, complete = _peer_models(raw_models, now=now)
     loaded_complete = (
         complete
         and value.get("loadedListComplete") is True
@@ -424,10 +432,12 @@ def read_peers(share_root: Path, self_host: str, now: float) -> tuple[list[dict[
             seen_hosts.add(peer["host"].lower())
             peer["verified"] = False  # unsigned share report; authenticated peers arrive with the pairing protocol
             peers.append(peer)
-    if not any(p["platform"] == "macos" and p["fresh"] for p in peers):
-        legacy = _legacy_mac_status(share_root, now, on_refusal=refused)
+    fresh_macs = [p for p in peers if p["platform"] == "macos" and p["fresh"]]
+    if not any(p["host"].lower() == "mac" for p in fresh_macs):
+        # A failed fallback must not invalidate fresh presence.
+        legacy = _legacy_mac_status(share_root, now, on_refusal=None if fresh_macs else refused)
         if legacy:
-            # Every candidate is stale here; show whichever report for that host is newest.
+            # Keep one report per host. The configured name is selected later.
             same = [peer for peer in peers if peer["host"].lower() == legacy["host"].lower()]
             if all(legacy["ageSeconds"] <= peer["ageSeconds"] for peer in same):
                 peers = [peer for peer in peers if peer not in same]
@@ -522,7 +532,11 @@ def _peer_link_status(value: Any, host: str, now: float) -> dict[str, Any] | Non
         or len(models) > 32
     ):
         return None
+    from machine_state import slot_current
+    from peer_link import PublicIds
+
     rows = []
+    ids = PublicIds()
     for model in models:
         if (
             not isinstance(model, dict)
@@ -533,9 +547,12 @@ def _peer_link_status(value: Any, host: str, now: float) -> dict[str, Any] | Non
             or model.get("host") not in (None, host)
         ):
             return None
-        row = {"id": model["id"][:256], "loadedState": model["loadedState"]}
+        name = ids.project(model["id"], published=True, limit=256)
+        if name is None or ids.collision:
+            return None
+        row = {"id": name, "loadedState": model["loadedState"]}
         if model.get("activity") in ("idle", "busy", "generating", "unknown"):
-            row["activity"] = model["activity"]
+            row["activity"] = model["activity"] if slot_current(model, now) else "unknown"
         rows.append(row)
     components = value.get("components")
     component_rows = []

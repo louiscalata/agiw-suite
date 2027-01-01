@@ -808,6 +808,22 @@ impl OnlineCodeRepair {
 
     // online_code_repair.py: def _work(self, operation_id, action)
     fn work(&self, id: u64, action: &str) {
+        let (status, message) =
+            crate::catch_panic(|| self.run_action(id, action)).unwrap_or_else(|_| {
+                (
+                    "error",
+                    "Repair interrupted. Inspect owner state before retrying.".into(),
+                )
+            });
+        let mut state = self.state.lock().expect("repair state");
+        if state.operation_id == id && !self.owner_children.is_cancelled() {
+            state.settle(status, &message);
+        }
+        state.worker = None;
+        self.finished.notify_all();
+    }
+
+    fn run_action(&self, id: u64, action: &str) -> (&'static str, String) {
         let result = with_owner(self.owner_children.clone(), || self.dispatch(action));
         let (status, message) =
             match result {
@@ -840,11 +856,6 @@ impl OnlineCodeRepair {
         if matches!(action, "fix-nisi" | "fix-all") {
             self.journal_fix(id, action, status, &message)
         }
-        let mut state = self.state.lock().expect("repair state");
-        if state.operation_id == id && !self.owner_children.is_cancelled() {
-            state.settle(status, &message);
-        }
-        state.worker = None;
-        self.finished.notify_all();
+        (status, message)
     }
 }

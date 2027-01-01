@@ -201,6 +201,7 @@ class CompletionMonitorTests(unittest.TestCase):
         changes = (
             ("exitCode", lambda r: r.update(exitCode=3)),
             ("request hash", lambda r: r["result"].update(requestSha256="a" * 64)),
+            ("attempt id", lambda r: r["result"].update(attemptId="other:" + "c" * 64)),
             ("record hash", lambda r: r.update(inputSha256="a" * 64)),
             ("accepted", lambda r: r["result"].update(accepted=True)),
             ("advisory", lambda r: r["result"].update(advisoryOnly=False)),

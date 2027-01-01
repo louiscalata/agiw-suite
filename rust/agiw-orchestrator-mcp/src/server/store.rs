@@ -7,7 +7,7 @@ use crate::machine_state::{expire_machines, numeric, observed_at};
 use crate::py_int::PyInt;
 use crate::remote_machines::project_snapshot;
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
@@ -77,6 +77,40 @@ fn prepare_machines(data: &mut Value, now: &Value) -> Outcome<()> {
     Ok(())
 }
 
+fn expire_model(row: &mut Value) {
+    withdraw_model(row);
+    if let Some(metadata @ Object(_)) = field_mut(row, "metadata") {
+        update(
+            metadata,
+            [("loadedInstances", Null), ("loadedInstanceCount", Null)],
+        );
+    }
+    row.set("loadedInstanceIds", Null);
+}
+
+// server.py: def _read_locked(self)
+pub(crate) fn expire_models(data: &mut Value, now: f64, elapsed: f64) -> Outcome<()> {
+    let full = data.get("fullSampledAt").or_else(|| data.get("sampledAt"));
+    let expired = elapsed > FULL_SAMPLE_MAX_AGE
+        || number(full).is_none_or(|at| !at.is_finite() || now - at > FULL_SAMPLE_MAX_AGE);
+    let liveness = get(data, "liveness").clone();
+    let mut activity_expired = expired;
+    for key in ["models", "localInstanceObservations"] {
+        for row in rows_mut(data, key) {
+            if (expired && string(row, "host") == Some("mac"))
+                || !row_is_live_after(row, &liveness, elapsed.max(0.))?
+            {
+                expire_model(row);
+                activity_expired = true;
+            }
+        }
+    }
+    if activity_expired {
+        data.set("activityKnown", Bool(false));
+    }
+    Ok(())
+}
+
 // server.py: def publish(self, data, *, partial=False)
 fn qualify_sources(data: &mut Value) -> Outcome<Value> {
     let mut status = Object(vec![]);
@@ -116,14 +150,7 @@ fn qualify_sources(data: &mut Value) -> Outcome<Value> {
     let liveness = get(data, "liveness").clone();
     for row in rows_mut(data, "models") {
         if !row_is_live(row, &liveness)? {
-            withdraw_model(row);
-            if let Some(metadata @ Object(_)) = field_mut(row, "metadata") {
-                update(
-                    metadata,
-                    [("loadedInstances", Null), ("loadedInstanceCount", Null)],
-                );
-            }
-            row.set("loadedInstanceIds", Null);
+            expire_model(row);
         }
     }
     if string(&status, "local-callers") != Some("live") {
@@ -198,8 +225,11 @@ fn counts(data: &mut Value, status: &Value) -> Outcome<(Value, Value)> {
     }
     let liveness = get(data, "liveness");
     let mut activity = activity_is_known(rows, status, Some(liveness))?;
-    let mut inventory = (activity || string(status, "lmstudio-api") == Some("live"))
-        && inventory_is_known(rows, status)?;
+    let route_evidence = activity || string(status, "lmstudio-api") == Some("live");
+    let mut inventory = inventory_is_known(rows, status)?
+        && rows.iter().all(|row| {
+            get(row, "representedByInstances").truthy() || matches!(get(row, "loaded"), Bool(_))
+        });
     let local = list(data, "machines")
         .iter()
         .find(|row| string(row, "host") == Some("mac") && string(row, "platform") == Some("mac"));
@@ -241,7 +271,7 @@ fn counts(data: &mut Value, status: &Value) -> Outcome<(Value, Value)> {
         Null
     };
     data.set("activityKnown", Bool(activity));
-    if !inventory {
+    if !inventory || !route_evidence {
         if let Some(components) = data.get("components") {
             records(components)?;
         }
@@ -356,7 +386,25 @@ impl SnapshotStore {
 
     // server.py: def read(self)
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(|error| {
+            let mut state = error.into_inner();
+            self.reset(&mut state);
+            state
+        })
+    }
+
+    fn reset(&self, state: &mut State) {
+        // Keep stream sequence numbers distinct across a failed sample.
+        *state = State {
+            sequence: state.sequence,
+            ..State::default()
+        };
+        self.state.clear_poison();
+        self.changed.notify_all();
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.reset(&mut self.lock());
     }
 
     // server.py: def diagnostics(self)
@@ -514,9 +562,7 @@ impl SnapshotStore {
             let liveness = host_liveness(rows)?;
             data.set("liveness", liveness);
         }
-        if elapsed > FULL_SAMPLE_MAX_AGE {
-            data.set("activityKnown", Bool(false));
-        }
+        expire_models(&mut data, now, elapsed)?;
         data.set("fleetState", fleet.clone());
         let diagnostics = get(&data, "collectorDiagnostics").clone();
         if let Some(inference @ Object(_)) = field_mut(&mut data, "inference") {
@@ -554,7 +600,11 @@ impl SnapshotStore {
             .wait_timeout_while(self.lock(), timeout, |s| {
                 s.snapshot.is_none() || s.sequence == last_sequence
             })
-            .unwrap_or_else(PoisonError::into_inner);
+            .unwrap_or_else(|error| {
+                let (mut state, timeout) = error.into_inner();
+                self.reset(&mut state);
+                (state, timeout)
+            });
         if state.snapshot.as_ref().is_none_or(|snapshot| {
             state.sequence == last_sequence && !get(snapshot, "machines").truthy()
         }) {

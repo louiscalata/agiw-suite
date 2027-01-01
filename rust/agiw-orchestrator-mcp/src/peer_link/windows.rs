@@ -1,5 +1,6 @@
 use super::storage::{
-    is_reparse, quarantine_trust_record, secret_kind, win_check_private, STORAGE_LOCK,
+    identity_or_damaged, is_reparse, quarantine_trust_record, secret_kind, win_check_private,
+    IDENTITY_BACKUP, IDENTITY_FILE, STORAGE_LOCK,
 };
 use super::{lower_hex, Error};
 use crate::json::Value;
@@ -18,7 +19,7 @@ pub trait Registry {
     // peer_link.py: def _gen_set(node, generation)
     fn set(&mut self, node: &str, generation: &str, kind: u32) -> Result<(), Error>;
     // peer_link.py: def _gen_revoke_all()
-    fn first(&mut self) -> Result<Option<String>, Error>;
+    fn name_at(&mut self, index: usize) -> Result<Option<String>, Error>;
     // peer_link.py: def _gen_delete(node)
     fn delete(&mut self, node: &str) -> Result<(), Error>;
 }
@@ -43,13 +44,28 @@ pub fn gen_set(registry: &mut impl Registry, node: &str, generation: &str) -> Re
 
 // peer_link.py: def _gen_revoke_all()
 pub fn gen_revoke_all(registry: &mut impl Registry) -> Result<(), Error> {
-    let mut next = match registry.first() {
+    revoke_matching(registry, None)
+}
+
+fn revoke_matching(registry: &mut impl Registry, node: Option<&str>) -> Result<(), Error> {
+    let mut index = 0;
+    let mut next = match registry.name_at(index) {
         Err(e) if e.code == "FILENOTFOUNDERROR" => return Ok(()),
         result => result?,
     };
     while let Some(name) = next {
-        registry.delete(&name)?;
-        next = registry.first()?;
+        if node.is_none_or(|peer| {
+            name.rsplit(':')
+                .next()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(peer)
+        }) {
+            registry.delete(&name)?;
+            index = 0;
+        } else {
+            index += 1;
+        }
+        next = registry.name_at(index)?;
     }
     Ok(())
 }
@@ -60,6 +76,24 @@ pub fn gen_delete(registry: &mut impl Registry, node: &str) -> Result<(), Error>
         Err(e) if e.code == "FILENOTFOUNDERROR" => Ok(()),
         result => result,
     }
+}
+
+fn revoke_generation(registry: &mut impl Registry, state: &Path, node: &str) -> Result<(), Error> {
+    let identity = match identity_or_damaged(&state.join(IDENTITY_FILE))? {
+        None => identity_or_damaged(&state.join(IDENTITY_BACKUP))?,
+        found => found,
+    };
+    let Some((local, _)) = identity else {
+        return revoke_matching(registry, Some(node));
+    };
+    let name = format!("{local}:{node}");
+    if let Some(current) = gen_get(registry, &name)? {
+        if gen_get(registry, node)?.as_ref() == Some(&current) {
+            gen_delete(registry, node)?;
+        }
+        return gen_delete(registry, &name);
+    }
+    gen_delete(registry, node)
 }
 
 // peer_link.py: def _seal(secret, purpose)
@@ -174,6 +208,11 @@ pub fn retire_exposed(
     directory: &Path,
     unconditional: bool,
 ) -> Result<(), Error> {
+    let state = if directory.ends_with("trusted") {
+        directory.parent().unwrap_or(directory)
+    } else {
+        directory
+    };
     let mut stack = vec![directory.to_owned()];
     while let Some(folder) = stack.pop() {
         let entries = fs::read_dir(&folder)
@@ -212,8 +251,9 @@ pub fn retire_exposed(
                 fs::remove_file(&path).map_err(|e| Error::io(&e, &path))
             } else {
                 let folded = casefold(name);
-                gen_delete(
+                revoke_generation(
                     backend,
+                    state,
                     folded.strip_suffix(".json").expect("trust filename"),
                 )?;
                 quarantine_trust_record(&path)

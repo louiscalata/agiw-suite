@@ -251,8 +251,18 @@ pub fn identity_only(row: &Value) -> bool {
 }
 
 // fleet_state.py: def _machine_state(fact, row, freshness)
-fn machine_state(fact: &mut Value, row: &Value, freshness: &str) {
+fn machine_state(fact: &mut Value, row: &Value, freshness: &str, now: f64) {
     let code = field(row, "reasonCode");
+    if freshness != "fresh" || text(code) == Some("stale") {
+        for key in ["loadedCount", "busyCount"] {
+            if row.contains_key(key) {
+                evidence(fact).set(key, Null);
+            }
+        }
+    }
+    if row.contains_key("busyCount") && !crate::machine_state::slot_current(row, now) {
+        evidence(fact).set("busyCount", Null);
+    }
     let reason = if !row.truthy() || identity_only(row) {
         Value::string("host_not_measured")
     } else if freshness == "invalid_expiry" {
@@ -735,7 +745,7 @@ fn build_machine_facts(
             now,
             if local { 3.0 } else { 30.0 },
         )?;
-        machine_state(&mut machine, row, freshness);
+        machine_state(&mut machine, row, freshness, now);
         let extra = evidence(&mut machine);
         let unmatched = row.truthy() && !local && !registry && !field(&children, "lanes").truthy();
         extra.set("endpointCounts", children);
@@ -754,7 +764,7 @@ fn build_machine_facts(
                     now,
                     30.0,
                 )?;
-                machine_state(&mut peer, report, freshness);
+                machine_state(&mut peer, report, freshness, now);
                 nested.push(peer);
             }
             extra.set("peerReports", Array(nested));

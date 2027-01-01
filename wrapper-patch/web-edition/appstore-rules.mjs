@@ -113,8 +113,8 @@ export const js = {
       // The Mac chip only: no PC worker, lanes, route or activity feed.
       'function:vitalsInput': {
         sha256: '1a4a58ac1fbd59a6d63c867cd545cb443506a7d80d9b2dcc5f8589fdb2b35e3f',
-        text: "function vitalsInput(){const rows=models(),hostLive=(snapshot?.sources||[]).some(s=>['lmstudio-api','lms-ps'].includes(s.id)&&s.state==='live');\n"
-          + "  return{vitals:vitalsView({fresh:fresh(),models:rows,activityKnown:fresh()&&snapshot?.activityKnown===true,loadedKnown:hostLive&&rows.every(m=>typeof m.loaded==='boolean'),gpu:macGpuView(snapshot?.macGpu,{feedFresh:fresh(),snapshotAge:Math.max(0,sampleAge())})})};}",
+        text: "function vitalsInput(){const rows=models(),counts=liveNow()?localModelCounts(snapshot):null;\n"
+          + "  return{vitals:vitalsView({fresh:liveNow(),models:rows,activityKnown:!!counts&&snapshot?.activityKnown===true,loaded:counts?.loaded,gpu:macGpuView(snapshot?.macGpu,{feedFresh:fresh(),snapshotAge:Math.max(0,sampleAge())})})};}",
       },
     },
     dropLines: {
@@ -225,11 +225,11 @@ export const js = {
       'function:vitalsView': {
         sha256: '9c91f01b3f39d0a33763ae71f2ba67f639d9bb2e330ed2cafca9e2642c01d368',
         text: [
-          'export function vitalsView({ fresh = false, models = [], activityKnown = false, loadedKnown = false, gpu = null } = {}) {',
-          '  const active = fresh && activityKnown ? models.filter(m => m.loaded === true && ACTIVE_STATES.has(m.state)).length : 0, loaded = models.filter(m => m.loaded === true).length;',
+          'export function vitalsView({ fresh = false, models = [], activityKnown = false, loaded = null, gpu = null } = {}) {',
+          '  const active = fresh && activityKnown ? models.filter(m => m.loaded === true && ACTIVE_STATES.has(m.state)).length : 0;',
           "  const mac = !fresh ? { tone: 'muted', detail: 'Signal stale' }",
           "    : active ? { tone: 'live', detail: `${active} generating` }",
-          "      : { tone: 'ok', detail: `${loadedKnown ? `${loaded} loaded` : 'Loaded unknown'} · ${activityKnown ? 'idle' : 'activity unknown'}` };",
+          "      : { tone: 'ok', detail: `${loaded !== null ? `${loaded} loaded` : 'Loaded unknown'} · ${activityKnown ? 'idle' : 'activity unknown'}` };",
           '  if (fresh && gpu?.known) {',
           "    mac.short = `${active ? `${active} generating` : activityKnown ? 'Idle' : 'Activity unknown'} · ${gpu.chip}`;",
           '    mac.detail = `${mac.detail} · ${gpu.chip}`;',

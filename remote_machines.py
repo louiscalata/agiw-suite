@@ -326,8 +326,8 @@ def _nodes(config, targets, results, now, interval, successes=None, starts=None,
         children = [lane for lane in lanes if lane["machine"] == machine_id]
         # Age each completed lane before rolling up the root.
         expire_map({"nodes": children}, now)
-        stamps = [child["observedAt"] for child in children if child["observedAt"]]
-        observed = min(stamps) if len(stamps) == len(children) else None
+        stamps = [results[child["id"]][3] for child in children if child["observedAt"]]
+        observed = _iso(min(stamps)) if stamps and len(stamps) == len(children) else None
         root = machine_node(machine_id, machine["label"], children, observed_at=observed)
         if any(child["health"] != "ok" for child in children):
             root.update(health="not_measured", reason="lane_unknown")

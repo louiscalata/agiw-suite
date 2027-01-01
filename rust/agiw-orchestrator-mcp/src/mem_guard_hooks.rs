@@ -122,7 +122,118 @@ fn heredoc(command: &str) -> Option<(&str, bool, &str)> {
 }
 
 // mem_guard.py: def _shell_text(command)
-pub fn shell_text(mut command: &str) -> String {
+pub fn shell_text(command: &str) -> String {
+    shell_input(command, false, &mut Vec::new(), false)
+}
+
+fn backtick_body(body: &str) -> String {
+    body.replace("\\`", "`").replace("\\\\", "\\")
+}
+
+fn input_substitutions(text: &str, out: &mut String, nested: &mut Vec<String>) {
+    let (mut end, mut quote) = (None, None);
+    let mut escaped = false;
+    let (mut level, mut start) = (0usize, 0);
+    for (i, ch) in text.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if end.is_none() {
+            if ch == '`' {
+                end = Some(ch);
+                start = i + 1;
+            } else if text[i..].starts_with("$(") {
+                end = Some(')');
+                start = i + 2;
+            }
+        } else if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            }
+        } else if Some(ch) == end {
+            level = level.saturating_sub(1);
+            if level == 0 {
+                let body = &text[start..i];
+                if body.contains('`') {
+                    nested.push(if ch == '`' {
+                        backtick_body(body)
+                    } else {
+                        body.to_owned()
+                    });
+                }
+                out.push('\n');
+                out.push_str(body);
+                end = None;
+            }
+        } else if end == Some(')') && ch == '(' {
+            level += 1;
+        } else if end == Some(')') && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        }
+    }
+}
+
+fn printed_words(body: &str) -> Option<String> {
+    let words = crate::telemetry_live::shell_words(body)?;
+    let (base, args) = words.split_first()?;
+    let output = match base.rsplit('/').next()? {
+        "echo" => if args.first().is_some_and(|arg| arg == "-n") {
+            &args[1..]
+        } else {
+            args
+        }
+        .join(" "),
+        "printf" => {
+            let (mut fmt, mut args) = args.split_first()?;
+            if fmt == "--" {
+                (fmt, args) = args.split_first()?;
+            }
+            let fmt = fmt.replace(r"\n", " ").replace(r"\t", " ");
+            if fmt.replace("%s", "").contains('%') {
+                return None;
+            }
+            let width = fmt.matches("%s").count();
+            let repeats = if width == 0 {
+                1
+            } else {
+                args.len().div_ceil(width).max(1)
+            };
+            if repeats * fmt.chars().count() > 64 << 10 {
+                return None;
+            }
+            let format = fmt.repeat(repeats);
+            let mut parts = format.split("%s");
+            let mut output = parts.next()?.to_owned();
+            for (i, part) in parts.enumerate() {
+                if let Some(value) = args.get(i) {
+                    output.push_str(value);
+                }
+                output.push_str(part);
+            }
+            output
+        }
+        _ => return None,
+    };
+    (!output.is_empty() && !output.contains(['\'', '"', '\\'])).then_some(output)
+}
+
+fn printed_substitution(command: &str) -> Option<(String, &str)> {
+    let (body, end) = if let Some(body) = command.strip_prefix('`') {
+        (body, '`')
+    } else {
+        (command.strip_prefix("$(")?, ')')
+    };
+    let stop = body.find(|ch| "$`();&|<>*?[]{}~#\r\n".contains(ch))?;
+    let rest = body[stop..].strip_prefix(end)?;
+    Some((printed_words(&body[..stop])?, rest))
+}
+
+fn shell_input(mut command: &str, expand: bool, nested: &mut Vec<String>, printed: bool) -> String {
+    let mut changed = false;
+    let mut substitutions = String::new();
+    let mut backtick: Option<&str> = None;
+    let mut quoted = "";
     let mut out = String::with_capacity(command.len());
     let mut pending = Vec::new();
     let mut quote = None;
@@ -142,6 +253,13 @@ pub fn shell_text(mut command: &str) -> String {
         if let Some(delimiter) = quote {
             out.push(ch);
             if delimiter.ends_with(ch) {
+                if expand && ch == '"' {
+                    input_substitutions(
+                        &quoted[..quoted.len() - command.len()],
+                        &mut substitutions,
+                        nested,
+                    );
+                }
                 quote = None;
                 word_start = false;
             }
@@ -152,14 +270,44 @@ pub fn shell_text(mut command: &str) -> String {
             command = &command[command.find('\n').unwrap_or(command.len())..];
             continue;
         }
+        if printed {
+            if let Some((output, after)) = printed_substitution(command) {
+                out.push_str(&output);
+                changed = true;
+                word_start = false;
+                command = after;
+                continue;
+            }
+        }
+        if expand && ch == '`' {
+            if let Some(body) = backtick.take() {
+                nested.push(backtick_body(&body[..body.len() - command.len()]));
+            } else {
+                backtick = Some(rest);
+            }
+        }
+        if expand && command.starts_with("<<<") {
+            out.push_str(" <<< ");
+            command = &command[3..];
+            word_start = true;
+            continue;
+        }
         if ch == '<' && !command.starts_with("<<<") {
             if let Some((word, strip_tabs, after)) = heredoc(command) {
-                pending.push((word, strip_tabs));
+                let unquoted = !command[..command.len() - after.len()].contains(['\'', '"', '\\'])
+                    && after
+                        .chars()
+                        .next()
+                        .is_none_or(|c| WHITESPACE.contains(c) || OPERATORS.contains(c));
+                pending.push((word, strip_tabs, unquoted));
                 out.push_str(" ; ");
                 command = after;
                 word_start = true;
                 continue;
             }
+        }
+        if ch == '"' {
+            quoted = rest;
         }
         quote = match ch {
             '\'' if out.ends_with('$') => Some("$'"),
@@ -171,7 +319,8 @@ pub fn shell_text(mut command: &str) -> String {
         command = rest;
         word_start = WHITESPACE.contains(ch) || OPERATORS.contains(ch);
         if ch == '\n' {
-            for (word, strip_tabs) in pending.drain(..) {
+            for (word, strip_tabs, unquoted) in pending.drain(..) {
+                let body = command;
                 while !command.is_empty() {
                     let (line, after) = command.split_once('\n').unwrap_or((command, ""));
                     command = after;
@@ -184,15 +333,35 @@ pub fn shell_text(mut command: &str) -> String {
                         break;
                     }
                 }
+                if expand && unquoted {
+                    input_substitutions(
+                        &body[..body.len() - command.len()],
+                        &mut substitutions,
+                        nested,
+                    );
+                }
             }
         }
     }
+    if printed && !changed {
+        return String::new();
+    }
+    out.push_str(&substitutions);
     out
 }
 
 // mem_guard.py: def _simple_commands(command)
 pub fn simple_commands(command: &str) -> Result<Vec<Vec<String>>, &'static str> {
-    let text = shell_text(command).replace('\n', " ; ");
+    parse_commands(command, false, &mut Vec::new())
+}
+
+fn parse_commands(
+    command: &str,
+    expand: bool,
+    nested: &mut Vec<String>,
+) -> Result<Vec<Vec<String>>, &'static str> {
+    let mut redirect = false;
+    let text = shell_input(command, expand, nested, false).replace('\n', " ; ");
     let mut chars = text.chars().peekable();
     let mut commands = Vec::new();
     let mut current = Vec::new();
@@ -236,7 +405,28 @@ pub fn simple_commands(command: &str) -> Result<Vec<Vec<String>>, &'static str> 
                 }
             }
         }
-        if !token.is_empty() && token.chars().all(|ch| OPERATORS.contains(ch)) {
+        let operator = !token.is_empty() && token.chars().all(|ch| OPERATORS.contains(ch));
+        if redirect {
+            redirect = false;
+            if !operator {
+                continue;
+            }
+        }
+        if expand
+            && matches!(
+                token.as_str(),
+                "<" | ">" | ">>" | "<<<" | "<>" | ">|" | ">&" | "<&" | "&>" | "&>>"
+            )
+        {
+            if current.last().is_some_and(|word: &String| {
+                !word.is_empty() && word.bytes().all(|c| c.is_ascii_digit())
+            }) {
+                current.pop();
+            }
+            redirect = true;
+            continue;
+        }
+        if operator {
             if !current.is_empty() {
                 commands.push(std::mem::take(&mut current));
             }
@@ -396,8 +586,68 @@ fn docker_match(base: &str, args: &[&str]) -> Result<Option<HookMatch>, &'static
     Ok(Some((format!("{prefix} {verb}"), "docker")))
 }
 
+// Split env -S escapes without looking up environment variables.
+fn env_words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(mut ch) = chars.next() {
+        if ch == '\\' {
+            ch = chars.next()?;
+            match (quote, ch) {
+                (Some('\''), c) if !matches!(c, '\'' | '\\') => word.push('\\'),
+                (None, 'c') => break,
+                (None, '_') => ch = ' ',
+                _ => {
+                    word.push(match ch {
+                        'f' => '\x0c',
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'v' => '\x0b',
+                        '_' => ' ',
+                        c => c,
+                    });
+                    started = true;
+                    continue;
+                }
+            }
+        } else if quote == Some(ch) {
+            quote = None;
+            continue;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            started = true;
+            continue;
+        } else if quote.is_none() && ch == '#' && !started {
+            break;
+        }
+        if quote.is_none() && matches!(ch, ' ' | '\t') {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(ch);
+            started = true;
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    quote.is_none().then_some(words)
+}
+
+type Split = fn(&str) -> Option<Vec<String>>;
+
 // mem_guard.py: def _match_simple(tokens, depth)
-fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, &'static str> {
+fn match_simple(
+    mut tokens: &[&str],
+    depth: usize,
+    expand: Option<Split>,
+) -> Result<Option<HookMatch>, &'static str> {
     let (base, args) = loop {
         let Some((&token, rest)) = tokens.split_first() else {
             return Ok(None);
@@ -444,6 +694,29 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
             if option == "--" {
                 break;
             }
+            if let Some(split) = expand.filter(|_| wrapper == "env") {
+                let operand = if matches!(option, "-S" | "--split-string") {
+                    let Some((&value, tail)) = rest.split_first() else {
+                        return Ok(None);
+                    };
+                    tokens = tail;
+                    Some(value)
+                } else {
+                    option
+                        .strip_prefix("-S")
+                        .or_else(|| option.strip_prefix("--split-string="))
+                };
+                if let Some(value) = operand {
+                    let words = split(value).ok_or(VALUE_ERROR)?;
+                    if depth >= 3 || words.len() + tokens.len() > 4096 {
+                        return Err(VALUE_ERROR);
+                    }
+                    let mut nested = vec!["env"];
+                    nested.extend(words.iter().map(String::as_str));
+                    nested.extend_from_slice(tokens);
+                    return match_simple(&nested, depth + 1, expand);
+                }
+            }
             if values.split_ascii_whitespace().any(|value| value == option) {
                 tokens = rest.get(1..).unwrap_or_default();
             }
@@ -479,7 +752,7 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
         if base == "eval" {
             return match_command(&nested.join(" "), depth + 1);
         }
-        return match_simple(nested, depth + 1);
+        return match_simple(nested, depth + 1, expand);
     }
     if matches!(base, "docker" | "docker-compose") {
         return docker_match(base, &args);
@@ -529,13 +802,70 @@ fn match_simple(mut tokens: &[&str], depth: usize) -> Result<Option<HookMatch>, 
 
 // mem_guard.py: def _match_command(command, depth=0)
 pub fn match_command(command: &str, depth: usize) -> Result<Option<HookMatch>, &'static str> {
+    let mut nested = Vec::new();
+    let mut best = match_pass(command, depth, None, &mut nested)?;
+    let split_env = command.contains("-S") || command.contains("--split-string");
+    if !split_env && !command.contains(['<', '>', '`']) && !command.contains("$(") {
+        return Ok(best);
+    }
+    // Preserve matches from both earlier parses.
+    let splitters: &[Split] = if split_env {
+        &[crate::telemetry_live::shell_words, env_words]
+    } else {
+        &[crate::telemetry_live::shell_words]
+    };
+    let mut consider = |result: Result<Option<HookMatch>, &'static str>| {
+        match result {
+            Err(error) if best.is_none() => return Err(error),
+            Ok(Some(new))
+                if best
+                    .as_ref()
+                    .is_none_or(|old| hook_needs(new.1).0 > hook_needs(old.1).0) =>
+            {
+                best = Some(new)
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    for &split in splitters {
+        nested.clear();
+        consider(match_pass(command, depth, Some(split), &mut nested))?;
+    }
+    if command.contains("echo") || command.contains("printf") {
+        let printed = shell_input(command, false, &mut Vec::new(), true);
+        if !printed.is_empty() {
+            consider(match_pass(
+                &printed,
+                depth,
+                Some(crate::telemetry_live::shell_words),
+                &mut Vec::new(),
+            ))?;
+        }
+    }
+    if !nested.is_empty() {
+        consider(if depth >= 3 {
+            Err(VALUE_ERROR)
+        } else {
+            match_command(&nested.join("\n"), depth + 1)
+        })?;
+    }
+    Ok(best)
+}
+
+fn match_pass(
+    command: &str,
+    depth: usize,
+    expand: Option<Split>,
+    nested: &mut Vec<String>,
+) -> Result<Option<HookMatch>, &'static str> {
     if crate::json::text::codepoints(command).count() > 64 << 10 {
         return Err(VALUE_ERROR);
     }
     let mut strongest: Option<HookMatch> = None;
-    for tokens in simple_commands(command)? {
+    for tokens in parse_commands(command, expand.is_some(), nested)? {
         let words: Vec<_> = tokens.iter().map(String::as_str).collect();
-        if let Some(found) = match_simple(&words, depth)? {
+        if let Some(found) = match_simple(&words, depth, expand)? {
             if strongest
                 .as_ref()
                 .is_none_or(|best| hook_needs(found.1).0 > hook_needs(best.1).0)

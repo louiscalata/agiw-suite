@@ -102,6 +102,11 @@ pub fn observed_live(observed: &Value) -> bool {
         )
 }
 
+fn unverified_legacy(row: &Value) -> bool {
+    string(field(row, "layout")) == Some("legacy")
+        && string(field(row, "state")) == Some("unverified")
+}
+
 // activity.py: def _active_rows(sampled)
 fn active_row(
     record: &Value,
@@ -142,6 +147,8 @@ fn active_row(
                 "queued"
             },
         )
+    } else if unverified_legacy(bound) {
+        ("unverified", "unknown")
     } else if changing {
         ("changing", "unknown")
     } else if field(record, "_unreadable").truthy() {
@@ -224,7 +231,7 @@ pub(crate) fn active_rows_with_observation<T: std::borrow::Borrow<Value>>(
         let Some(run_id) = string(&entry.run_id).filter(|s| valid_run_id(s)) else {
             continue;
         };
-        if !observed_live(observed)
+        if !(observed_live(observed) || unverified_legacy(observed))
             || records
                 .iter()
                 .any(|r| r.get("runId") == observed.get("runId") && field(r, "_layout") == layout)

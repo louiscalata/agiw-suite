@@ -42,7 +42,7 @@ test('map tabs retain exactly the shared fleet IDs and endpoint state words', ()
   assert.equal(tabs.find(tab => tab.id === 'registry:pc:deep').word, 'ENDPOINT ANSWERING');
   assert.equal(Object.fromEntries(detailRows(lanes[1])).Model, 'Not measured');
   assert.equal(Object.fromEntries(detailRows(lanes[0])).Model, 'observed/model-c');
-  assert.equal(mapMonitors(map, {now: shared.now, feedUnavailable: true}).find(tab => tab.id === 'registry:pc:deep').word, 'ENDPOINT ANSWERING');
+  assert.equal(mapMonitors(map, {now: shared.now, feedUnavailable: true}).find(tab => tab.id === 'registry:pc:deep').word, 'STALE');
 });
 
 test('registry Mac and PC roots stay beside their stable production lane ids', () => {

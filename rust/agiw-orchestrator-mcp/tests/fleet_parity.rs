@@ -2,6 +2,7 @@ mod checkout_bin;
 mod fixture_dir;
 mod fuzz_support;
 mod oracle_batch;
+mod program_file;
 mod python_version;
 
 use agiw_orchestrator_mcp::fleet::{self, worker_url};
@@ -654,7 +655,7 @@ fn copied_server(root: &Path) -> std::io::Result<PathBuf> {
     let bin = root.join("Contents/MacOS");
     fs::create_dir_all(&bin)?;
     let executable = bin.join("agiw-orchestrator");
-    fs::copy(env!("CARGO_BIN_EXE_agiw-orchestrator"), &executable)?;
+    program_file::copy_program(env!("CARGO_BIN_EXE_agiw-orchestrator"), &executable)?;
     Ok(executable)
 }
 
@@ -704,8 +705,8 @@ fn detached_server_matches_compiled_lanes() -> std::io::Result<()> {
             Value::Array(vec![Value::object(vec![
                 ("worker", Value::string(name)),
                 ("reachable", Value::Bool(false)),
-                ("model_ready", Value::Bool(false)),
-                ("busy", Value::Bool(false)),
+                ("model_ready", Value::Null),
+                ("busy", Value::Null),
             ])])
         );
         assert_eq!(isolated_machines(&executable, name, empty)?, expected);
@@ -950,8 +951,8 @@ fn worker_reset_after_accept_matches_python() {
     let row = Value::object(vec![
         ("worker", Value::string(NAMES[1])),
         ("reachable", Value::Bool(false)),
-        ("model_ready", Value::Bool(false)),
-        ("busy", Value::Bool(false)),
+        ("model_ready", Value::Null),
+        ("busy", Value::Null),
     ]);
     assert_eq!(actual, Value::Array(vec![row; attempts]));
     line.clear();
@@ -1037,8 +1038,40 @@ fn worker_without_host_uses_localhost() {
         &vec![Value::object(vec![
             ("worker", Value::string(NAMES[1])),
             ("reachable", Value::Bool(cfg!(target_os = "macos"))),
-            ("model_ready", Value::Bool(cfg!(target_os = "macos"))),
-            ("busy", Value::Bool(false)),
+            (
+                "model_ready",
+                if cfg!(target_os = "macos") {
+                    Value::Bool(true)
+                } else {
+                    Value::Null
+                }
+            ),
+            (
+                "busy",
+                if cfg!(target_os = "macos") {
+                    Value::Bool(false)
+                } else {
+                    Value::Null
+                }
+            ),
         ])]
     );
+}
+
+#[test]
+fn readiness_deadline_includes_send_and_read() {
+    use agiw_orchestrator_mcp::http_client::get_with;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let fetch = |delay| {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+        get_with(Duration::from_millis(100), 32, |_| {
+            std::thread::sleep(delay);
+            Ok(OwnedFd::from(client).into())
+        })
+    };
+    assert_eq!(fetch(Duration::ZERO).unwrap().body, b"{}");
+    assert!(fetch(Duration::from_millis(120)).is_none());
 }

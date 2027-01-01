@@ -371,8 +371,15 @@ def lane_model_row(lane: dict[str, Any], spec: dict[str, Any], now: float) -> di
     total = lane["slotsTotal"]
     context = None
     if lane["slots"]:
-        contexts = [slot["nCtx"] for slot in lane["slots"] if isinstance(slot.get("nCtx"), (int, float))]
-        context = int(sum(contexts)) if contexts else None
+        contexts = []
+        for slot in lane["slots"]:
+            value = slot.get("nCtx") if isinstance(slot, dict) else None
+            if type(value) not in (int, float):
+                contexts = None
+                break
+            contexts.append(value)
+        if contexts:
+            context = int(sum(contexts))
     return {
         "id": spec["alias"],
         "name": spec["alias"].split("/")[-1],

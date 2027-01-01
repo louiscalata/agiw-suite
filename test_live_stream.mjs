@@ -71,6 +71,20 @@ for (const kind of ['snapshot', 'inference']) {
   });
 }
 
+test('a backward clock correction accepts a current snapshot after a future baseline', async () => {
+  let time = 3600;
+  const store = createMonitorStore({now: () => time, EventSource: undefined,
+    fetch: async () => ({ok: true, json: async () => snap(time)}),
+    setTimeout: () => 1, clearTimeout() {}});
+  await store.refresh();
+  assert.equal(store.getState().snapshot.sampledAt, 3600);
+  time = 100;
+  await store.refresh();
+  assert.equal(store.getState().snapshot.sampledAt, 100);
+  assert.equal(store.getState().snapshotStatus.fresh, true);
+  store.destroy();
+});
+
 test('a future first stream sample preserves polling until a current sample recovers', async () => {
   const h = harness(); h.store.start({snapshot: true});
   h.sources[0].emit('snapshot', snap(3700));
@@ -198,6 +212,27 @@ test('stream clock skew is bounded and retains accepted collector diagnostics', 
   h.store.destroy();
 });
 
+test('older stream samples cannot take polling ownership or renew the watchdog', async () => {
+  for (const streaming of [false, true]) {
+    const h = harness(); h.store.start({snapshot: true});
+    h.requests[0].resolve(reply(snap(100))); await flush();
+    const stream = h.sources[0];
+    if (streaming) stream.emit('snapshot', snap(100));
+    for (let i = 0; i < 4; i++) {
+      stream.emit('snapshot', snap(99));
+      assert.equal(h.store.getState().transport.streaming, streaming);
+      await h.advance(1000);
+    }
+    assert.equal(stream.closed, true);
+    assert.equal(h.store.getState().transport.polling, true);
+    assert.equal(h.store.getState().snapshot.sampledAt, 100);
+    assert.ok(h.requests.length > 1);
+    h.requests.at(-1).resolve(reply(snap(h.now()))); await flush();
+    assert.equal(h.store.getState().snapshotStatus.fresh, true);
+    h.store.destroy();
+  }
+});
+
 test('a silent stream closes, starts bounded polling and recovers through retry', async () => {
   const h = harness(); h.store.start({snapshot: true});
   assert.equal(h.sources[0].url, '/api/stream');
@@ -300,6 +335,7 @@ test('fresh envelopes, diagnostic publications and one recovered lane never rene
   await h.advance(4000);
   assert.equal(h.store.getState().snapshotStatus.fresh, false);
   assert.equal(h.store.getState().snapshot.fleetState.facts[0].state, 'stale');
+  assert.equal(h.store.getState().snapshot.fleetState.facts[1].state, 'stale');
   h.store.destroy();
 });
 

@@ -328,6 +328,31 @@ class CollectorTests(unittest.TestCase):
             ["http://127.0.0.1:1234", "http://127.0.0.1:1245", "http://127.0.0.1:1236"],
         )
 
+    def test_non_ascii_path_is_an_unavailable_probe(self):
+        class Socket:
+            def sendall(self, data):
+                raise AssertionError(data)
+
+            def makefile(self, mode):
+                raise AssertionError(mode)
+
+            def shutdown(self, how):
+                pass
+
+            def close(self):
+                pass
+
+            def settimeout(self, timeout):
+                pass
+
+        def connect(connection):
+            connection.sock = Socket()
+
+        with patch.object(inference_collect.http.client.HTTPConnection, "connect", connect):
+            with self.assertRaises(ProbeError) as raised:
+                inference_collect.loopback_get("http://127.0.0.1:18888/\u00e9", timeout=0.4)
+        self.assertEqual(raised.exception.reason, "unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()

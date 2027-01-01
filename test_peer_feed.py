@@ -53,6 +53,77 @@ def presence(age=2.0, platform="windows", **extra):
 
 
 class PerHostFeeds(unittest.TestCase):
+    def test_windows_slot_clock_survives_publication_and_projection(self):
+        snapshot = {
+            "sampledAt": 1000,
+            "observedAt": "1970-01-01T00:16:40Z",
+            "lanes": [
+                dict(
+                    id="fast",
+                    expectedModel="m",
+                    status="idle",
+                    phase="idle",
+                    ageSeconds=4.9,
+                    slotsBusy=0,
+                    slotsTotal=1,
+                    liveTokensPerSecond=12,
+                )
+            ],
+        }
+        win = pc_probes()
+        for doc in (
+            win.pc_status(snapshot),
+            win.peer_presence(snapshot, "pc"),
+            win.peer_link_status_doc(snapshot, "pc"),
+        ):
+            for report in (doc, peer_link.project_status(doc)):
+                self.assertEqual(report["models"][0]["slotObservedUnix"], 995.1)
+                for now, busy in ((1001, 0), (1010.1, 0), (1010.101, None)):
+                    entry = peer_feed.summarize_document(report, "share", now)
+                    row = entry["feed"]["models"][0]
+                    machine = machines_summary({"sampledAt": now}, [entry])[1]
+                    self.assertEqual((machine["loadedCount"], machine["busyCount"]), (1, busy))
+                    self.assertEqual(row["activity"], "idle" if busy == 0 else "unknown")
+                    if busy is None:
+                        for key in ("slotsBusy", "slotsTotal", "liveTokensPerSecond"):
+                            self.assertNotIn(key, row)
+        doc = win.peer_presence(snapshot, "pc")
+        for now, activity in ((1010.1, "idle"), (1010.101, "unknown")):
+            for peer in (win._validate_peer(doc, now), win._peer_link_status(doc, "windows", now)):
+                self.assertEqual(peer["models"][0]["activity"], activity)
+        del doc["models"][0]["slotObservedUnix"]
+        entry = peer_feed.summarize_document(doc, "share", 1029)
+        self.assertEqual(entry["feed"]["models"][0]["activity"], "idle")
+
+    def test_projected_legacy_inventory_preserves_completeness(self):
+        now = time.time()
+        for complete in (False, True):
+            doc = presence(host="windows", kind=None, models=[], modelsComplete=complete)
+            projected = peer_link.project_status(peer_link.validate_status(doc, "windows", now))
+            self.assertIs(projected.get("modelsComplete"), complete)
+            entry = peer_feed.summarize_document(projected, "lan", now)
+            row = machines_summary({"sampledAt": now}, [entry])[1]
+            self.assertEqual((row["loadedCount"], row["busyCount"]), (0, 0) if complete else (None, None))
+
+    def test_unknown_windows_health_keeps_memory(self):
+        now = int(time.time())
+        doc = pc_probes().peer_presence(
+            {
+                "sampledAt": now,
+                "observedAt": peer_link._iso(now),
+                "sources": [{"id": "mem-guard", "state": "live", "ageSeconds": 0}],
+                "lanes": [{"id": "fast", "status": "unknown"}],
+                "memory": {"level": "tight", "availablePercent": 9},
+            },
+            "pc",
+        )
+        entry = peer_feed.summarize_document(peer_link.project_status(doc), "lan", now)
+        self.assertEqual(entry["source"]["reasonCode"], "ok")
+        self.assertEqual(entry["feed"]["health"], "unknown")
+        self.assertEqual(entry["feed"]["memory"], doc["memory"])
+        row = machines_summary({"sampledAt": now}, [entry])[1]
+        self.assertEqual((row["state"], row["reasonCode"], row["busyCount"]), ("unknown", "not_observed", None))
+
     def test_invalid_mac_share_schema_is_not_hidden_by_unverified_trust(self):
         now = time.time()
         for platform in ("mac", "macos", "linux"):
@@ -745,6 +816,26 @@ class Share(unittest.TestCase):
     def put(self, name, doc):
         (self.root / name).write_text(json.dumps(doc))
 
+    def test_published_lane_names_survive_share_and_relay(self):
+        now = int(time.time())
+        for names in (("llama", "/models/llama.gguf"), ("foo%bar",), ("~foo",), ("same", "same")):
+            lanes = [
+                {"id": lane, "status": "idle", "phase": "idle", "expectedModel": name}
+                for lane, name in zip(("fast", "deep"), names)
+            ]
+            doc = pc_probes().peer_presence(
+                {"lanes": lanes, "sampledAt": now, "observedAt": peer_link._iso(now)}, "winpc01"
+            )
+            self.put("agiw-peers/winpc01.json", doc)
+            expected = [(row["id"], row["lane"]) for row in doc["models"]]
+            for feed in (
+                peer_feed.from_share(now, self.root, self.base),
+                peer_feed._summary(peer_link.project_status(doc), "lan", now),
+            ):
+                with self.subTest(names=names, via=feed["via"]):
+                    self.assertTrue(feed["modelsComplete"])
+                    self.assertEqual([(row["id"], row["lane"]) for row in feed["models"]], expected)
+
     def test_fresh_presence_is_live_and_only_known_fields_pass(self):
         self.put("agiw-peers/winpc01.json", presence())
         feed = peer_feed.from_share(time.time(), self.root, self.base)
@@ -767,9 +858,7 @@ class Share(unittest.TestCase):
         )
         self.put("agiw-peers/winpc01.json", doc)
         feed = peer_feed.from_share(time.time(), self.root, self.base)
-        self.assertEqual(
-            [(m["id"], m["loadedState"]) for m in feed["models"]], [("first", "loaded"), ("second", "inactive")]
-        )
+        self.assertEqual(feed["models"], [{"id": "second", "loadedState": "inactive"}])
         self.assertIs(feed["modelsComplete"], False)
 
     def test_schema_version_is_a_strict_integer(self):
@@ -848,6 +937,60 @@ class Share(unittest.TestCase):
 
 
 class Feed(unittest.TestCase):
+    def test_served_model_follows_lane_and_is_cleaned_before_clipping(self):
+        for served, expected in (("org/model", "org/model"), ("", ""), ("/" + "a" * 80 + "/foo.gguf", "foo")):
+            with self.subTest(served=served):
+                row = {"id": "m", "loadedState": "loaded", "activity": "busy", "lane": "fast"}
+                doc = presence(models=[dict(row, servedModel=served, slotsBusy=1)])
+                projected = peer_link.project_status(doc)
+                summary = peer_feed._summary(doc, "share", time.time())
+                wanted = dict(row, servedModel=expected, slotsBusy=1)
+                for report in (projected, summary):
+                    self.assertEqual(list(report["models"][0].items()), list(wanted.items()))
+
+    def test_legacy_paths_cannot_expose_folders_or_hide_collisions(self):
+        rows = [
+            {"id": path, "lane": lane, "loadedState": "loaded", "servedModel": path}
+            for path, lane in (("/a/foo.gguf", "fast"), (r"C:\b\foo.gguf", "deep"))
+        ]
+        doc = presence(models=rows, modelsTotal=2, loadedListComplete=True)
+        for status in (doc, peer_link.project_status(doc)):
+            summary = peer_feed._summary(status, "share", time.time())
+            self.assertFalse(summary["modelsComplete"])
+            self.assertEqual([row["id"] for row in summary["models"]], ["foo"])
+            self.assertEqual(summary["models"][0]["servedModel"], "foo")
+
+    def test_conflicting_public_names(self):
+        other = {"id": "other", "loadedState": "loaded"}
+        for key, a, b in (("loadedState", "loaded", "inactive"), ("activity", "idle", "generating")):
+            rows = [{"id": "foo", "loadedState": "loaded", key: value} for value in (a, b)]
+            for pair in (rows, rows[::-1]):
+                doc = presence(models=[*pair, other], modelsTotal=3)
+                summary = peer_feed._summary(doc, "lan", time.time())
+                self.assertFalse(summary["modelsComplete"])
+                self.assertEqual(summary["models"], [other])
+
+    def test_same_source_on_distinct_lanes_is_complete(self):
+        rows = [
+            {"id": "foo", "loadedState": "loaded", "lane": "fast"},
+            {"id": "foo", "loadedState": "inactive", "lane": "deep"},
+        ]
+        doc = presence(models=rows, modelsTotal=2, loadedListComplete=True)
+        summary = peer_feed._summary(peer_link.project_status(doc), "lan", time.time())
+        self.assertTrue(summary["modelsComplete"])
+        self.assertEqual(summary["models"], rows)
+
+    def test_omitted_inventory_without_models_complete_is_unknown(self):
+        now = time.time()
+        for total in (1, 0, None):
+            doc = presence(models=[{"id": "/home/example", "loadedState": "loaded"}], modelsTotal=total)
+            projected = peer_link.project_status(doc)
+            self.assertEqual(projected["models"], [])
+            entry = peer_feed.summarize_document(projected, "lan", now)
+            row = machines_summary({"sampledAt": now}, [entry])[1]
+            self.assertEqual(row["state"], "up")
+            self.assertEqual((row["modelsComplete"], row["loadedCount"], row["busyCount"]), (False, None, None))
+
     def test_model_completeness_requires_valid_unique_rows_and_the_uncapped_total(self):
         good = {"id": "first", "loadedState": "loaded"}
         many = [{"id": f"m{i}", "loadedState": "inactive"} for i in range(33)]
@@ -884,6 +1027,12 @@ class Feed(unittest.TestCase):
         doc = presence()
         del doc["kind"], doc["modelsTotal"]
         doc["host"] = "windows"
+        now = time.time()
+        for fields in ({}, {"modelsComplete": None}, {"modelsComplete": 1}, {"modelsComplete": "true"}):
+            entry = peer_feed.summarize_document(dict(doc, models=[], **fields), "share", now)
+            row = machines_summary({"sampledAt": now}, [entry])[1]
+            self.assertEqual((row["modelsComplete"], row["loadedCount"], row["busyCount"]), (False, None, None))
+        doc["modelsComplete"] = True
         self.assertIs(peer_feed._summary(doc, "share", time.time())["modelsComplete"], True)
         doc["models"] += doc["models"]
         summary = peer_feed._summary(doc, "share", time.time())
@@ -1205,6 +1354,22 @@ class MacPresence(unittest.TestCase):
             [("provider/model", "loaded", "generating"), ("other/model", "inactive", "unknown")],
         )
         self.assertEqual(doc["models"][0]["aliases"], ["other/model"])
+
+    def test_mac_presence_tracks_collisions_from_public_id(self):
+        snap = {
+            "sampledAt": 1000,
+            "activityKnown": True,
+            "sources": [{"id": "lms-ps", "state": "live"}],
+            "models": [
+                {"host": "mac", "source": "lms-ps", "id": "one", "modelKey": "key", "loaded": True},
+                {"host": "mac", "source": "lmstudio-api", "id": "two", "loaded": True},
+            ],
+        }
+        with mock.patch.object(peer_feed, "public_id", side_effect=lambda value: "same" if value else None):
+            doc = peer_feed.mac_presence(snap, "example-mac")
+        self.assertEqual([row["id"] for row in doc["models"]], ["same", "same"])
+        self.assertIs(doc["modelsComplete"], False)
+        self.assertIs(doc["loadedListComplete"], False)
 
     def test_maps_snapshot_rows_and_validates(self):
         snap = {
@@ -1565,6 +1730,16 @@ class ObserverToken(unittest.TestCase):
         self.addCleanup(listener.close)
         self.fixture_port = listener.port
         return listener
+
+    def test_non_ascii_server_proof_stops_before_disclosure(self):
+        hello = peer_link.canonical({"ns": "b" * 32, "proof": "é"})
+        with (
+            mock.patch.object(peer_feed, "_observer_token", return_value="a" * 64),
+            mock.patch.object(peer_link, "_http", return_value=(200, {}, hello)) as send,
+        ):
+            with self.assertRaises(peer_feed.LinkUnavailable):
+                peer_feed._control_get(self.dir, 0, "/control/peers")
+            send.assert_called_once()
 
     def test_only_the_current_loopback_fixture_can_receive_http(self):
         send = mock.Mock()

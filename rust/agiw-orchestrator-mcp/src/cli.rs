@@ -563,6 +563,7 @@ pub fn cmd_pair(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Re
 
 // agiw/cli.py: def cmd_accept(args, out, read_pin)
 pub fn cmd_accept(args: &Args, out: &mut impl Printer, io: &mut impl Inputs) -> Result<i32> {
+    args.request(io, "/control/peers", None)?;
     let pin = io.read_pin("PIN shown on the other machine: ")?;
     let doc = args.request(
         io,
@@ -600,11 +601,13 @@ pub fn cmd_restore_identity(
 ) -> Result<i32> {
     let state = args.state_path()?;
     let mut lock = hold_state_lock(io, &state, EXIT_TEMPFAIL)?;
-    let result = io.restore_identity(&state).and_then(|node| {
-        out.line(&format!(
+    let result = match io.restore_identity(&state) {
+        Ok(node) => out.line(&format!(
             "this machine keeps node {node}; its pairings stay valid"
-        ))
-    });
+        )),
+        Err(e) if e.code == "IDENTITYDAMAGED" => Err(CliError::new(e.message, EXIT_FAILED)),
+        Err(e) => Err(e),
+    };
     lock.release()?;
     result.map(|()| 0)
 }

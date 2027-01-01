@@ -69,6 +69,30 @@ fn shares_and_dispatch() {
             Ok(result),
         );
     }
+    for raw in [
+        "169.254.1.2",
+        "169.254.0.1,192.168.1.2",
+        "10.0.0.1,169.254.1.2",
+        "8.8.8.8",
+        "169.253.255.255",
+        "127.0.0.1",
+    ] {
+        let config = r::share_config("agent", raw);
+        let share = r::ShareControl::new(&temp.0, "agent", raw);
+        let mounted = config.as_ref().and_then(|cfg| cfg.mounted(row));
+        let result = arr(vec![
+            Value::Bool(share.configuration_ready()),
+            config.as_ref().map_or(Value::Null, |cfg| s(&cfg.username)),
+            config.map_or(Value::Null, |cfg| {
+                arr(cfg.hosts.iter().map(|host| s(host)).collect())
+            }),
+            mounted.map_or(Value::Null, Value::Bool),
+        ]);
+        oracle.check(
+            arr(vec![s("config"), s("agent"), s(raw), s(row)]),
+            Ok(result),
+        );
+    }
     let disabled = r::ShareControl::new(&temp.0, "", "");
     oracle.check(
         arr(vec![s("disabled")]),
@@ -527,6 +551,7 @@ fn bounded_commands() {
     let cat = &["/bin/cat"][..];
     let sleep = &["/bin/sleep", "2"][..];
     for (program, size, seconds, cancel) in [
+        (&["/usr/bin/false"][..], None, 5.0, ""),
         (cat, None, 5.0, ""),
         (cat, Some(0), 5.0, ""),
         (cat, Some(8193), 5.0, ""),

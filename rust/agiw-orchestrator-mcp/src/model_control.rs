@@ -377,14 +377,27 @@ impl ModelControl {
         })
     }
 
+    fn lock(&self) -> Outcome<std::sync::MutexGuard<'_, State>> {
+        self.state
+            .lock()
+            .map_err(|_| ControlError::new(503, "Model control state is unknown."))
+    }
+
     // model_control.py: def read(self)
     pub fn read(&self) -> Value {
-        self.state.lock().expect("model control").read()
+        match self.lock() {
+            Ok(state) => state.read(),
+            Err(_) => Value::object(vec![
+                ("status", s("unknown")),
+                ("settlement", s("unconfirmed")),
+                ("cleanupConfirmed", Value::Bool(false)),
+            ]),
+        }
     }
 
     // model_control.py: def cancel(self, operation_id=None)
     pub fn cancel(&self, operation_id: Option<&str>) -> Outcome<Value> {
-        let mut state = self.state.lock().expect("model control");
+        let mut state = self.lock()?;
         if let Some(op) = state.selected(operation_id.map(s).as_ref())? {
             if get(&state.status, "status") == &s("running")
                 || op.cleanup_failed.load(Ordering::Acquire)
@@ -412,11 +425,7 @@ impl ModelControl {
             .ok_or_else(|| {
                 ControlError::exception("ValueError", "join timeout must be finite and nonnegative")
             })?;
-        let op = self
-            .state
-            .lock()
-            .expect("model control")
-            .selected(operation_id.map(s).as_ref())?;
+        let op = self.lock()?.selected(operation_id.map(s).as_ref())?;
         let Some(worker) = op.as_ref().and_then(|op| op.worker.get()) else {
             return Ok(true);
         };
@@ -458,7 +467,7 @@ impl ModelControl {
             ));
         }
         let (op, before) = {
-            let state = self.state.lock().expect("model control");
+            let state = self.lock()?;
             if state.durable_fault.is_some() {
                 return Err(ControlError::new(
                     409,
@@ -480,7 +489,7 @@ impl ModelControl {
             (op, state.status.clone())
         };
         let snapshot = read()?;
-        let mut state = self.state.lock().expect("model control");
+        let mut state = self.lock()?;
         if !state
             .selected(Some(operation_id))?
             .is_some_and(|selected| Arc::ptr_eq(&selected, &op))
@@ -514,7 +523,8 @@ impl ModelControl {
                 ));
             }
             let generation = state.generation.expect("admitted generation");
-            let sampled = number(snapshot.get("sampledAt")).expect("fresh sample");
+            let stamp = inventory_stamp(&snapshot);
+            let sampled = number(Some(stamp)).expect("fresh sample");
             let saved = journal.read().and_then(|record| {
                 DurableModelJournal::match_operation(&record, op.identity(), generation)?;
                 Ok(record)
@@ -532,7 +542,7 @@ impl ModelControl {
                     journal.confirm_recovered(
                         op.identity(),
                         generation,
-                        get(&snapshot, "sampledAt"),
+                        stamp,
                         state.recovery_started_at,
                     )
                 }
@@ -568,6 +578,7 @@ impl ModelControl {
             model_id,
             RequestSource::Explicit(guard),
             speculative,
+            None,
             &self.options.store,
         )
     }
@@ -579,12 +590,10 @@ impl ModelControl {
         model_id: &Value,
         source: RequestSource,
         speculative: Option<Value>,
+        reviewed_key: Option<&str>,
         read: impl FnOnce() -> Outcome<Value>,
     ) -> Outcome<Value> {
-        self.state
-            .lock()
-            .expect("model control")
-            .check_available()?;
+        self.lock()?.check_available()?;
         let snapshot = read()?;
         let selected = target(&snapshot, action, model_id, (self.options.now)())?;
         let action = text(action);
@@ -593,7 +602,13 @@ impl ModelControl {
             memory_gate(&snapshot, selected, &self.options.memory_config)?;
         }
         let key = text(get(selected, "modelKey"));
-        let mut state = self.state.lock().expect("model control");
+        if reviewed_key.is_some_and(|reviewed| reviewed != key) {
+            return Err(ControlError::new(
+                409,
+                "The model on this instance changed. Review the current model before unloading.",
+            ));
+        }
+        let mut state = self.lock()?;
         state.check_available()?;
         let started = (self.options.now)();
         let mut operation = Operation::new(Identity {
@@ -740,7 +755,7 @@ impl ModelControl {
         self.dispatch(op, speculative)?;
         op.check()?;
         let after = (self.options.now)();
-        self.state.lock().expect("model control").status.set(
+        self.lock()?.status.set(
             "message",
             s(format!(
                 "LM Studio {action} command completed; waiting for fresh inventory confirmation."
@@ -764,7 +779,7 @@ impl ModelControl {
             };
             if positive {
                 op.check()?;
-                return Ok(get(&current, "sampledAt").clone());
+                return Ok(inventory_stamp(&current).clone());
             }
             thread::park_timeout(Duration::from_millis(250));
         }
@@ -773,15 +788,21 @@ impl ModelControl {
 
     // model_control.py: def _work(self, action, model_id, model_key, started, action_guard=None, operation=None, speculative=None)
     fn work(&self, op: &Operation, guard: Option<ActionGuard>, speculative: Option<&Value>) {
+        let failed = |_| ControlError::exception("RuntimeError", "Model worker failed");
         let result = op.check().and_then(|()| {
-            let exit = guard.map(|enter| enter()).transpose()?;
-            let result = self.run_and_verify(op, speculative);
-            if let Some(exit) = exit {
-                exit()?;
+            let exit = guard
+                .map(|enter| crate::catch_panic(enter).map_err(failed)?)
+                .transpose()?;
+            let result = crate::catch_panic(|| self.run_and_verify(op, speculative));
+            if result.is_err() && !op.clean() {
+                op.cleanup_failed.store(true, Ordering::Release);
             }
-            result
+            if let Some(exit) = exit {
+                crate::catch_panic(exit).map_err(failed)??;
+            }
+            result.map_err(failed)?
         });
-        let mut state = self.state.lock().expect("model control");
+        let Ok(mut state) = self.lock() else { return };
         let action = &op.action;
         let mut observed_at = result.as_ref().ok();
         let mut message = match &result {
@@ -864,6 +885,7 @@ impl ModelControl {
         if op.cleanup_failed.load(Ordering::Acquire) {
             message.push_str(" The CLI process could not be confirmed terminated.");
         }
+        let finished_at = (self.options.now)();
         state.status.set(
             "status",
             s(if observed_at.is_some() {
@@ -873,9 +895,7 @@ impl ModelControl {
             }),
         );
         state.status.set("message", Value::string(message));
-        state
-            .status
-            .set("finishedAt", Value::Float((self.options.now)()));
+        state.status.set("finishedAt", Value::Float(finished_at));
         state.status.set("settlement", s(settlement));
         state
             .status

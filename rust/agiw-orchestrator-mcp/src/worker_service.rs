@@ -350,17 +350,19 @@ pub(crate) fn main_with<S: std::borrow::Borrow<WorkerService>>(
         Some(vec!["render".into(), "install".into()]);
     p.add_argument(&["--load"], Kind::StoreTrue).help =
         Help::Text("also run launchctl bootstrap (otherwise only printed)".into());
-    p.add_argument(&["worker_args"], Kind::ZeroOrMore).help =
-        Help::Text("-- then the agiw.windows_worker arguments".into());
     let split = argv.iter().position(|arg| arg == "--");
-    let end = argv
-        .iter()
-        .enumerate()
-        .position(|(i, a)| {
-            split.is_some_and(|s| i > s) || !a.starts_with('-') || a == "-" || a.contains(' ')
-        })
-        .map_or(argv.len(), |i| i + 1);
-    let parsed = p.parse_args(&argv[..end], columns);
+    let (options, args) = if let Some(i) = split {
+        (&argv[..i], &argv[i + 1..])
+    } else {
+        p.add_argument(&["worker_args"], Kind::ZeroOrMore).help =
+            Help::Text("-- then the agiw.windows_worker arguments".into());
+        let end = argv
+            .iter()
+            .position(|a| !a.starts_with('-') || a == "-" || a.contains(' '))
+            .map_or(argv.len(), |i| i + 1);
+        argv.split_at(end)
+    };
+    let parsed = p.parse_args(options, columns);
     let ns = match parsed {
         Parsed::Namespace(ns) => ns,
         Parsed::Exit {
@@ -370,10 +372,12 @@ pub(crate) fn main_with<S: std::borrow::Borrow<WorkerService>>(
         } => {
             let width = argparse::terminal_columns(columns);
             let old = p.format_usage(width);
-            let rest = p.actions.last_mut().expect("worker_args");
-            rest.kind = Kind::Store;
-            rest.required = true;
-            rest.dest = "...".into();
+            if split.is_none() {
+                let rest = p.actions.last_mut().expect("worker_args");
+                rest.kind = Kind::Store;
+                rest.required = true;
+                rest.dest = "...".into();
+            }
             let new = p.format_usage(width);
             return Ok(WorkerExit {
                 code: i32::from(code),
@@ -383,12 +387,6 @@ pub(crate) fn main_with<S: std::borrow::Borrow<WorkerService>>(
             });
         }
     };
-    let mut args = &argv[end..];
-    for _ in 0..if split == Some(end) { 2 } else { 1 } {
-        if args.first().is_some_and(|a| a == "--") {
-            args = &args[1..];
-        }
-    }
     let service = service()?;
     let service = service.borrow();
     let load = ns["load"].as_bool();

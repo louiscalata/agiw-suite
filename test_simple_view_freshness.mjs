@@ -143,10 +143,36 @@ test('destroy removes the view listener and ignores queued swaps and late events
   assert.equal(document.documentElement.dataset.view, 'advanced');
 });
 
-test('compact unload confirms in the face and does not submit control', () => {
-  assert.doesNotMatch(source, /submitModelControl/);
-  assert.doesNotMatch(source, /method:\s*['"]POST['"]/);
-  assert.doesNotMatch(source, /feedFresh:\s*true/);
+test('compact unload binds both identities and submits only once after confirmation', async () => {
+  const sample = snapshot(), writes = [];
+  const view = mount(async (path, options) => {
+    if (path === '/api/snapshot') return ok(sample);
+    if (options.method === 'POST') writes.push(JSON.parse(options.body));
+    return ok({status: 'idle'});
+  });
+  await flush();
+  const body = view.document.bodyNode;
+  const click = label => body.children[1].children.find(node => node.textContent === label).listeners.click[0];
+  const review = () => unloadButton(body).listeners.click[0]();
+  review();
+  click('Cancel')();
+  assert.doesNotMatch(body.textContent, /Unloading stops it/);
+  review();
+  const old = click('Confirm action');
+  sample.models[0].modelKey = 'second';
+  await view.document.tick(); await flush();
+  assert.match(body.textContent, /cancelled.*model/i);
+  await old();
+  review();
+  const changed = click('Confirm action');
+  Object.assign(sample.models[0], {id: 'new', instanceId: 'new', loadedInstanceIds: ['new']});
+  await changed();
+  assert.match(body.textContent, /cancelled.*instance/i);
+  assert.deepEqual(writes, []);
+  review();
+  const confirm = click('Confirm action');
+  await Promise.all([confirm(), confirm()]);
+  assert.deepEqual(writes, [{action: 'unload', modelId: 'new', modelKey: 'second'}]);
 });
 
 test('a rejected snapshot withdraws an eligible unload', async () => {
@@ -204,10 +230,29 @@ test('an empty or schema-invalid control reply does not enable unload', async ()
   }
 });
 
+test('an isolated generating instance counts as activity without selecting its namesake', async () => {
+  const extra = {
+    models: ['a', 'b'].map(id => ({ id, modelKey: id, host: 'mac', loaded: false, state: 'unloaded' })),
+    localInstanceObservations: [{ ...model(), id: 'a', instanceId: 'a', modelKey: 'b', state: 'generating', ageSeconds: 0 }],
+    sources: [{ id: 'lmstudio-api', state: 'live' }, { id: 'lms-ps', state: 'live' }],
+    machines: [{ host: 'mac', trust: 'local', state: 'up', modelsComplete: true, loadedCount: 1, busyCount: 1 }],
+  };
+  for (const data of [extra, { ...extra, machines: [] }, { ...extra, localInstanceObservations: [] }]) {
+    const view = mount(async path => ok(path === '/api/snapshot' ? snapshot('Example', data) : { status: 'idle' }));
+    await flush();
+    const state = view.document.nodes.findLast(node => node.className === 'sv-model-state');
+    assert.match(state.textContent, /Loaded.*active/i);
+    assert.equal(unloadButton(view.document.bodyNode), undefined);
+  }
+});
+
 test('unknown inventory does not claim that no model is loaded', async () => {
   const cases = [
     [{ models: [{ id: 'mystery' }] }, /Model state unknown/],
     [{ models: [{ id: 'mystery', state: 'unknown', loaded: null }] }, /Model state unknown/],
+    [{ models: [{ id: 'mystery', state: 'unknown', loaded: true }] }, /Model state unknown/],
+    [{ models: [{ id: 'mystery', loaded: true }] }, /Model state unknown/],
+    [{ models: [], localInstanceObservations: [{ ...model(), state: 'generating', ageSeconds: 4 }] }, /Model state unknown/],
     [{ models: [{ id: 'mystery', state: 'stale', loaded: true }] }, /Model state unknown/],
     [{ models: null }, /Model state unknown/],
     [{ sampledAt: CLOCK - 30, fullSampledAt: CLOCK - 30, models: [] }, /Model state unknown/],
@@ -348,6 +393,27 @@ test('store ageing reaches the simple face during a hung control read, and the d
 });
 
 
+test('a running operation names its own model rather than the first loaded row', async () => {
+  const alpha = { ...model('Alpha'), id: 'alpha', modelKey: 'alpha', instanceId: 'alpha', loadedInstanceIds: ['alpha'] };
+  const beta = { ...model('Beta'), id: 'beta', modelKey: 'beta', instanceId: 'beta', loadedInstanceIds: ['beta'] };
+  const view = mount(async path => path === '/api/snapshot'
+    ? ok(snapshot('Alpha', { models: [alpha, beta] }))
+    : ok({ status: 'running', action: 'unload', modelId: 'beta', settlement: 'pending', message: 'LM Studio unload requested; checking current state.' }));
+  await flush();
+  assert.match(view.document.bodyNode.textContent, /UNLOAD\s+BETA/);
+  assert.doesNotMatch(view.document.bodyNode.textContent, /UNLOAD\s+ALPHA/);
+  const idle = mount(async path => path === '/api/snapshot'
+    ? ok(snapshot('Alpha', { models: [alpha, beta] }))
+    : ok({ status: 'idle' }));
+  await flush();
+  assert.match(idle.document.bodyNode.textContent, /Unload Alpha/);
+  const missing = mount(async path => path === '/api/snapshot'
+    ? ok(snapshot('Alpha', { models: [alpha, beta] }))
+    : ok({ status: 'running', action: 'unload', modelId: 'gamma', settlement: 'pending' }));
+  await flush();
+  assert.match(missing.document.bodyNode.textContent, /UNLOAD\s+GAMMA/);
+});
+
 test('an expired unavailable source is historical rather than a current outage', async () => {
   const view = mount(async path => path === '/api/snapshot'
     ? ok(snapshot('Example', {sampledAt: CLOCK - 4, fullSampledAt: CLOCK - 4, sources: [{id: 'lmstudio-api', state: 'unavailable'}]}))
@@ -356,4 +422,24 @@ test('an expired unavailable source is historical rather than a current outage',
   assert.match(view.document.bodyNode.textContent, /Inventory is stale \(4 s old\)/);
   assert.doesNotMatch(view.document.bodyNode.textContent, /isn't answering|inventory is live/);
   assert.equal(unloadButton(view.document.bodyNode), undefined);
+});
+
+test('a different running operation clears the unload warning and invalidates its button', async () => {
+  let control = {status: 'idle'};
+  const writes = [];
+  const view = mount(async (path, options) => {
+    if (path === '/api/snapshot') return ok(snapshot());
+    if (options.method === 'POST') writes.push(options.body);
+    return ok(control);
+  });
+  await flush();
+  const body = view.document.bodyNode;
+  unloadButton(body).listeners.click[0]();
+  const confirm = body.children[1].children.find(node => node.textContent === 'Confirm action');
+  control = {status: 'running', action: 'load', modelId: 'second'};
+  await view.document.tick(); await flush();
+  assert.match(body.textContent, /LOAD\s+SECOND/);
+  assert.doesNotMatch(body.textContent, /Unloading stops it|Confirm action/);
+  await confirm.listeners.click[0]();
+  assert.deepEqual(writes, []);
 });

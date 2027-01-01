@@ -471,6 +471,31 @@ fn owner_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>, mut base: Val
     }
 }
 
+#[test]
+fn contradictory_attempt_withdraws_completion() {
+    let mut record = archive(RUN, FINISHED, &"d".repeat(64));
+    let result = child(&mut record, "result");
+    result.set(
+        "completionEvidence",
+        completion(3, 3, "COVERAGE_ASSESSED", "NO_PROGRESS"),
+    );
+    result.set(
+        "attemptId",
+        Value::string(format!("other:{}", "c".repeat(64))),
+    );
+    let row = super::activity::project_archive(&record, FINISHED)
+        .unwrap()
+        .unwrap();
+    for field in [
+        "attemptId",
+        "completionEvidence",
+        "completionEvidenceSource",
+        "testsStatus",
+    ] {
+        assert_eq!(row.get(field), Some(&Null));
+    }
+}
+
 // activity.py: def _project_archive(record, now)
 fn archive_cases(rng: &mut Rng, count: usize, cases: &mut Vec<Case>, base: &Value) {
     let mut rows = variants(

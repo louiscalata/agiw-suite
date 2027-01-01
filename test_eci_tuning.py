@@ -224,6 +224,21 @@ class TuningTests(unittest.TestCase):
         self.assertIsNone(data["items"][0]["tokens_out"])
         self.assertIsNone(e.recommend(data)["routes"]["general"]["model"])
 
+    def test_csv_identifiers_stay_text(self):
+        path = self.path / "items.csv"
+        path.write_text(
+            "run_id,model,benchmark,item_id,inference_id,scorer_id,epoch,correct,latency_s,split,machine\n"
+            "123,1e3,7,42,true,strict_choice,2,False,0.25,,null\n"
+        )
+        (item,) = e.ingest([path])["items"]
+        self.assertEqual(
+            [item[k] for k in ("run_id", "model", "benchmark", "item_id", "inference_id")],
+            ["123", "1e3", "7", "42", "true"],
+        )
+        self.assertEqual((item["epoch"], item["latency_s"], item["split"]), (2, 0.25, None))
+        self.assertIs(item["correct"], False)
+        self.assertIsNone(item["machine"])
+
     def test_analysis_table_layout_and_integer_correctness(self):
         path = self.path / "runs.csv"
         path.write_text(
@@ -276,6 +291,13 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(e.normalize_run(row)["comparability_class"], "pipeline_configured")
         with self.assertRaises(e.ValidationError):
             e.normalize_run(row, "baseline_protocol")
+
+    def test_lenient_component_cannot_be_forced_into_baseline(self):
+        component = dict(scorer_id="lenient_v1", score=0.9, status="OK")
+        row = dict(run_id="r", model="A", components={"arc": component})
+        with self.assertRaisesRegex(e.ValidationError, "lenient scoring"):
+            e.normalize_run(dict(row, comparability_class="baseline_protocol"))
+        self.assertEqual(e.normalize_run(row)["comparability_class"], "pipeline_configured")
 
     def test_recommend_never_promotes_unmatched_catalog_evidence(self):
         policy = e.recommend(self.data)
@@ -735,6 +757,95 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(data["runs"][0]["protocol_id"], "fixture-protocol")
         with self.assertRaises(e.ValidationError):
             e.ingest([self.file("extra-conflict.json", [dict(first, protocol_id="different"), second])])
+
+    def test_extra_scores_must_belong_to_the_same_model(self):
+        first = dict(run_id="r", model="A", benchmark="math", raw_score=0.2, status="OK")
+        second = dict(run_id="r", model_id="B", benchmark="code", raw_score=0.9, status="OK")
+        for rows in ([first, second], [second, first], [first, dict(second, model="A")]):
+            with self.assertRaisesRegex(e.ValidationError, "extra-score model conflict"):
+                e.ingest([self.file("scores.json", rows)])
+        run = e.ingest([self.file("scores.json", [first, dict(second, model_id="A")])])["runs"][0]
+        self.assertEqual(set(run["components"]), {"math", "code"})
+
+    def test_extra_score_run_conditions_must_agree(self):
+        first = dict(
+            run_id="r",
+            model="m",
+            benchmark="A",
+            raw_score=0.8,
+            status="OK",
+            host="Mac",
+            hardware_profile_id="h",
+            backend_version="1",
+            settings={"temperature": 0.1},
+        )
+        second = dict(first, benchmark="B", machine="mac", temperature="0.10")
+        for changes in (
+            dict(model="other"),
+            dict(machine="pc"),
+            dict(hardware_profile_id="other"),
+            dict(backend_version="2"),
+            dict(temperature=0.7),
+        ):
+            other = dict(second, **changes)
+            for rows in ([first, other], [other, first]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(e.ValidationError, "extra-score .* conflict"):
+                    e.ingest([self.file("extra.json", rows)])
+        unknown = dict(run_id="r", model="m", benchmark="C", raw_score=0.5)
+        with self.assertRaisesRegex(e.ValidationError, "temperature conflict"):
+            e.ingest([self.file("extra.json", [unknown, first, dict(second, temperature=0.7)])])
+        (run,) = e.ingest([self.file("extra.json", [first, second])])["runs"]
+        self.assertEqual(set(run["components"]), {"A", "B"})
+
+    def test_extra_score_setting_encodings(self):
+        first = dict(model="m", benchmark="A", raw_score=0.8)
+        second = dict(model_id="m", benchmark="B", raw_score=0.4)
+        for field, value, equivalent, different in (
+            ("stop", ["END"], "END", ["END", "OTHER"]),
+            ("reasoning_budget", 8, "8", "9"),
+            ("temperature", 0.1, "0.10", 0.2),
+            ("max_tokens", 128, "128", 256),
+            ("ctx", 512, "512", 1024),
+            ("n_gpu_layers", -1, "-1", 0),
+            ("n_epochs", 1, "1", 2),
+            ("system_message", "", "", "message"),
+            ("prompt_template_id", "01", "01", "1"),
+        ):
+            a = dict(first, settings={field: value})
+            b = dict(second, **{field: equivalent})
+            for rows in ([a, b], [b, a]):
+                with self.subTest(field=field, first=rows[0]["benchmark"]):
+                    (run,) = e.ingest([self.file("extra.json", rows)])["runs"]
+                    self.assertEqual(run["settings"][field], value)
+                    self.assertEqual(run["run_id"], "extra::m")
+            b[field] = different
+            for rows in ([a, b], [b, a]):
+                with self.assertRaisesRegex(e.ValidationError, f"extra-score {field} conflict"):
+                    e.ingest([self.file("extra.json", rows)])
+
+    def test_extra_score_join_keeps_known_conditions_in_any_order(self):
+        base = dict(run_id="r", model="m", raw_score=0.5)
+        sparse = dict(base, benchmark="A", machine=None, temperature=None)
+        identity = dict(base, benchmark="B", host="Mac", hardware_profile_id="h", backend="local", quant="q")
+        settings = dict(
+            base,
+            benchmark="C",
+            settings_id="s",
+            settings=dict(temperature="0.2", stop=[], prompt_template_id="t", reasoning_budget=0),
+        )
+        runs = []
+        for rows in ([sparse, identity, settings], [settings, identity, sparse], [identity, sparse, settings]):
+            (run,) = e.ingest([self.file("extra.json", rows)])["runs"]
+            runs.append(run)
+            self.assertEqual((run["machine"], run["hardware_profile_id"], run["settings_id"]), ("mac", "h", "s"))
+            self.assertEqual(run["settings"]["temperature"], 0.2)
+            self.assertEqual(run["settings"]["reasoning_budget"], 0)
+            self.assertEqual(run["settings"]["stop"], [])
+            self.assertIsNone(run["settings"]["ctx"])
+            self.assertIsNone(run["dataset_artifact_id"])
+            self.assertEqual(run["components"]["A"]["prompt_template_id"], "t")
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(runs[0], runs[2])
 
     def test_multi_component_extra_scores_keep_component_fields_off_the_run(self):
         first = dict(model_id="fixture", benchmark="first", raw_score=0.9, stderr=0.01, n_items=10, status="OK")

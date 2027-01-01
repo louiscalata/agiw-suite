@@ -275,6 +275,8 @@ fn fixture(action: &str, mode: &str, model: &str) -> Value {
         "stale" => during.set("sampledAt", Value::Float(91.0)),
         "invalid" => before.set("models", Value::Null),
         "cli_integer" | "recovery_integer" => after.set("sampledAt", Value::integer(101)),
+        "cli_overlay" | "recovery_overlay" => after.set("fullSampledAt", Value::Float(100.125)),
+        "recovery_old_overlay" => after.set("fullSampledAt", Value::Float(99.5)),
         "recovery_stale" => after.set("sampledAt", Value::Float(99.5)),
         "recovery_malformed" => after.set("models", Value::Null),
         "recovery_unknown" => after.set("sources", Value::Null),
@@ -289,6 +291,7 @@ fn fixture(action: &str, mode: &str, model: &str) -> Value {
                 | "finish_fault"
                 | "durable"
                 | "cli_ok"
+                | "cli_overlay"
                 | "cli_error"
                 | "cli_integer"
         );
@@ -560,6 +563,9 @@ fn controller() {
         "recovery_malformed",
         "recovery_unknown",
         "recovery_old",
+        "recovery_old_overlay",
+        "recovery_overlay",
+        "cli_overlay",
         "cli_ok",
         "cli_integer",
         "recovery_integer",
@@ -665,4 +671,30 @@ for line in sys.stdin:
         &input,
         &expected,
     )
+}
+
+#[test]
+fn panic_in_runner_exits_guard_and_fails_unconfirmed() {
+    let case = fixture("unload", "plain", "publisher/model");
+    let snapshot = get(&case, "before").clone();
+    let mut options = Options::new(
+        move || Ok(snapshot.clone()),
+        Runner::Injected(Box::new(|_, _| panic!("runner"))),
+    );
+    options.now = Box::new(|| 100.);
+    let control = ModelControl::new(options).unwrap();
+    let trace = Trace::default();
+    control
+        .request(
+            &s("unload"),
+            get(&case, "id"),
+            Some(guard(control.clone(), "plain", trace.clone())),
+            None,
+        )
+        .unwrap();
+    assert!(control.join(&Value::integer(4), None).unwrap());
+    let status = control.read();
+    assert_eq!(get(&status, "status"), &s("failed"));
+    assert_eq!(get(&status, "settlement"), &s("unconfirmed"));
+    assert_eq!(trace.lock().unwrap().last(), Some(&s("exit")));
 }

@@ -797,7 +797,7 @@ def _project_archive(record: dict[str, Any], now: float) -> dict[str, Any] | Non
     # Individual stage metrics do not prove every attempted invocation is
     # represented. Without an independent manifest, whole-run usage is unknown.
     stage = record.get("stage")
-    completion_bound = _completion_owner_bound(record, result, run_id, status)
+    completion_bound = not contradictory and _completion_owner_bound(record, result, run_id, status)
     completion = _completion_evidence(result.get("completionEvidence")) if completion_bound else None
     if contradictory:
         calls, digest = [], None
@@ -1137,6 +1137,10 @@ def _observed_live(observed: dict[str, Any] | None) -> bool:
     return bool(observed and observed.get("live") is True and observed.get("state") in _LIVE_STATES)
 
 
+def _unverified_legacy(row: dict[str, Any] | None) -> bool:
+    return bool(row and row.get("layout") == "legacy" and row.get("state") == "unverified")
+
+
 def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
     """One row per active record of either layout, plus every run this sample's observation
     verified live that the 4 record reads here did not list: a live run whose record is older
@@ -1176,6 +1180,8 @@ def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
             if observed and not record.get("_unreadable") and observed.get("inputSha256") == record.get("inputSha256")
             else None
         )
+        if _unverified_legacy(bound):
+            status = "unverified"
         if _observed_live(bound):
             status = bound["state"]
             activity = "running" if status == "running" else "queued"
@@ -1209,7 +1215,7 @@ def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
             or not isinstance(run_id, str)
             or not _RUN_ID.fullmatch(run_id)
             or layout not in ("per-run", "legacy", "note")
-            or not _observed_live(observed)
+            or not (_observed_live(observed) or _unverified_legacy(observed))
         ):
             continue
         if layout == "legacy":
@@ -1244,9 +1250,13 @@ def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
                     "status": state,
                     "recordedAt": recorded if _finite(recorded) else None,
                     "ageSeconds": _age(recorded, sampled),
-                    "activity": "running" if state == "running" else "queued",
+                    "activity": "unknown"
+                    if _unverified_legacy(observed)
+                    else "running"
+                    if state == "running"
+                    else "queued",
                     "layout": layout,
-                    "livenessObservedAt": observed.get("_observedAt"),
+                    "livenessObservedAt": observed.get("_observedAt") if _observed_live(observed) else None,
                     "client": observed.get("client")
                     if observed.get("client") in ("codex", "claude", "opencode")
                     else None,

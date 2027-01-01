@@ -1,8 +1,12 @@
-"""The packagers copy every module the observer imports and every page it serves; reads source text only."""
+"""Check the observer inventories and simulate the installed CLI package."""
 
 import ast
 import re
 import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -71,6 +75,72 @@ def served_assets():
 
 
 class PackageResourceTests(unittest.TestCase):
+    def test_fleet_package_data_matches_checkout(self):
+        from agiw import fleet_jev, fleet_local_pilot
+
+        pilot = REPO / "preview-pilot"
+        self.assertEqual(fleet_local_pilot.ROUTER_CONFIG, pilot / "fleet-workers.json")
+        self.assertEqual(fleet_jev.TASKS, pilot / "program-tasks.json")
+        for name in ("fleet-workers.json", "program-tasks.json"):
+            with self.subTest(name=name):
+                self.assertEqual((REPO / "agiw" / name).read_bytes(), (pilot / name).read_bytes())
+
+    def test_missing_checkout_manifest_is_not_replaced(self):
+        from agiw.fleet_resources import pilot_data
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bundle_nisi.py").touch()
+            missing = root / "preview-pilot" / "fleet-workers.json"
+            self.assertEqual(pilot_data(missing), missing)
+
+    def test_installed_fleet_without_preview_pilot(self):
+        setup, section = (REPO / "pyproject.toml").read_text().split("[tool.setuptools.package-data]", 1)
+        modules = ast.literal_eval(re.search(r"^py-modules\s*=\s*(\[[^]]*\])", setup, re.MULTILINE).group(1))
+        names = ast.literal_eval(re.search(r"agiw\s*=\s*(\[[^]]*\])", section).group(1))
+        with tempfile.TemporaryDirectory() as directory:
+            for module in modules:
+                shutil.copy(REPO / f"{module}.py", directory)
+            package = Path(directory) / "agiw"
+            package.mkdir()
+            for source in (REPO / "agiw").glob("*.py"):
+                shutil.copyfile(source, package / source.name)
+            for name in names:
+                shutil.copyfile(REPO / "agiw" / name, package / name)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-c",
+                    """
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, str(Path.cwd()))
+from agiw import fleet_jev, fleet_local_pilot as pilot, orchestrator_mcp as om
+
+name = "monterey-mac-pro"
+worker = {"url": "http://127.0.0.1:49152", "token_file": "unused"}
+Path("fleet.json").write_text(json.dumps({"workers": {name: worker}}))
+with patch.object(om.windows_worker, "load_token", return_value=b"fixture"):
+    workers, _ = om.load_workers("fleet.json")
+    server = om.Orchestrator(om.Config(root=Path.cwd(), fleet_configs=["fleet.json"]))
+    with patch.object(om.FleetRouterClient, "probe", return_value=({}, 0)):
+        assert server._machines()[0]["worker"] == name
+assert name in pilot.known_workers()
+assert workers[name]["job_timeout_s"] == pilot.lane_defaults(name)["job_timeout_s"]
+for program in pilot.PROGRAMS:
+    assert pilot._acceptance_criteria(program) == fleet_jev.task_state(program)["task"]["acceptanceCriteria"]
+""",
+                ],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_eci_runtime_data_is_packaged(self):
         for script in ("build.sh", "package-release.sh"):
             for name in (

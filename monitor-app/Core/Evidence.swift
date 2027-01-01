@@ -12,21 +12,23 @@ struct Badge: Sendable, Equatable {
 enum Freshness: Sendable {
     case current, stale, unknown
 
-    static func age(_ observed: Double?, at now: Double) -> Double? {
-        guard let observed, observed.isFinite, observed >= 0, now.isFinite, now >= observed else { return nil }
-        return now - observed
+    static func age(_ observed: Double?, at now: Double, futureSkew: Double = 0) -> Double? {
+        guard let observed, observed.isFinite, observed >= 0, now.isFinite, now >= 0,
+              observed - now <= futureSkew else { return nil }
+        return max(0, now - observed)
     }
 
     static func timestamp(_ text: String?) -> Double? {
+        let pattern = #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})\z"#
         guard let text, (20...40).contains(text.count),
-              text.range(of: #"(Z|[+-][0-9]{2}:?[0-9]{2})$"#, options: .regularExpression) != nil else { return nil }
+              text.range(of: pattern, options: .regularExpression) != nil else { return nil }
         let style = Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains("."))
         return try? style.parse(text).timeIntervalSince1970
     }
 
-    static func reading(_ observed: Double?, expires: Double?, now: Double) -> Freshness {
+    static func reading(_ observed: Double?, expires: Double?, now: Double, futureSkew: Double = 0) -> Freshness {
         guard let observed, let expires, expires.isFinite, expires >= observed,
-              age(observed, at: now) != nil else { return .unknown }
+              age(observed, at: now, futureSkew: futureSkew) != nil else { return .unknown }
         return now > expires ? .stale : .current
     }
 }
@@ -37,24 +39,46 @@ struct Evidence: Sendable {
         let state: String
         let reason: String?
         let ageSeconds: Double?
+        private let sampleFreshness: Freshness
 
         var id: String { fact.id }
         var parentId: String? { fact.parentId }
         var label: String { fact.label ?? id }
 
+        var displayState: String {
+            switch sampleFreshness {
+            case .current: return state
+            case .stale: return "stale"
+            case .unknown: return "unknown"
+            }
+        }
+
+        var displayWord: String {
+            switch displayState {
+            case "endpoint answering": return "Answering"
+            case "endpoint unavailable": return "Unavailable"
+            case "reported": return "Reported"
+            case "stale": return "Stale"
+            default: return "Unknown"
+            }
+        }
+
         // web/fleet-state.mjs: function fleetState(input, {now = Date.now() / 1000} = {})
-        init(_ fact: Snapshot.Fact, now: Double) {
+        init(_ fact: Snapshot.Fact, now: Double, sampleFreshness: Freshness) {
             self.fact = fact
+            self.sampleFreshness = sampleFreshness
             let at = Freshness.timestamp(fact.observedAt)
             let expiry = Freshness.timestamp(fact.expiresAt)
-            ageSeconds = Freshness.age(at, at: now)
-            switch Freshness.reading(at, expires: expiry, now: now) {
+            let peer = fact.scope == "machine" && fact.source == "peer report" && fact.evidence?.trust != "local"
+            let futureSkew = peer ? 2.0 : 0.0
+            ageSeconds = Freshness.age(at, at: now, futureSkew: futureSkew)
+            switch Freshness.reading(at, expires: expiry, now: now, futureSkew: futureSkew) {
             case .stale:
                 state = "stale"
                 reason = "stale"
             case .unknown:
                 state = "unknown"
-                reason = at.map { $0 > now } == true ? "clock_skew" : fact.reason ?? "observation_missing"
+                reason = at.map { $0 - now > futureSkew } == true ? "clock_skew" : fact.reason ?? "observation_missing"
             case .current:
                 reason = fact.reason
                 switch (fact.scope, fact.state) {
@@ -91,7 +115,9 @@ struct Evidence: Sendable {
         } else {
             freshness = .unknown
         }
-        let readings = snapshot.fleetState?.facts.map { Reading($0, now: now) } ?? []
+        let readings = snapshot.fleetState?.facts.map { [freshness] in
+            Reading($0, now: now, sampleFreshness: freshness)
+        } ?? []
         lanes = readings.filter { $0.fact.scope == "lane" }
         machines = readings.filter { $0.fact.scope == "machine" }
         if let registry = snapshot.fleetState?.registry {
@@ -191,8 +217,24 @@ struct Evidence: Sendable {
         return level
     }
 
+    var clientMetadataFailed: Bool {
+        snapshot.sources.contains { $0.id == "client-metadata" && $0.state == "error" }
+    }
+
+    var recordedClients: [Snapshot.Client]? {
+        clientMetadataFailed ? nil : snapshot.clients
+    }
+
     var workerFresh: Bool {
         sourceCurrent("windows-worker") && currentAge(snapshot.windowsWorker?.ageSeconds, limit: 60)
+    }
+
+    var headlessOn: Bool? {
+        guard workerFresh, snapshot.windowsWorker?.state == "advertised",
+              let lease = snapshot.windowsWorker?.headless else { return nil }
+        if lease.state == "off" { return false }
+        guard lease.state == "on", let seconds = lease.expiresInSeconds, seconds >= 0 else { return nil }
+        return now - snapshot.sampledAt < Double(seconds)
     }
 
     var macGPUFresh: Bool {
@@ -296,7 +338,8 @@ extension Evidence {
     struct Workload: Identifiable, Sendable {
         let id, runId, state: String
         let attemptId, model, client, host: String?
-        let calls: [Snapshot.Call]
+        let run: Snapshot.Run?
+        var calls: [Snapshot.Call] { run?.boundCalls ?? [] }
     }
 
     // web/monitor-tabs.mjs: function jobsClaimable(jobs, options)
@@ -311,12 +354,12 @@ extension Evidence {
     }
 
     // web/monitor-tabs.mjs: function routeFace(row, options)
-    private func routeState(_ route: Snapshot.Route) -> String {
+    private func routeState(_ route: Snapshot.Route, run: Snapshot.Run?) -> String {
         guard sourceCurrent("pipeline-router") else { return fullFresh ? "unknown" : "stale" }
         if route.recoveryRequired == true { return "blocked" }
         guard route.live == true else { return "unknown" }
         switch route.status {
-        case "running": return "running"
+        case "running": return run?.activity == "running" ? "running" : "unknown"
         case "waiting": return "queued"
         case "admitting": return "admitting"
         default: return "unknown"
@@ -335,24 +378,31 @@ extension Evidence {
                 (route.attemptId == nil ? route.layout != nil : $0.attemptId == route.attemptId)
         }
         let run = matches?.count == 1 ? matches?.first : nil
-        return Workload(id: id, runId: runId, state: routeState(route),
+        return Workload(id: id, runId: runId, state: routeState(route, run: run),
                         attemptId: route.attemptId ?? run?.attemptId, model: route.requestedModel ?? route.model,
-                        client: route.client, host: host, calls: run?.boundCalls ?? [])
+                        client: route.client, host: host, run: run)
+    }
+
+    private func isCurrent(_ job: Snapshot.Job) -> Bool {
+        guard !job.id.isEmpty, let timeout = job.timeoutSeconds, timeout >= 0 else { return false }
+        return currentAge(job.ageSeconds, limit: timeout + 30)
     }
 
     var inFlightJobCount: Int? {
         guard let jobs = snapshot.windowsJobs, jobsClaimable(jobs),
-              let rows = jobs.inFlight, Set(rows.map(\.id)).count == rows.count else { return nil }
+              let rows = jobs.inFlight, jobs.unsettled == rows.count,
+              Set(rows.map(\.id)).count == rows.count, rows.allSatisfy(isCurrent) else { return nil }
         return rows.count
     }
 
     var workloads: [Workload] {
         var rows = snapshot.pipeline?.pipelines?.compactMap(routeWorkload) ?? []
         if let jobs = snapshot.windowsJobs, let current = jobs.inFlight {
-            let state = jobsClaimable(jobs) ? "in flight" : (fullFresh ? "unknown" : "stale")
+            let claimable = jobsClaimable(jobs)
             rows += current.filter { !$0.id.isEmpty }.map {
-                Workload(id: "job:\($0.id)", runId: $0.id, state: state, attemptId: $0.attemptId,
-                         model: $0.model, client: $0.client, host: "windows", calls: [])
+                let state = claimable && isCurrent($0) ? "in flight" : (fullFresh ? "unknown" : "stale")
+                return Workload(id: "job:\($0.id)", runId: $0.id, state: state, attemptId: $0.attemptId,
+                                model: $0.model, client: $0.client, host: "windows", run: nil)
             }
         }
         var seen = Set<String>()
@@ -361,7 +411,7 @@ extension Evidence {
             guard seen.insert(row.id).inserted else { return nil }
             if groups[row.id]?.count == 1 { return row }
             return Workload(id: row.id, runId: row.runId, state: "unknown", attemptId: nil, model: nil,
-                            client: nil, host: row.host, calls: [])
+                            client: nil, host: row.host, run: nil)
         }
     }
 }

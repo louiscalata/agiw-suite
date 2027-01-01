@@ -826,6 +826,9 @@ fn surrogate_home_on_route_failure() {
 #[test]
 // suite_monitor.py: def collect_suite(now=None, config=None)
 fn surrogate_route_paths_and_labels() {
+    use agiw_orchestrator_mcp::eci_fast_check::values::{array, get};
+    use agiw_orchestrator_mcp::python_str::fsencode;
+
     let mut oracle = Oracle::new(SOURCE);
     let (mut rng, cases) = corpus(32);
     let root = agiw_orchestrator_mcp::python_str::fsdecode(oracle.home.as_os_str());
@@ -854,6 +857,7 @@ fn surrogate_route_paths_and_labels() {
             (root.clone() + "/" + &name, "routes".into()),
             (root.clone(), "routes".into()),
         ] {
+            let unencodable = fsencode(&home).is_err() || fsencode(&ledger).is_err();
             let cfg = Value::object(vec![
                 ("home", s(home)),
                 ("routes_ledger", s(ledger)),
@@ -888,6 +892,17 @@ fn surrogate_route_paths_and_labels() {
                 ],
                 Duration::from_secs(2),
             );
+            if unencodable {
+                let snapshot = result.as_ref().unwrap();
+                assert_eq!(array(get(snapshot, "lanes")).len(), 2);
+                let errors = array(get(snapshot, "errors"));
+                assert_eq!(errors.len(), 1);
+                assert_eq!(get(&errors[0], "lane"), &s("routes"));
+                assert_eq!(
+                    get(&errors[0], "error"),
+                    &s("UnicodeEncodeError: cannot encode route ledger path")
+                );
+            }
             check(&mut oracle, case, result, "", "");
         }
     }
@@ -938,4 +953,81 @@ fn repeated_timeouts_bound_workers() {
         "",
     );
     assert_eq!(calls.load(SeqCst), 2);
+}
+
+#[test]
+fn monitor_bounds_ledger_rows_and_errors() {
+    use agiw_orchestrator_mcp::eci_fast_check::values::{array, get};
+    let oracle = Oracle::new(SOURCE);
+    let cfg = Value::object(vec![("routes_ledger", s("routes"))]);
+    let row = |task: &str| format!(r#"{{"at":"99","lane":"jev","task":"{task}","outcome":"ok"}}"#);
+    let ledger = format!(
+        "{}{}\n{}",
+        "{}\n".repeat(100),
+        row(&"x".repeat(65536)),
+        row("last")
+    );
+    fs::write(oracle.home.join("routes"), ledger).unwrap();
+    let c: suite::Collector = Arc::new(|_, _| Ok(Default::default()));
+    let result = suite::collect_suite_with(
+        NOW,
+        &cfg,
+        &oracle.home,
+        |_, _| Ok(vec![]),
+        [c.clone(), c],
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let errors = array(get(&result, "errors"));
+    assert_eq!(errors.len(), 1);
+    assert_eq!(get(&errors[0], "count"), &num(101));
+    let routes = array(get(get(&result, "pipeline"), "routes"));
+    assert_eq!(routes.len(), 1);
+    assert_eq!(get(&routes[0], "task"), &s("last"));
+}
+
+#[test]
+// suite_monitor.py: def collect_suite(now=None, config=None)
+fn cancelled_collector_releases_its_slot() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cooperative: suite::Collector = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            while !agiw_orchestrator_mcp::suite_lanes_frontier::collect_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok((vec![], vec![], vec![]))
+        })
+    };
+    let oracle = suite_oracle::Oracle::new(SOURCE);
+    let home = oracle.home.clone();
+    let first = suite::collect_suite_with(
+        NOW,
+        &Value::Object(vec![]),
+        &home,
+        |_, _| Ok(vec![]),
+        [cooperative.clone(), cooperative.clone()],
+        Duration::from_millis(40),
+    )
+    .unwrap();
+    assert!(matches!(first.get("errors"), Some(Array(errors)) if errors.len() >= 2));
+    let started = Instant::now();
+    while calls.load(Ordering::SeqCst) < 2 && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let before = calls.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    suite::collect_suite_with(
+        NOW,
+        &Value::Object(vec![]),
+        &home,
+        |_, _| Ok(vec![]),
+        [cooperative.clone(), cooperative],
+        Duration::from_millis(40),
+    )
+    .unwrap();
+    assert!(calls.load(Ordering::SeqCst) > before);
 }

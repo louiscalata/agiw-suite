@@ -774,12 +774,19 @@ pub fn nodes(
         let mut document = Value::object(vec![("nodes", Array(children))]);
         expire_map(&mut document, &Float(now))?;
         let children = array(get(&document, "nodes"));
-        let stamp = children
+        let oldest = children
             .iter()
-            .map(|child| get(child, "observedAt"))
-            .min_by_key(|v| crate::fleet_state::text(v))
-            .unwrap_or(const { &Null });
-        let mut root = machine_node(&id, get(machine, "label"), children, stamp, &Null, &Null)?;
+            .map(|child| observations.get(text(get(child, "id")))?.completed)
+            .reduce(|a, b| Some(a?.min(b?)))
+            .flatten();
+        let mut root = machine_node(
+            &id,
+            get(machine, "label"),
+            children,
+            &iso(oldest)?,
+            &Null,
+            &Null,
+        )?;
         if children.iter().any(|c| get(c, "health") != &s("ok")) {
             root.set("health", s("not_measured"));
             root.set("reason", s("lane_unknown"));
@@ -830,7 +837,8 @@ pub fn collect(config: &Value, fetch: Option<&Fetch<'_>>, now: Option<f64>) -> O
                     let Some(target) = queue.lock().expect("queue").next() else {
                         break;
                     };
-                    let reading = probe(target, &requests);
+                    let reading = crate::catch_panic(|| probe(target, &requests))
+                        .unwrap_or_else(|_| Reading::failed("probe_failed"));
                     readings.lock().expect("readings").insert(
                         text(get(target, "id")).into(),
                         Observation {
@@ -901,7 +909,7 @@ struct Scheduler {
 impl Scheduler {
     // remote_machines.py: def _complete(self, future, generation, identity)
     fn complete(&self, reading: Reading, generation: u64, id: String) {
-        let completed = (self.clock)();
+        let completed = crate::catch_panic(self.clock).ok();
         let mut state = self.state.lock().expect("scheduler");
         state.running -= 1;
         if generation == state.generation {
@@ -911,11 +919,11 @@ impl Scheduler {
             if stopped {
                 return;
             }
-            if reading.model != Null {
-                observation.success = Some((reading.model.clone(), completed))
+            if let Some(at) = completed.filter(|_| reading.model != Null) {
+                observation.success = Some((reading.model.clone(), at))
             }
-            observation.completed = Some(completed);
-            observation.reading = Some(reading);
+            observation.completed = completed;
+            observation.reading = completed.map(|_| reading);
         }
         self.wake.notify_one();
     }
@@ -924,53 +932,61 @@ impl Scheduler {
     fn run(self: Arc<Self>) {
         let mut state = self.state.lock().expect("scheduler");
         while !state.stopped {
-            let now = Instant::now();
-            let mut due: Vec<_> = state
-                .targets
-                .iter()
-                .filter_map(|t| {
-                    let id = text(get(t, "id"));
-                    let started = state.started.get(id).copied();
-                    if state.observations.get(id).is_some_and(|o| o.running)
-                        || started
-                            .is_some_and(|t| now.duration_since(t).as_secs_f64() < self.interval)
-                    {
-                        return None;
-                    }
-                    Some((started, id.to_string(), t.clone()))
-                })
-                .collect();
-            due.sort_by_key(|(start, _, _)| *start);
-            for (_, id, target) in due.into_iter().take(WORKERS - state.running) {
-                let generation = state.generation;
-                state.started.insert(id.clone(), now);
-                let observation = state.observations.entry(id.clone()).or_default();
-                observation.running = true;
-                observation.started = Some((self.clock)());
-                state.running += 1;
-                let scheduler = self.clone();
-                let worker_id = id.clone();
-                if std::thread::Builder::new()
-                    .name("registry-probe".into())
-                    .stack_size(crate::http::THREAD_STACK)
-                    .spawn(move || {
-                        let reading = probe(&target, &scheduler.fetch);
-                        scheduler.complete(reading, generation, worker_id);
-                    })
-                    .is_err()
-                {
-                    state.running -= 1;
-                    let failed = state.observations.entry(id).or_default();
-                    failed.running = false;
-                    failed.completed = Some((self.clock)());
-                    failed.reading = Some(Reading::failed("unavailable"));
-                }
+            // Keep the mutex guard outside the unwind boundary. A worker owns
+            // a slot only after spawn succeeds, and still completes normally.
+            if crate::catch_panic(|| self.schedule(&mut state)).is_err() {
+                state
+                    .observations
+                    .retain(|_, observation| observation.running);
             }
             state = self
                 .wake
                 .wait_timeout(state, Duration::from_millis(20))
                 .expect("scheduler")
                 .0;
+        }
+    }
+
+    fn schedule(self: &Arc<Self>, state: &mut State) {
+        let now = Instant::now();
+        let mut due: Vec<_> = state
+            .targets
+            .iter()
+            .filter_map(|t| {
+                let id = text(get(t, "id"));
+                let started = state.started.get(id).copied();
+                if state.observations.get(id).is_some_and(|o| o.running)
+                    || started.is_some_and(|t| now.duration_since(t).as_secs_f64() < self.interval)
+                {
+                    return None;
+                }
+                Some((started, id.to_string(), t.clone()))
+            })
+            .collect();
+        due.sort_by_key(|(start, _, _)| *start);
+        for (_, id, target) in due.into_iter().take(WORKERS - state.running) {
+            let generation = state.generation;
+            state.started.insert(id.clone(), now);
+            let observation = state.observations.entry(id.clone()).or_default();
+            observation.started = Some((self.clock)());
+            let scheduler = self.clone();
+            let worker_id = id.clone();
+            if std::thread::Builder::new()
+                .name("registry-probe".into())
+                .stack_size(crate::http::THREAD_STACK)
+                .spawn(move || {
+                    let reading = crate::catch_panic(|| probe(&target, &scheduler.fetch))
+                        .unwrap_or_else(|_| Reading::failed("probe_failed"));
+                    scheduler.complete(reading, generation, worker_id);
+                })
+                .is_ok()
+            {
+                observation.running = true;
+                state.running += 1;
+            } else {
+                observation.completed = Some((self.clock)());
+                observation.reading = Some(Reading::failed("unavailable"));
+            }
         }
     }
 }

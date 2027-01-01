@@ -7,8 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agiw_win.server import SnapshotStore
+from agiw_win.server import SnapshotStore, probes
 
+from inference_collect import attach
 from inference_stats import machine_node, make_node
 
 
@@ -81,3 +82,110 @@ class InferenceExpiryTests(unittest.TestCase):
         self.assertEqual(sequence, 0)
         self.assertEqual(data["other"], "data")
         self.assertEqual(data["fleetState"]["state"], "unknown")
+
+    def test_expired_slot_readings_are_unknown_on_model_machine_and_fleet(self):
+        def offline(*_args, **_kwargs):
+            raise AssertionError("unexpected fetch")
+
+        lanes = [
+            dict(
+                id=lane_id,
+                status="idle",
+                ageSeconds=4.9,
+                slotsBusy=0,
+                slotsTotal=1,
+                phase="idle",
+                servedModel=lane_id,
+                detail=None,
+                slots=[],
+            )
+            for lane_id in ("fast", "deep")
+        ]
+        models = [
+            probes.lane_model_row(lane, dict(id=lane["id"], alias=lane["id"], port=1), 1000) | dict(ageSeconds=4.9)
+            for lane in lanes
+        ]
+        machines = probes.machine_rows(
+            host="workstation",
+            sampled_at=1000,
+            lanes=lanes,
+            hands=None,
+            version="1.1.0",
+            peers=[],
+            mac_name="studio.local",
+        )
+        snap = dict(
+            host="windows",
+            sampledAt=1000,
+            lanes=lanes,
+            models=models,
+            machines=machines,
+            sources=[dict(id=source, state="live") for source in ("lane-config", "lane-inventory", "llama-slots")],
+        )
+        attach(snap, "pc", now=1000, fetch=offline)
+        store = SnapshotStore()
+        store.publish(snap, slot_observed_at=995.1)
+        with patch("agiw_win.server.time.time", return_value=1000.0):
+            fresh = store.read()
+        self.assertTrue(fresh["activityKnown"])
+        self.assertEqual(fresh["models"][0]["state"], "idle")
+        self.assertEqual(fresh["machines"][0]["busyCount"], 0)
+        with patch("agiw_win.server.time.time", return_value=1001):
+            expired = store.read()
+        fleet = next(fact for fact in expired["fleetState"]["facts"] if fact["id"] == expired["machines"][0]["id"])
+        self.assertFalse(expired["activityKnown"])
+        self.assertNotIn(expired["models"][0]["state"], ("idle", "busy", "generating"))
+        self.assertIsNone(expired["machines"][0]["busyCount"])
+        self.assertIsNone(fleet["evidence"]["busyCount"])
+        self.assertEqual(store.snapshot["models"][0]["state"], "idle")
+        self.assertEqual(store.snapshot["machines"][0]["busyCount"], 0)
+
+    def test_windows_fleet_uses_one_fact_per_collector_machine(self):
+        def offline(*_args, **_kwargs):
+            raise AssertionError("unexpected fetch")
+
+        lanes = [
+            dict(
+                id=lane_id,
+                status="idle",
+                ageSeconds=0.2,
+                slotsBusy=0,
+                slotsTotal=1,
+                phase="idle",
+                servedModel=lane_id,
+                detail=None,
+                slots=[],
+            )
+            for lane_id in ("fast", "deep")
+        ]
+        models = [
+            probes.lane_model_row(lane, dict(id=lane["id"], alias=lane["id"], port=1), 1000) | dict(ageSeconds=0.2)
+            for lane in lanes
+        ]
+        machines = probes.machine_rows(
+            host="workstation",
+            sampled_at=1000,
+            lanes=lanes,
+            hands=None,
+            version="1.1.0",
+            peers=[],
+            mac_name="studio.local",
+        )
+        snap = dict(
+            host="windows",
+            sampledAt=1000,
+            lanes=lanes,
+            models=models,
+            machines=machines,
+            sources=[dict(id=source, state="live") for source in ("lane-config", "lane-inventory", "llama-slots")],
+        )
+        attach(snap, "pc", now=1000, fetch=offline)
+        store = SnapshotStore()
+        store.publish(snap, slot_observed_at=999.8)
+        with patch("agiw_win.server.time.time", return_value=1000.5):
+            data = store.read()
+        machine_ids = [row["id"] for row in data["machines"]]
+        fleet_ids = [fact["id"] for fact in data["fleetState"]["facts"] if fact["scope"] == "machine"]
+        self.assertEqual(machine_ids, ["workstation", "studio"])
+        self.assertEqual(sorted(fleet_ids), sorted(machine_ids))
+        self.assertEqual(len(fleet_ids), len(set(fleet_ids)))

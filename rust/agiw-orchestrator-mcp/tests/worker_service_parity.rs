@@ -253,6 +253,7 @@ fn worker_service_parity() {
         .run(&mut oracle);
     }
     let prefixes: &[&[&str]] = &[
+        &["install", "--load", "--"],
         &["--load", "install"],
         &["install", "--load"],
         &["install", "--", "--load"],

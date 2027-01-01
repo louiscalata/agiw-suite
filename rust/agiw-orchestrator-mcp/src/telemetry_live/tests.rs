@@ -184,7 +184,7 @@ fn command_fixture(lms: bool) -> (CommandSpec, ChildGuard, PipeReader, std::io::
     let mut command = Command::new(&request.arguments[0]);
     agiw_posix_sys::start_new_session(&mut command).expect("session");
     let child = command.stdout(Stdio::piped()).spawn().expect("true");
-    let mut guard = ChildGuard::new(child, &request);
+    let mut guard = ChildGuard::new(BoundedChild::spawn(|| Ok(child)).unwrap(), &request);
     let mut stdout = guard
         .child
         .as_mut()
@@ -408,6 +408,7 @@ os.close(write)
 calls = []
 class Stuck:
     pid = 424242
+    returncode = None
     stdout = os.fdopen(read, "rb")
     def poll(self):
         return None
@@ -459,7 +460,7 @@ except Exception as error:
         .expect("stand-in");
     let mut release = child.stdin.take();
     let output = child.stdout.take().unwrap();
-    let mut guard = ChildGuard::new(child, &request);
+    let mut guard = ChildGuard::new(BoundedChild::spawn(|| Ok(child)).unwrap(), &request);
     let pid = guard.group;
     let mut signals = Vec::new();
     let mut waited = false;

@@ -390,7 +390,7 @@ pub fn windows_worker_projection(cache: &Value, hold: bool, now: f64) -> (Value,
         ("workerVersion", worker_version),
         ("gpus", gpus),
     ]);
-    let source_state = if probe_paused || probe_error || state == "degraded" || state == "stopped" {
+    let source_state = if probe_paused || probe_error {
         "error"
     } else if available {
         "recorded"

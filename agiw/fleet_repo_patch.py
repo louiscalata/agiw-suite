@@ -1256,6 +1256,14 @@ def _chat_reply(opener, endpoint, prompt, timeout, last):
     return content, (finish if isinstance(finish, str) else None)
 
 
+def _remaining_time(deadline, last):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        last.update(timeout=True, error="HTTP_ERROR")
+        raise Refused("PATCH_OUTPUT_INVALID")
+    return remaining
+
+
 def chat_patcher(model_endpoint, model, timeout, *, max_tokens=None, disable_thinking=False):
     pilot.endpoint(model_endpoint)  # loopback /v1/chat/completions only
     endpoint = model_endpoint
@@ -1289,13 +1297,17 @@ def chat_patcher(model_endpoint, model, timeout, *, max_tokens=None, disable_thi
         if excerpts:
             last["excerpts"] = excerpts
 
+        deadline = time.monotonic() + timeout
+
         def ask(messages):
             prompt = {"model": model, "temperature": 0, "max_tokens": tokens, "messages": messages}
             if thinking_off:
                 prompt["chat_template_kwargs"] = {"enable_thinking": False}
                 prompt["reasoning_format"] = "none"
                 prompt["reasoning_effort"] = "none"
-            return _chat_reply(opener, endpoint, prompt, timeout, last)
+            reply = _chat_reply(opener, endpoint, prompt, _remaining_time(deadline, last), last)
+            _remaining_time(deadline, last)
+            return reply
 
         def attempt(messages):
             """Return the parsed files dict, or the Refused instance that stopped this reply."""
@@ -1382,9 +1394,13 @@ def execute_job(
     jev_post=None,
     max_tokens=None,
     disable_thinking=False,
+    model_timeout_s=None,
 ):
     if patcher is None:
-        timeout = validate_spec(payload, allow_local_source=allow_local_source)["timeout_seconds"]
+        spec = validate_spec(payload, allow_local_source=allow_local_source)
+        timeout = spec["timeout_seconds"] if model_timeout_s is None else model_timeout_s
+        if type(timeout) is not int or not 1 <= timeout <= pilot.MAX_MODEL_TIMEOUT_S:
+            _ref("TIMEOUT_REFUSED")
         patcher = chat_patcher(model_endpoint, model, timeout, max_tokens=max_tokens, disable_thinking=disable_thinking)
     result = run(
         payload,

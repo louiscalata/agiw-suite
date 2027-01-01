@@ -3,6 +3,7 @@ pub mod oracle_io;
 #[path = "oracle_io/stderr.rs"]
 mod oracle_stderr;
 mod outside_checkout;
+mod program_file;
 mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};

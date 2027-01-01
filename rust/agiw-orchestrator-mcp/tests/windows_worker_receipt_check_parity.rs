@@ -497,3 +497,40 @@ fn bounded_reads_and_cli() {
     }
     compare(&cases);
 }
+
+#[test]
+fn job_receipt_limit_regression() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-check-").unwrap());
+    let path = temp.0.canonicalize().unwrap().join("receipt");
+    let limit = 262_144 * 12 + 256 * 1024;
+    for (mode, size, expected) in [
+        ("heartbeat", 65_537, 2),
+        ("job", limit + 1, 2),
+        ("job", limit, 0),
+    ] {
+        let row = if mode == "job" {
+            receipt()
+        } else {
+            heartbeat()
+        };
+        let mut bytes = json::dumps(&row, json::DUMPS_COMPACT).into_bytes();
+        bytes.resize(size, b' ');
+        fs::write(&path, bytes).unwrap();
+        let args = [
+            "--mode",
+            mode,
+            "--receipt",
+            path.to_str().unwrap(),
+            "--expected-worker",
+            "unit",
+            "--expected-model",
+            "m",
+        ];
+        let Parsed::Exit { code, stdout, .. } =
+            check::main(checkout::root(), &args, "worker-check", Some("80"))
+        else {
+            panic!("exit")
+        };
+        assert_eq!(code, expected, "{mode} {size} {stdout}");
+    }
+}

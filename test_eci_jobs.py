@@ -710,6 +710,64 @@ class RunTests(EngineCase):
         self.assertEqual(self.engine.run_next()["job_id"], second["job_id"])
         self.assertEqual(len(self.sink.records), 2)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX flock")
+    def test_engine_lock_close_with_pre_exec_duplicate(self):
+        descriptor = self.engine._lock_stream.fileno()
+        self.assertFalse(os.get_inheritable(descriptor))
+        # A fork shares the open file description until exec.
+        duplicate = os.dup(descriptor)
+        self.addCleanup(os.close, duplicate)
+        self.assertFalse(self.open().status()["owner"])
+        self.engine.close()
+        other = self.open()
+        self.assertTrue(other.status()["owner"])
+        self.engine.close()
+        self.assertFalse(self.open().status()["owner"])
+
+    @unittest.skipUnless(os.name == "posix", "rename an open file")
+    def test_engine_lock_replaced_during_acquisition(self):
+        self.submit()
+        original = self.journal()
+        self.engine.close()
+        lock = self.state / "engine.lock"
+        acquire = jobs._lock_file
+
+        def replaced(stream):
+            lock.rename(self.state / "old")
+            lock.touch()
+            return acquire(stream)
+
+        with mock.patch.object(jobs, "_lock_file", replaced):
+            stale = self.open()
+        self.assertEqual(self.journal(), original)
+        self.assertFalse(stale.status()["owner"])
+        self.assertTrue(self.open().status()["owner"])
+
+    @unittest.skipUnless(os.name == "posix", "rename an open file")
+    def test_replaced_engine_lock_cannot_claim_ownership(self):
+        (self.state / "engine.lock").rename(self.state / "old")
+        other = self.open()
+        self.assertTrue(other.status()["owner"])
+        self.assertFalse(self.engine.status()["owner"])
+        self.refused("not_owner", self.engine.run_next)
+        self.engine.close()
+        self.assertFalse(self.open().status()["owner"])
+
+    def test_engine_lock_stays_exclusive_until_runner_returns(self):
+        self.submit()
+        owners = []
+
+        def finish(index):
+            if not index:
+                self.engine.close()
+                owners.append(self.open().status()["owner"])
+
+        self.runner.between = finish
+        self.refused("not_owner", self.engine.run_next)
+        self.assertEqual(owners, [False])
+        self.assertEqual(self.sink.records, [])
+        self.assertTrue(self.open().status()["owner"])
+
     def test_a_second_engine_on_the_same_directory_owns_nothing(self):
         review = self.reviewed()
         self.submit()
@@ -1130,6 +1188,21 @@ class JournalTests(EngineCase):
         for index, damaged in enumerate(cases):
             with self.subTest(index=index):
                 self.assertIsNotNone(jobs.replay(damaged)["problem"])
+
+    def test_recovery_must_fit_before_writing(self):
+        self.submit()
+        self.engine.close()
+        path = self.state / "jobs.jsonl"
+        raw = self.journal() + b"torn"
+        for extra in (0, 1, 350):
+            with self.subTest(extra=extra), mock.patch.object(jobs, "MAX_JOURNAL_BYTES", len(raw) + extra):
+                path.write_bytes(raw)
+                engine = self.open()
+                status = engine.status()
+                engine.close()
+                self.assertEqual(status["status"], "unknown")
+                self.assertIn("size limit", status["reason"])
+                self.assertEqual(path.read_bytes(), raw)
 
     def test_a_linked_or_oversized_journal_refuses(self):
         raw = self.finished()

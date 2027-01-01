@@ -6,6 +6,15 @@ extern crate self as agiw_orchestrator_mcp;
 #[cfg(not(unix))]
 compile_error!("agiw-orchestrator-mcp targets Unix (macOS) hosts");
 
+// Callers must discard incomplete results and release any reservations.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "isolate monitor requests and workers"
+)]
+pub(crate) fn catch_panic<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+}
+
 pub mod __main__;
 pub mod activity;
 pub mod agiw_monitor;

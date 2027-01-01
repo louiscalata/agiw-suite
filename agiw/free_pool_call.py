@@ -22,7 +22,7 @@ Guards, all fail closed:
   paid key and is never used; with no free-pool key it is refused as PAID_KEY_REFUSED (exit 2).
 Blocked models fail over to the next model in the same task kind's ordered list.
 
-Exit codes: 0 ok, 2 usage, 4 API error, 5 empty, 6 model refused, 7 payer not openai (model disabled for
+Exit codes: 0 ok, 2 usage, 4 API error, 5 empty or incomplete, 6 model refused, 7 payer not openai (model disabled for
 the UTC day), 8 content gate refused, 9 credit exhausted, 10 budget or size guard refused, 11 client timeout.
 """
 
@@ -30,6 +30,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -183,6 +184,22 @@ def canon_project(name):
     return FOUR_PROJECTS.get(key) or FOUR_PROJECTS.get(key.replace("-", " "))
 
 
+def _screen_receipt_text(value):
+    if value is None or value is False:
+        return
+    text = str(value).strip()
+    if text and _contains_secret(text):
+        raise Refused("SECRET_VALUE_REFUSED", EXIT_GATE)
+
+
+def _drop_secret(value):
+    if isinstance(value, str) and _contains_secret(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _drop_secret(item) for key, item in value.items()}
+    return value
+
+
 def gate(names, text, meta):
     """Raise Refused unless the request may go to the free pool."""
     source = str(meta.get("source") or "").strip().lower()
@@ -190,6 +207,8 @@ def gate(names, text, meta):
         raise Refused("SOURCE_REFUSED", EXIT_GATE, reason="Linear, Notion or Granola content")
     if meta.get("security") or str(meta.get("kind") or "").lower() in _SECURITY_KINDS:
         raise Refused("SECURITY_REFUSED", EXIT_GATE, reason="security work stays off the free pool")
+    for key in ("source", "lane", "kind", "project"):
+        _screen_receipt_text(meta.get(key))
     for name in names:
         check_name(name)
     if text is not None:
@@ -339,21 +358,48 @@ def _row_day(row):
     return None
 
 
-def _read_rows(path):
-    try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except OSError:
-        return []
-    rows = []
-    for line in lines:
+def _ledger_rows(data):
+    rows, damaged = [], 0
+    for number, line in enumerate(filter(bytes.strip, data.splitlines()), 1):
         try:
-            row = json.loads(line)
-        except ValueError:
+            row = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            row = None
+        if not isinstance(row, dict):
+            damaged = number
             continue
-        if isinstance(row, dict):
-            rows.append(row)
+        marker = row.get("prior_damage_line")
+        if damaged and type(marker) is int and marker == damaged:
+            damaged = 0
+        rows.append(row)
+    return rows, damaged
+
+
+def _modified_day(info):
+    return utc_day(datetime.datetime.fromtimestamp(info.st_mtime, datetime.timezone.utc))
+
+
+def _read_rows(path, day=None):
+    try:
+        try:
+            handle = open(path, "rb")
+        except FileNotFoundError:
+            return []
+        with handle:
+            rows, damaged = _ledger_rows(handle.read())
+            if damaged and _modified_day(os.fstat(handle.fileno())) >= (day or utc_day()):
+                raise Refused("BUDGET_UNAVAILABLE", EXIT_BUDGET)
+    except (OSError, ValueError):
+        raise Refused("BUDGET_UNAVAILABLE", EXIT_BUDGET) from None
     return rows
+
+
+def _row_has_tokens(row):
+    for field in ("total_tokens", "tokens", "est_tokens"):
+        value = row.get(field)
+        if isinstance(value, (int, float)) and value >= 0:
+            return True
+    return False
 
 
 def _row_tokens(row):
@@ -373,19 +419,27 @@ def ledger_paths(machine):
 def usage_today(cfg, machine, day=None):
     """Return ({group: tokens}, {group: [billed model ids]}) for this machine's UTC day."""
     day = day or utc_day()
-    best, finished = {}, set()
+    best, finished, reserved, rows = {}, set(), set(), []
     for path in dict.fromkeys(ledger_paths(machine)):
-        for row in _read_rows(path):
+        for row in _read_rows(path, day):
             if _row_day(row) != day:
                 continue
-            if row.get("kind") != "reservation" and row.get("reservation_id"):
-                finished.add(row["reservation_id"])
-            rid = row.get("response_id") or row.get("reservation_id") or row.get("entry_id")
-            rid = rid or hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-            if row.get("kind") == "reservation":
-                rid = "reservation:" + rid
-            if rid not in best or _row_tokens(row) > _row_tokens(best[rid]):
-                best[rid] = row
+            rows.append(row)
+            if row.get("kind") == "reservation" and row.get("reservation_id"):
+                reserved.add(row["reservation_id"])
+    for row in rows:
+        if row.get("kind") == "usage" and not _row_has_tokens(row):
+            if row.get("reservation_id") not in reserved:
+                raise Refused("BUDGET_UNAVAILABLE", EXIT_BUDGET)
+            continue
+        if row.get("kind") != "reservation" and row.get("reservation_id"):
+            finished.add(row["reservation_id"])
+        rid = row.get("response_id") or row.get("reservation_id") or row.get("entry_id")
+        rid = rid or hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+        if row.get("kind") == "reservation":
+            rid = "reservation:" + rid
+        if rid not in best or _row_tokens(row) > _row_tokens(best[rid]):
+            best[rid] = row
     totals, billed = {}, {}
     for rid, row in best.items():
         if rid.startswith("reservation:") and row.get("reservation_id") in finished:
@@ -407,45 +461,119 @@ def _pools(cfg, group):
 
 def _append(path, row):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    # Windows opens files in text mode by default and would write CRLF line ends.
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
     try:
-        os.write(fd, data)
+        info = os.fstat(fd)
+        if info.st_size and _modified_day(info) < row.get("utc_day", ""):
+            # Preserve the age of old damage before this append changes the file time.
+            os.lseek(fd, 0, os.SEEK_SET)
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                _, damaged = _ledger_rows(handle.read(info.st_size))
+            if damaged:
+                row = dict(row, prior_damage_line=damaged)
+        data = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
+        if info.st_size:
+            os.lseek(fd, -1, os.SEEK_END)
+            if os.read(fd, 1) != b"\n":
+                data = b"\n" + data
+        while data:
+            written = os.write(fd, data)
+            if written <= 0:
+                raise OSError("ledger write made no progress")
+            data = data[written:]
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
+def _lock_nonblocking(fd):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_fd(fd):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _lock_matches_path(fd, path):
+    try:
+        held, current = os.fstat(fd), os.stat(path)
+    except OSError:
+        return False
+    return (held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
+
+
+def _stamp_lock(fd, *, released):
+    if os.name != "nt":
+        os.utime(fd, (0, 0) if released else None)
+        return
+
+    import ctypes
+    import msvcrt
+
+    # FILETIME counts 100 ns intervals since 1601. Stay on the locked handle.
+    ticks = 116444736000000000 + (0 if released else time.time_ns() // 100)
+    stamp = ctypes.c_uint64(ticks)
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+    if not ctypes.windll.kernel32.SetFileTime(handle, None, None, ctypes.byref(stamp)):
+        raise ctypes.WinError()
+
+
 class _Lock:
-    """Small cross-process lock (O_EXCL file) around plan + reservation."""
+    """Cross-process lock around plan + reservation. The OS releases it if the holder exits."""
 
     def __init__(self, directory, wait_s=15.0, stale_s=120.0):
         self.path = os.path.join(directory, ".free-pool-plan.lock")
         self.wait_s, self.stale_s = wait_s, stale_s
+        self.fd = None
 
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         deadline = time.monotonic() + self.wait_s
         while True:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
-                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-                return self
-            except FileExistsError:
-                try:
-                    if time.time() - os.path.getmtime(self.path) > self.stale_s:
-                        os.remove(self.path)
-                        continue
-                except OSError:
-                    continue
-                if time.monotonic() > deadline:
-                    raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
-                time.sleep(0.1)
+                while True:
+                    try:
+                        _lock_nonblocking(fd)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
+                        time.sleep(0.1)
+                if _lock_matches_path(fd, self.path):
+                    _stamp_lock(fd, released=False)
+                    self.fd = fd
+                    return self
+            finally:
+                if self.fd != fd:
+                    os.close(fd)
+            if time.monotonic() >= deadline:
+                raise Refused("LEDGER_LOCK_BUSY", EXIT_BUDGET) from None
 
     def __exit__(self, *_exc):
+        if self.fd is None:
+            return
+        fd, self.fd = self.fd, None
         try:
-            os.remove(self.path)
-        except OSError:
-            pass
+            _stamp_lock(fd, released=True)
+            _unlock_fd(fd)
+        finally:
+            os.close(fd)
 
 
 def load_disabled(machine, day=None):
@@ -655,7 +783,51 @@ def _read_env_file(path):
     return ""
 
 
+_KEY_FD_ENV = "OPENAI_FREE_POOL_KEY_FD"
+_KEY_FD_LIMIT = 4096
+
+
+def _read_inherited_key():
+    """Read the parent key from OPENAI_FREE_POOL_KEY_FD once, then close it.
+
+    A missing, bad, closed, empty or oversized descriptor yields "" so the
+    private key file is used exactly as when the variable is absent.
+    """
+    raw = os.environ.pop(_KEY_FD_ENV, None)
+    if raw is None or os.name == "nt":
+        return ""
+    fd = None
+    try:
+        fd = int(str(raw).strip())
+        if fd < 3:
+            fd = None
+            return ""
+        chunks = []
+        total = 0
+        while total <= _KEY_FD_LIMIT:
+            piece = os.read(fd, _KEY_FD_LIMIT + 1 - total)
+            if not piece:
+                break
+            chunks.append(piece)
+            total += len(piece)
+        data = b"".join(chunks)
+        if not data or total > _KEY_FD_LIMIT:
+            return ""
+        return data.decode("utf-8").strip()
+    except (OSError, TypeError, ValueError, UnicodeError):
+        return ""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _free_pool_key(machine):
+    inherited = _read_inherited_key()
+    if inherited:
+        return inherited
     if os.environ.get("OPENAI_FREE_POOL_API_KEY", "").strip():
         return os.environ["OPENAI_FREE_POOL_API_KEY"].strip()
     env_file = os.environ.get("CODEX_API_FREE_POOL_ENV") or machine.get("key_env_file") or DEFAULT_KEY_ENV_PATH
@@ -693,8 +865,31 @@ class _NoRedirect(urlrequest.HTTPRedirectHandler):
         return None
 
 
+class _PoolResponse(http.client.HTTPResponse):
+    _interim = 0
+
+    def _read_status(self):
+        version, status, reason = super()._read_status()
+        if status in (100, 102, 103):
+            self._interim += 1
+            if self._interim >= 100:
+                raise urlerror.URLError("too many interim responses")
+            # Let HTTPResponse.begin discard the interim headers.
+            status = 100
+        return version, status, reason
+
+
+class _PoolConnection(http.client.HTTPSConnection):
+    response_class = _PoolResponse
+
+
+class _PoolHandler(urlrequest.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PoolConnection, req, context=self._context)
+
+
 # No environment proxies and no redirects: the bearer key only ever goes to ENDPOINT.
-_urlopen = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirect()).open
+_urlopen = urlrequest.build_opener(urlrequest.ProxyHandler({}), _NoRedirect(), _PoolHandler()).open
 
 
 def _credit_error(status, body):
@@ -757,6 +952,8 @@ def output_text(data):
 
 def _base_row(cfg, machine, req, key):
     entry = cfg["models"][key]
+    for value in (machine["machine_id"], req["source"], req["lane"], req["kind"], req["project"]):
+        _screen_receipt_text(value)
     return {
         "at": utc_now().isoformat(),
         "utc_day": utc_day(),
@@ -849,9 +1046,13 @@ def call(cfg, machine, req):
 
 
 def _record_response(cfg, machine, req, key, reservation_id, route, data):
+    incomplete = data.get("status") == "incomplete"
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    billing = data.get("billing") if isinstance(data.get("billing"), dict) else {}
-    payer = billing.get("payer")
+    billing = _drop_secret(data.get("billing") if isinstance(data.get("billing"), dict) else {})
+    payer = _drop_secret(billing.get("payer") if isinstance(billing, dict) else None)
+    resolved = _drop_secret(data.get("model"))
+    response_id = _drop_secret(data.get("id"))
+    service_tier = _drop_secret(data.get("service_tier"))
     total = usage.get("total_tokens")
     if not isinstance(total, int):
         total = req["est_in"] + req["max_out"]
@@ -861,23 +1062,23 @@ def _record_response(cfg, machine, req, key, reservation_id, route, data):
         req,
         key,
         reservation_id,
-        resolved=data.get("model"),
-        response_id=data.get("id"),
+        resolved=resolved,
+        response_id=response_id,
         total_tokens=total,
         input_tokens=usage.get("input_tokens"),
         output_tokens=usage.get("output_tokens"),
         payer=payer,
-        service_tier=data.get("service_tier"),
+        service_tier=service_tier,
         served_model_ok=_served_ok(cfg["models"][key], data.get("model")),
-        outcome="COMPLETED",
+        outcome="INCOMPLETE" if incomplete else "COMPLETED",
     )
     text = output_text(data)
     result = {
         "status": "ok",
-        "model": data.get("model"),
+        "model": resolved,
         "model_key": key,
         "requested_model": cfg["models"][key].get("request_id", key),
-        "response_id": data.get("id"),
+        "response_id": response_id,
         "usage": usage,
         "payer": payer,
         "billing": billing,
@@ -890,12 +1091,12 @@ def _record_response(cfg, machine, req, key, reservation_id, route, data):
         payer = payer if payer != "openai" else "unlisted-snapshot"
     if payer != "openai":
         _append(os.path.join(machine["receipts_dir"], CREDIT_LEDGER_NAME), row)
-        disable_for_day(machine, key, {"response_id": data.get("id"), "source": req["source"], "lane": req["lane"]})
+        disable_for_day(machine, key, {"response_id": response_id, "source": req["source"], "lane": req["lane"]})
         result["status"] = "payer_refused"
         result["guard"] = f"billing.payer={payer}: {key} disabled until 00:00 UTC; stop this run"
         return EXIT_PAYER, result
-    if not text.strip():
-        result["status"] = "empty"
+    if incomplete or not text.strip():
+        result["status"] = "incomplete" if incomplete else "empty"
         return EXIT_EMPTY, result
     return 0, result
 
@@ -995,21 +1196,33 @@ def _read_prompt(args):
 
 
 def _budget_report(cfg, machine):
-    used, billed = usage_today(cfg, machine)
+    day = utc_day()
+    report = {"utc_day": day, "machine_id": machine["machine_id"], "share": machine["share"]}
+    try:
+        used, billed = usage_today(cfg, machine, day)
+    except Refused as exc:
+        if exc.code != "BUDGET_UNAVAILABLE":
+            raise
+        report["error"] = exc.code
+        used = billed = None
     margin = float(cfg.get("limits", {}).get("near_cap_margin", 0.05))
-    groups = {
+    report["groups"] = {
         name: {
-            "used": used.get(name, 0),
+            "used": used.get(name, 0) if used is not None else None,
             "allowed": int(g["fleet_ceiling"] * machine["share"] * (1 - margin)),
-            "billed_models_today": sorted(set(billed.get(name, []))),
+            "billed_models_today": sorted(set(billed.get(name, []))) if billed is not None else None,
         }
         for name, g in cfg["groups"].items()
     }
-    return {"utc_day": utc_day(), "machine_id": machine["machine_id"], "share": machine["share"], "groups": groups}
+    return report
 
 
 def _record_external(cfg, machine, args):
     key = resolve_model(cfg, args.record[0])
+    source = args.source or "external-record"
+    lane = args.lane or "external-record"
+    for value in (machine["machine_id"], source, lane):
+        _screen_receipt_text(value)
     row = {
         "kind": "usage",
         "at": utc_now().isoformat(),
@@ -1018,8 +1231,8 @@ def _record_external(cfg, machine, args):
         "model": key,
         "group": cfg["models"][key]["group"],
         "total_tokens": int(args.record[1]),
-        "source": args.source or "external-record",
-        "lane": args.lane or "external-record",
+        "source": source,
+        "lane": lane,
         "entry_id": hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:16],
         "possibly_billed": True,
     }
@@ -1077,8 +1290,9 @@ def run(argv=None):
     cfg = load_routing(args.routing)
     machine = load_machine(cfg, args.machine_config)
     if args.budget_only:
-        _write(_budget_report(cfg, machine))
-        return 0
+        report = _budget_report(cfg, machine)
+        _write(report)
+        return EXIT_BUDGET if "error" in report else 0
     if args.record:
         _record_external(cfg, machine, args)
         return 0
@@ -1087,6 +1301,7 @@ def run(argv=None):
     meta = load_task_json(args.task_json)
     meta.setdefault("project", args.project)
     meta["source"] = meta.get("source") or args.source
+    meta["lane"] = args.lane
     meta["security"] = meta.get("security") or args.security
     if str(meta.get("kind") or "").lower() not in _SECURITY_KINDS:
         meta["kind"] = args.kind

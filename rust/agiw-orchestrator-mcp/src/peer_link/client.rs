@@ -55,10 +55,7 @@ pub(super) fn verify(actual: &(impl Text + ?Sized), expected: &str) -> Result<bo
         .ok()
         .filter(|value| value.is_ascii())
     else {
-        return Err(Error::new(
-            "TYPEERROR",
-            "comparing strings with non-ASCII characters is not supported",
-        ));
+        return Ok(false);
     };
     Ok(compare_digest(actual.as_bytes(), expected.as_bytes()))
 }
@@ -86,7 +83,17 @@ pub fn fetch_status(
     let ts = format!("{now:.3}");
     let path = format!("{PREFIX}/status");
     let (peer_node, peer_host) = peer;
-    let signed = format!("GET\n{path}\n{me}\n{peer_node}\n{ts}\n{nonce}");
+    let ip = endpoint
+        .0
+        .parse()
+        .map_err(|_| Error::value("invalid status address"))?;
+    let signed = super::crypto::status_request(
+        me,
+        peer_node,
+        &ts,
+        &nonce,
+        std::net::SocketAddr::new(ip, endpoint.1),
+    );
     let response = send(&Request {
         address: endpoint.0.into(),
         port: endpoint.1,
@@ -669,6 +676,12 @@ pub fn http_with(
             .map_err(io_error)?;
         if body.len() > req.limit {
             return Err(Error::value("peer reply too large"));
+        }
+        if length.is_some_and(|n| body.len() < n) {
+            return Err(Error::new(
+                "INCOMPLETEREAD",
+                format!("IncompleteRead({} bytes read)", body.len()),
+            ));
         }
         body
     };

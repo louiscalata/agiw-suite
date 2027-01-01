@@ -25,6 +25,10 @@ export function selectionIsMarked(selected, sibling, system = {}) {
   const highlight = norm(system.highlight);
   if (highlight) {
     for (const key of PAINT_KEYS) {
+      if (key.startsWith('border')) {
+        const side = key.slice('border'.length, -'Color'.length);
+        if (!((parseFloat(selected[`border${side}Width`]) || 0) > 0)) continue;
+      }
       if (norm(selected[key]) === highlight && norm(selected[key]) !== norm(sibling[key])) return true;
     }
   }

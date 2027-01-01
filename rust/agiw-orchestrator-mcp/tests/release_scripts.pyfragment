@@ -407,8 +407,16 @@ def policy_archive(path, case, variant):
     required = b"".join(header(name) for name in wrapper.REQUIRED if name != script)
     good = required + file(script, pin)
     note = header("note")
+    if case == "unsafe-global":
+        data = pax({"path": "../" + "x" * 65536}, b"g") + note * 32
+        Path(path).write_bytes(gzip.compress(data))
+        return invoke(wrapper, [path])
     if case == "compression":
         data = pack(good)
+    elif case == "compressed-sparse":
+        data = pack(good + pax({"GNU.sparse.map": "0,1", "GNU.sparse.realsize": "2"}) + file("extra", b"x"))
+    elif case == "broken-followup":
+        data = pack(good + pax({"mtime": "0"}) + b"short")
     elif case == "compressed-missing":
         data = pack(note)
     elif case == "compressed-tail":
@@ -530,28 +538,28 @@ def init_repo():
 
 def export(args, swap):
     get_info = tarfile.TarFile.gettarinfo
-    read = Path.read_bytes
+    read = exporter.read_input
     def info(tar, name=None, arcname=None, fileobj=None):
         item = get_info(tar, name, arcname, fileobj)
         item.mtime = (home / "actual" / arcname).stat().st_mtime
         return item
-    def read_input(path):
-        data = read(path)
+    def read_input(path, directory):
+        data = read(path, directory)
         if swap and path == root / "web/app.js":
             path.unlink()
             path.symlink_to("page.html")
         return data
-    with patch.object(tarfile.TarFile, "gettarinfo", info), patch.object(Path, "read_bytes", read_input):
+    with patch.object(tarfile.TarFile, "gettarinfo", info), patch.object(exporter, "read_input", read_input):
         return invoke(exporter, args)
 
 def race(destination):
-    read = Path.read_bytes
-    def create_destination(path):
+    read = exporter.read_input
+    def create_destination(path, directory):
         if path == root / "web/app.js":
             Path(destination).mkdir()
             (Path(destination) / "sentinel").write_bytes(b"preserved")
-        return read(path)
-    with patch.object(Path, "read_bytes", create_destination):
+        return read(path, directory)
+    with patch.object(exporter, "read_input", create_destination):
         return invoke(exporter, [destination])
 
 def owner_header(user, group):

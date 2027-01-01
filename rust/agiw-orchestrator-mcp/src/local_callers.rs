@@ -1,7 +1,7 @@
 use crate::ip_address::{ip_address, IpAddress};
 use crate::json::{PyStr, Value, INT_MAX_STR_DIGITS};
 use crate::mem_guard_common::os_error;
-use crate::process::ChildGuard;
+use crate::process::BoundedChild;
 use crate::py_int::PyInt;
 use crate::python_str::{isprintable, repr, splitlines, strip};
 use crate::telemetry_records::integer;
@@ -211,13 +211,14 @@ pub fn validate_output(output: &str, state: &str, port: u16) -> Result<(), Calle
     }
     let mut process = false;
     let mut named = false;
+    let mut socket_complete = None;
     let wildcard = format!("*:{port}");
     for line in lines {
         if strip(line).is_empty() {
             continue;
         }
         if let Some(value) = line.strip_prefix('p') {
-            if process && !named {
+            if process && socket_complete != Some(true) {
                 return Err(invalid("lsof process incomplete"));
             }
             if !(1..=10).contains(&value.len())
@@ -228,11 +229,17 @@ pub fn validate_output(output: &str, state: &str, port: u16) -> Result<(), Calle
             }
             process = true;
             named = false;
+            socket_complete = None;
         } else if let Some(value) = line.strip_prefix('c') {
             if !process || named || value.is_empty() {
                 return Err(invalid("lsof command without process"));
             }
             named = true;
+        } else if let Some(value) = line.strip_prefix('f') {
+            if !named || value.is_empty() || socket_complete == Some(false) {
+                return Err(invalid("lsof file incomplete"));
+            }
+            socket_complete = Some(false);
         } else if let Some(value) = line.strip_prefix('n') {
             if !named || value.is_empty() {
                 return Err(invalid("lsof socket without process"));
@@ -240,12 +247,17 @@ pub fn validate_output(output: &str, state: &str, port: u16) -> Result<(), Calle
             if state == "LISTEN" && value != wildcard && endpoint(value).is_none() {
                 return Err(invalid("lsof listener endpoint malformed"));
             }
+            socket_complete = Some(true);
         }
     }
-    if process && !named {
+    if process && socket_complete != Some(true) {
         return Err(invalid("lsof process incomplete"));
     }
     Ok(())
+}
+
+fn unavailable(stage: &'static str) -> impl Fn(std::io::Error) -> CallerError {
+    move |err| CallerError("OSERROR", format!("{stage}: {err}"))
 }
 
 // telemetry.py: def _bounded_command(arguments: list[str], *, limit: int = 8192, timeout: float = 0.5, cancel: threading.Event | None = None, ok_codes: tuple[int, ...] = (0,), merge_stderr: bool = False, env: dict[str, str] | None = None) -> str
@@ -255,16 +267,12 @@ fn bounded_command(
     limit: usize,
     ok_codes: &[i32],
 ) -> Result<String, CallerError> {
-    let unavailable = |stage: &'static str| {
-        move |err: std::io::Error| CallerError("OSERROR", format!("{stage}: {err}"))
-    };
-    let timed_out = || CallerError("TIMEOUTERROR", "process metadata timed out".into());
-    let (mut reader, writer) = UnixStream::pair().map_err(unavailable("pair"))?;
+    let (reader, writer) = UnixStream::pair().map_err(unavailable("pair"))?;
     reader
         .set_nonblocking(true)
         .map_err(unavailable("nonblocking"))?;
     let stderr = writer.try_clone().map_err(unavailable("dup"))?;
-    let mut child = ChildGuard(
+    let mut child = BoundedChild::spawn(|| {
         agiw_posix_sys::subprocess::spawn_closed(
             Command::new(&args[0])
                 .args(&args[1..])
@@ -273,15 +281,40 @@ fn bounded_command(
                 .stderr(OwnedFd::from(stderr))
                 .process_group(0),
         )
-        .map_err(|err| match err.raw_os_error() {
-            Some(_) => {
-                let error = os_error(&err, Some(repr(&args[0])), None);
-                CallerError(error.code(), error.text())
-            }
-            None => unavailable("spawn")(err),
-        })?,
+    })
+    .map_err(|err| match err.raw_os_error() {
+        Some(_) => {
+            let error = os_error(&err, Some(repr(&args[0])), None);
+            CallerError(error.code(), error.text())
+        }
+        None => unavailable("spawn")(err),
+    })?;
+    let result = read_metadata(
+        &child,
+        reader,
+        Duration::from_secs_f64(timeout),
+        limit,
+        ok_codes,
     );
-    let timeout = Duration::from_secs_f64(timeout);
+    if result.is_err() {
+        drop(agiw_posix_sys::kill(
+            -(child.id() as i32),
+            agiw_posix_sys::SIGKILL,
+        ));
+    } else {
+        child.wait().map_err(unavailable("wait"))?;
+    }
+    result
+}
+
+fn read_metadata(
+    child: &std::process::Child,
+    mut reader: UnixStream,
+    timeout: Duration,
+    limit: usize,
+    ok_codes: &[i32],
+) -> Result<String, CallerError> {
+    let timed_out = || CallerError("TIMEOUTERROR", "process metadata timed out".into());
     let started = Instant::now();
     let remaining = || {
         timeout
@@ -314,8 +347,8 @@ fn bounded_command(
     }
     loop {
         let wait = remaining()?;
-        if let Some(status) = child.0.try_wait().map_err(unavailable("poll"))? {
-            if !status.code().is_some_and(|code| ok_codes.contains(&code)) {
+        if let Some(status) = agiw_posix_sys::peek_exit_code(child).map_err(unavailable("poll"))? {
+            if !ok_codes.contains(&status) {
                 return Err(CallerError(
                     "OSERROR",
                     "process metadata unavailable".into(),
@@ -595,7 +628,7 @@ mod tests {
     #[test]
     // telemetry.py: def _listener_executable(pid: int) -> str | None
     fn executable_lookup_ignores_the_fixture_command_name() {
-        let child = ChildGuard(
+        let child = crate::process::ChildGuard(
             Command::new("/bin/sleep")
                 .arg0("fixture")
                 .arg("5")

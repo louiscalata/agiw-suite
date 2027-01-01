@@ -47,6 +47,8 @@ class PendingRevocationTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.store = MemoryTrust()
+        self.store.unreadable = set()
+        self.store.quarantined = []
         with (
             mock.patch.object(pl, "load_identity", return_value=LOCAL),
             mock.patch.object(pl, "load_control_token", return_value="a" * 64),
@@ -82,7 +84,7 @@ class PendingRevocationTests(unittest.TestCase):
         self.assertEqual(result, (200, {"waiting": True}))
         return self.link._inbound[node]
 
-    def accept(self, during=None, ack=None):
+    def accept(self, during=None, ack=None, confirm=KEYS["inviterConfirm"]):
         spake = mock.Mock(public=7)
         spake.finish.return_value = dict(KEYS)
 
@@ -94,7 +96,7 @@ class PendingRevocationTests(unittest.TestCase):
             if during:
                 during(phase)
             if phase == "start":
-                return 200, {}, pl.canonical({"y": "mocked", "attempt": "f" * 32, "confirm": KEYS["inviterConfirm"]})
+                return 200, {}, pl.canonical({"y": "mocked", "attempt": "f" * 32, "confirm": confirm})
             self.assertEqual(phase, "finish")
             return 200, {}, pl.canonical({"ack": KEYS["finishAck"] if ack is None else ack})
 
@@ -103,6 +105,69 @@ class PendingRevocationTests(unittest.TestCase):
 
     def assert_no_trust(self):
         self.assertNotIn(REMOTE, self.link.trusted())
+
+    def test_conflict_precedes_pin_exchange_even_with_stale_cache(self):
+        self.link._trusted_cache = (pl.time.monotonic(), {})
+        self.notify()
+        with mock.patch.object(pl, "Spake") as spake, mock.patch.object(pl, "_http") as send:
+            with self.assertRaisesRegex(PermissionError, "unpair"):
+                self.link.accept("pc", "123456")
+            spake.assert_not_called()
+            send.assert_not_called()
+        self.assertEqual(self.store.load()[REMOTE]["key"], b"o" * 32)
+        self.assertEqual(self.link.unpair(REMOTE), {"unpaired": REMOTE})
+
+    def test_failed_notify_retires_pin(self):
+        self.link.unpair(REMOTE)
+        for error in (TimeoutError("offline"), ConnectionError("reset"), None):
+            with (
+                self.subTest(error=error),
+                mock.patch.object(pl, "_http", side_effect=error, return_value=(403, {}, b"")),
+            ):
+                with self.assertRaises(OSError):
+                    self.link.invite(REMOTE)
+                self.assertEqual(self.link.snapshot()["invitesShowingPin"], [])
+
+    def test_non_ascii_confirm_rejected_on_finish_and_retry(self):
+        body = self.outbound()
+        self.assertEqual(self.link.on_finish({**body, "confirm": "é"})[0], 403)
+        self.outbound()
+        self.assertEqual(self.link.on_finish(body)[0], 200)
+        self.assertEqual(self.link.on_finish({**body, "confirm": "é"})[0], 403)
+
+    def test_non_ascii_inviter_confirmation_and_ack_do_not_pin(self):
+        self.link.unpair(REMOTE)
+        self.notify()
+        with self.assertRaisesRegex(PermissionError, "wrong PIN"):
+            self.accept(confirm="é")
+        with self.assertRaisesRegex(PermissionError, "not authentic"):
+            self.accept(ack="é")
+        self.assert_no_trust()
+
+    def test_non_ascii_signature_and_proof_are_mismatches(self):
+        handler = pl.LinkHandler.__new__(pl.LinkHandler)
+        handler.server = mock.Mock(link=self.link)
+        handler.connection = mock.Mock()
+        handler.connection.getsockname.return_value = ("192.0.2.2", 8768)
+        handler._send = mock.Mock()
+        handler.headers = {
+            "X-Agiw-Node": REMOTE,
+            "X-Agiw-Ts": str(pl.time.time()),
+            "X-Agiw-Nonce": "a" * 32,
+            "X-Agiw-Sig": "é",
+        }
+        with self.subTest("signature"):
+            handler._status()
+            handler._send.assert_called_once_with(403)
+        handler.path, handler.command = "/control/peers", "GET"
+        handler.client_address = ("127.0.0.1", 0)
+        token = "a" * 64
+        ns = self.link.new_control_challenge("b" * 32, token)
+        handler.headers = {"X-Agiw-Control-Nonce": ns, "X-Agiw-Control-Proof": "é"}
+        handler._send.reset_mock()
+        with mock.patch.object(self.link, "current_control_token", return_value=token):
+            handler.do_GET()
+        handler._send.assert_called_once_with(404)
 
     def test_pending_outbound_exact_revocation_witness(self):
         body = self.outbound()
@@ -116,6 +181,18 @@ class PendingRevocationTests(unittest.TestCase):
         self.assert_no_trust()
         self.assertEqual(self.link._completed, {})
 
+    def accept_during_pairing(self, during=None, ack=None):
+        # Another pairing lands after the initial conflict check.
+        prior = self.store.pins.pop(REMOTE)
+
+        def exchange(phase):
+            if phase == "start":
+                self.store.pins[REMOTE] = prior
+            if during:
+                during(phase)
+
+        return self.accept(exchange, ack)
+
     def test_captured_accept_exact_revocation_witness(self):
         self.notify()
 
@@ -126,7 +203,7 @@ class PendingRevocationTests(unittest.TestCase):
 
         with mock.patch.object(self.store, "pin", wraps=self.store.pin) as pin:
             with self.assertRaisesRegex(PermissionError, "revoked"):
-                self.accept(revoke)
+                self.accept_during_pairing(revoke)
             pin.assert_not_called()
         self.assert_no_trust()
         self.assertNotIn(REMOTE, self.link._inbound)
@@ -139,7 +216,7 @@ class PendingRevocationTests(unittest.TestCase):
                 self.link.unpair(REMOTE)
 
         with self.assertRaisesRegex(PermissionError, "revoked"):
-            self.accept(revoke)
+            self.accept_during_pairing(revoke)
         self.assert_no_trust()
 
     def test_accept_checks_identity_at_locked_save_boundary(self):
@@ -147,11 +224,12 @@ class PendingRevocationTests(unittest.TestCase):
         lock = BoundaryLock(before=lambda: self.link.unpair(REMOTE))
         with mock.patch.object(self.link, "_lock", lock):
             with self.assertRaisesRegex(PermissionError, "revoked"):
-                self.accept()
+                self.accept_during_pairing()
         self.assertTrue(lock.fired)
         self.assert_no_trust()
 
     def test_accept_save_before_overlapping_unpair_is_ordered(self):
+        self.store.remove(REMOTE)
         self.notify()
         events = []
         original_pin, original_remove = self.store.pin, self.store.remove
@@ -186,7 +264,7 @@ class PendingRevocationTests(unittest.TestCase):
                 self.notify()
 
         with self.assertRaisesRegex(PermissionError, "revoked"):
-            self.accept(replace)
+            self.accept_during_pairing(replace)
         self.assertIsNot(self.link._inbound[REMOTE], pending)
         self.assert_no_trust()
         self.assertEqual(self.accept(), {"paired": True, "peer": "pc"})
@@ -200,7 +278,7 @@ class PendingRevocationTests(unittest.TestCase):
                 self.notify(invite="a" * 32)
 
         with self.assertRaisesRegex(PermissionError, "revoked"):
-            self.accept(replace)
+            self.accept_during_pairing(replace)
         self.assertEqual(self.link.trusted()[REMOTE]["key"], b"o" * 32)
         self.assertEqual(self.link._inbound[REMOTE]["invite"], "a" * 32)
 
@@ -212,13 +290,13 @@ class PendingRevocationTests(unittest.TestCase):
                 self.link.clock = lambda: 1000.0
 
         with self.assertRaisesRegex(PermissionError, "expired"):
-            self.accept(expire)
+            self.accept_during_pairing(expire)
         self.assertEqual(self.link.trusted()[REMOTE]["key"], b"o" * 32)
 
     def test_forged_ack_never_saves_trust(self):
         self.notify()
         with self.assertRaisesRegex(PermissionError, "not authentic"):
-            self.accept(ack="0" * 64)
+            self.accept_during_pairing(ack="0" * 64)
         self.assertEqual(self.link.trusted()[REMOTE]["key"], b"o" * 32)
 
     def test_fresh_inbound_pairing_after_unpair_succeeds(self):

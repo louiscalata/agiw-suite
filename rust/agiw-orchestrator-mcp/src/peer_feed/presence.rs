@@ -122,6 +122,56 @@ fn registry_part(part: &str, tag: bool) -> bool {
         })
 }
 
+#[derive(Default)]
+pub(crate) struct PublicIds {
+    sources: HashMap<String, String>,
+    pub(crate) collision: bool,
+}
+
+impl PublicIds {
+    pub(crate) fn project(&mut self, source: &Value) -> Option<String> {
+        self.record(source, public_id(source)?)
+    }
+
+    pub(crate) fn read(&mut self, source: &Value) -> Option<String> {
+        self.record(source, published_id(source)?)
+    }
+
+    fn record(&mut self, source: &Value, name: String) -> Option<String> {
+        let raw = string(source)?;
+        self.collision |= self
+            .sources
+            .entry(name.clone())
+            .or_insert_with(|| raw.to_owned())
+            != raw;
+        Some(name)
+    }
+}
+
+pub(crate) fn published_id(value: &Value) -> Option<String> {
+    if strip(string(value)?).is_empty() {
+        return None;
+    }
+    served_model(value)
+}
+
+pub(crate) fn has_path_separator(raw: &PyStr) -> bool {
+    ["/", "\\", "%2f", "%2F", "%5c", "%5C"]
+        .iter()
+        .any(|part| raw.contains(*part))
+}
+
+pub(crate) fn served_model(value: &Value) -> Option<String> {
+    let raw = string(value)?;
+    if !text_isprintable(raw) {
+        return None;
+    }
+    if value.as_pystr().is_some_and(has_path_separator) {
+        return public_id(value);
+    }
+    Some(json::text::take(raw, 120))
+}
+
 // peer_feed.py: def public_id(value)
 pub fn public_id(value: &Value) -> Option<String> {
     let raw = string(value)?;
@@ -319,7 +369,8 @@ fn sampled_at(snapshot: &Value) -> FeedResult<f64> {
     if !snapshot.truthy() {
         return Err(FeedError::new("ValueError", "no snapshot yet"));
     }
-    let value = inference_stats::required(snapshot, "sampledAt").map_err(row_error)?;
+    let sampled = inference_stats::required(snapshot, "sampledAt").map_err(row_error)?;
+    let value = snapshot.get("fullSampledAt").unwrap_or(sampled);
     let seconds = match value {
         Float(n) => *n,
         Bool(b) => f64::from(*b),
@@ -493,7 +544,7 @@ fn aliases(group: &[&Value], model_id: &str) -> FeedResult<Value> {
 }
 
 // peer_feed.py: def mac_presence(snapshot, host_name, *, version=None, dashboard_port=None)
-fn model(key: &PyStr, group: &[&Value], known: bool) -> FeedResult<Value> {
+fn model(key: &PyStr, group: &[&Value], known: bool, ids: &mut PublicIds) -> FeedResult<Value> {
     let row = group
         .iter()
         .copied()
@@ -505,9 +556,9 @@ fn model(key: &PyStr, group: &[&Value], known: bool) -> FeedResult<Value> {
     let id = group
         .iter()
         .all(|r| cli_row(r))
-        .then(|| public_id(&Value::string(key)))
+        .then(|| ids.project(&Value::string(key)))
         .flatten()
-        .or_else(|| public_id(field(row, "id")))
+        .or_else(|| ids.project(field(row, "id")))
         .expect("validated model id");
     let loaded: Vec<_> = group
         .iter()
@@ -620,8 +671,9 @@ pub fn mac_presence_values(
     check_inventory(snapshot, known, &sources)?;
     let rows = local_rows(snapshot)?;
     let mut models = Vec::new();
+    let mut ids = PublicIds::default();
     for (key, group) in model_groups(&rows)? {
-        models.push(model(key, &group, known)?);
+        models.push(model(key, &group, known, &mut ids)?);
     }
     let total = models.len();
     let loaded = |m: &Value| string(field(m, "loadedState")) == Some("loaded");
@@ -670,7 +722,13 @@ pub fn mac_presence_values(
     if inventory_complete {
         doc.set("modelsTotal", Value::integer(total as i128));
     }
-    doc.set("loadedListComplete", Bool(loaded_complete));
+    if ids.collision {
+        doc.set("modelsComplete", Bool(false));
+    }
+    doc.set(
+        "loadedListComplete",
+        Bool(loaded_complete && !ids.collision),
+    );
     doc.set("gpus", mac_gpus(field(snapshot, "macGpu"))?);
     doc.set(
         "memory",
@@ -719,10 +777,10 @@ pub(super) fn slice_error(value: &Value, end: usize) -> FeedError {
 
 // peer_feed.py: def _projection_keeps(doc)
 fn projection_exception(error: crate::peer_link::Error) -> FeedError {
-    let class = if error.code == "KEYERROR" {
-        "KeyError"
-    } else {
-        "TypeError"
+    let class = match error.code {
+        "KEYERROR" => "KeyError",
+        "VALUEERROR" => "ValueError",
+        _ => "TypeError",
     };
     FeedError::new(class, error.message)
 }
@@ -756,10 +814,7 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
             ("", "observedAt") | ("model ", "loadedState") => {
                 !matches!(value, Float(n) if n.is_nan())
             }
-            ("model ", "id") => match value {
-                Array(ids) => ids.len() <= 256,
-                _ => value.as_pystr().is_some_and(|s| s.len() <= 256),
-            },
+            ("model ", "id") => published_id(value).as_deref() == value.as_str(),
             ("model ", "slotsBusy" | "slotsTotal") => {
                 finite_number(value)
                     && crate::mem_guard_common::number(Some(value)).is_some_and(|n| n >= 0.0)
@@ -780,7 +835,7 @@ fn same(row: &Value, place: &str, keys: &[&str]) -> FeedResult<()> {
 // peer_feed.py: def _projection_keeps(doc)
 pub fn projection_keeps(doc: &Value) -> FeedResult<()> {
     let required = |key| inference_stats::required(doc, key).map_err(row_error);
-    crate::peer_link::project_status(doc).map_err(projection_exception)?;
+    let projected = crate::peer_link::project_status(doc).map_err(projection_exception)?;
     let bad_rows = || FeedError::new("ValueError", "presence rows fail the link projection");
     let models: &[Value] = match required("models")? {
         Array(items) => items,
@@ -800,7 +855,7 @@ pub fn projection_keeps(doc: &Value) -> FeedResult<()> {
             "observedUnix",
         ],
     )?;
-    if models.len() > MAX_MODELS {
+    if !matches!(projected.get("models"), Some(Array(rows)) if rows.len() == models.len()) {
         return Err(bad_rows());
     }
     let gpus: &[Value] = match required("gpus")? {

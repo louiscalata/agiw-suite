@@ -14,8 +14,9 @@ use crate::suite_lanes_local::{self, clean, collect_local_lanes_for, ProbeContex
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Integer, Null, Object, String as Text};
@@ -38,6 +39,7 @@ pub const DEFAULT_TIERS: [&str; 4] = [
     "Codex / free pool / Gemini Neon",
     "Mythos / Astra (only if needed)",
 ];
+const MAX_ROUTE_BYTES: u64 = 64 * 1024;
 const MODULE_FRAMES: usize = 1;
 const MAIN_FRAMES: usize = MODULE_FRAMES + 1;
 const TIMEOUT: Duration = Duration::from_millis(2500);
@@ -491,7 +493,11 @@ fn route(raw: &[u8]) -> Option<Value> {
 }
 
 type Receiver = mpsc::Receiver<Outcome<Collection>>;
-static COLLECTING: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+struct CollectSlot {
+    key: (PathBuf, usize),
+    cancel: Arc<AtomicBool>,
+}
+static COLLECTING: Mutex<Vec<CollectSlot>> = Mutex::new(Vec::new());
 
 struct Collecting((PathBuf, usize));
 
@@ -501,7 +507,19 @@ impl Drop for Collecting {
         COLLECTING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|key| key != &self.0);
+            .retain(|slot| slot.key != self.0);
+    }
+}
+
+fn cancel_collector(home: &Path, index: usize) {
+    if let Some(slot) = COLLECTING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|slot| slot.key.0 == home && slot.key.1 == index)
+    {
+        slot.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -515,17 +533,23 @@ fn run_collector(
 ) -> Outcome<Option<Receiver>> {
     let key = (home.to_owned(), index);
     let mut active = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
-    if active.contains(&key) {
+    if active.iter().any(|slot| slot.key == key) {
         return Ok(None);
     }
-    active.push(key.clone());
+    let cancel = Arc::new(AtomicBool::new(false));
+    active.push(CollectSlot {
+        key: key.clone(),
+        cancel: cancel.clone(),
+    });
     drop(active);
     let slot = Collecting(key);
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name(format!("suite-lane-{index}"))
         .spawn(move || {
+            frontier::install_collect_cancel(cancel);
             let result = collector(now, &config);
+            frontier::clear_collect_cancel();
             drop(slot);
             let _ = tx.send(result);
         })
@@ -610,6 +634,7 @@ fn collect_with_frames(
             }
             Ok(Err(e)) => errors.push(collector_errors(id, &e, home)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                cancel_collector(home, if id == "claude-code" { 0 } else { 1 });
                 const REASON: &str = "collector timed out";
                 errors.push(error_row(id, REASON));
                 let reason = PyStr::from(REASON);
@@ -670,18 +695,15 @@ fn collect_with_frames(
     });
     let ledger = match route_path(config, home) {
         Ok(path) => File::open(path).ok(),
-        Err(e) if e.class == "UnicodeEncodeError" => None,
+        Err(e) if e.class == "UnicodeEncodeError" => {
+            errors.push(error_row(
+                "routes",
+                "UnicodeEncodeError: cannot encode route ledger path",
+            ));
+            None
+        }
         Err(e) => return Err(e),
     };
-    if let Some(file) = ledger {
-        for raw in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-            if let Some(row) = route(&raw) {
-                routes.push(row);
-            } else {
-                errors.push(error_row("routes", "ValueError: invalid route row"));
-            }
-        }
-    }
     let empty = json::PyStr::new();
     routes.sort_by(|a, b| {
         get(b, "at")
@@ -690,6 +712,43 @@ fn collect_with_frames(
             .cmp(get(a, "at").as_pystr().unwrap_or(&empty))
     });
     routes.truncate(50);
+    if let Some(file) = ledger {
+        let mut stream = BufReader::new(file);
+        let mut raw = Vec::new();
+        let mut invalid = 0;
+        loop {
+            raw.clear();
+            let mut line = stream.by_ref().take(MAX_ROUTE_BYTES + 1);
+            let Ok(1..) = line.read_until(b'\n', &mut raw) else {
+                break;
+            };
+            if raw.len() as u64 > MAX_ROUTE_BYTES && !raw.ends_with(b"\n") {
+                invalid += 1;
+                if stream.skip_until(b'\n').is_err() {
+                    break;
+                }
+                continue;
+            }
+            let Some(row) = route(&raw) else {
+                invalid += 1;
+                continue;
+            };
+            // Insert after ties to preserve ledger order.
+            let at = get(&row, "at").as_pystr().unwrap_or(&empty);
+            let index = routes.partition_point(|r| get(r, "at").as_pystr().unwrap_or(&empty) >= at);
+            if index < 50 {
+                routes.insert(index, row);
+                routes.truncate(50);
+            }
+        }
+        if invalid > 0 {
+            let mut error = error_row("routes", "ValueError: invalid route row");
+            if invalid > 1 {
+                error.set("count", num(invalid));
+            }
+            errors.push(error);
+        }
+    }
     let pipeline = Value::object(vec![
         ("order", Array(order)),
         ("tier_labels", tier_labels(config_pipeline)),

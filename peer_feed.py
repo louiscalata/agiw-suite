@@ -15,7 +15,6 @@ peerLink is turned on.
 from __future__ import annotations
 
 import errno
-import hmac
 import json
 import math
 import os
@@ -28,16 +27,19 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
 import peer_link
-from machine_state import PEER_FUTURE_SKEW
+from machine_state import PEER_FRESH_SECONDS as FRESH_SECONDS
+from machine_state import PEER_FUTURE_SKEW, slot_current
 from machine_state import utc_iso_milliseconds as _iso
+from peer_link import MODEL_FILE_SUFFIXES as MODEL_FILE_SUFFIXES
+from peer_link import _final_name as _final_name
+from peer_link import _strip_model_suffix as _strip_model_suffix
+from peer_link import public_id as public_id
 
 SHARE_STATUS = Path("/Volumes/SharedChami/llm-lab/status")
-FRESH_SECONDS = 30.0
 MAX_FILE = 65536
 SHARE_READ_DEADLINE = 1.5
 CONTROL_DEADLINE = 1.0
@@ -67,21 +69,6 @@ _TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 _NONCE = re.compile(r"[0-9a-f]{32}\Z")
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-# Model-file names that make an identifier a path (D4); such an id is published as its bare final name.
-MODEL_FILE_SUFFIXES = (
-    ".gguf",
-    ".safetensors",
-    ".bin",
-    ".mlx",
-    ".npz",
-    ".pt",
-    ".pth",
-    ".ckpt",
-    ".onnx",
-    ".mlmodel",
-    ".mlpackage",
-)
-_REGISTRY_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@:+-]{0,119}\Z")
 # Leftover temp files of this host's own presence writes (a dropped share or a killed process) older than this
 # are swept before the next write, so they never crowd the PC reader's bounded folder scan.
 TEMP_SWEEP_AGE = 300.0
@@ -124,26 +111,40 @@ def _text(value: Any, limit: int) -> str | None:
     return value[:limit] if isinstance(value, str) and value.isprintable() else None
 
 
+def _health(doc, platform):
+    health = doc.get("health")
+    if health in ("ok", "degraded", "down") or (platform == "windows" and health == "unknown"):
+        return health
+    return None
+
+
 def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict[str, Any]:
     if not isinstance(doc, dict) or type(doc.get("schemaVersion")) is not int or doc["schemaVersion"] != 1:
         raise ValueError("status document invalid")
     raw_models = doc.get("models")
-    valid_models, seen = [], set()
+    ids = peer_link.PublicIds()
+    rows = []
     for model in (raw_models if isinstance(raw_models, list) else [])[: peer_link.MAX_MODELS]:
-        if (
-            not isinstance(model, dict)
-            or not isinstance(model.get("id"), str)
-            or not model["id"].strip()
-            or model.get("loadedState") not in LOADED_STATES
+        if isinstance(model, dict) and model.get("loadedState") in LOADED_STATES:
+            name = ids.project(model.get("id"), published=True)
+            if name is not None:
+                rows.append(dict(model, id=name))
+    # Distinct lanes can report the same model. Ambiguous rows cannot establish a state.
+    lanes = not ids.collision and doc.get("modelsComplete") is not False and doc.get("loadedListComplete") is not False
+    seen = {}
+    for model in rows:
+        lane = _text(model.get("lane"), 64) if lanes else None
+        key = (model["id"], lane or None)
+        previous = seen.setdefault(key, model)
+        if previous and (
+            previous["loadedState"] != model["loadedState"]
+            or _text(previous.get("activity"), 64) != _text(model.get("activity"), 64)
         ):
-            continue
-        model_id = model["id"][:256]
-        if model_id in seen:
-            continue
-        seen.add(model_id)
-        valid_models.append(model)
+            seen[key] = None
+    valid_models = [row for row in seen.values() if row is not None]
     complete = (
-        doc.get("modelsComplete") is not False
+        doc.get("modelsComplete", doc.get("kind") == "agiw-peer") is True
+        and not ids.collision
         and isinstance(raw_models, list)
         and len(raw_models) <= peer_link.MAX_MODELS
         and len(valid_models) == len(raw_models)
@@ -161,8 +162,15 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
     for model in doc["models"][: peer_link.MAX_MODELS]:
         row = {"id": str(model["id"])[:256], "loadedState": model["loadedState"]}
         for key in ("activity", "lane", "servedModel"):
-            if _text(model.get(key), 64) is not None:
-                row[key] = _text(model[key], 64)
+            value = peer_link.served_model(model.get(key)) if key == "servedModel" else model.get(key)
+            if _text(value, 64) is not None:
+                row[key] = _text(value, 64)
+        if not slot_current(model, now):
+            row["activity"] = "unknown"
+            models.append(row)
+            continue
+        if "slotObservedUnix" in model:
+            row["slotObservedUnix"] = model["slotObservedUnix"]
         for key in ("slotsBusy", "slotsTotal"):
             if _number(model.get(key), 0, 256) is not None and isinstance(model[key], int):
                 row[key] = model[key]
@@ -190,7 +198,7 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
     return {
         "via": via,
         "host": _text(doc.get("host"), 63) or "",
-        "health": doc.get("health") if doc.get("health") in ("ok", "degraded", "down") else None,
+        "health": _health(doc, platform),
         "observedAt": doc["observedAt"],
         "ageSeconds": round(max(0.0, age), 1),
         "models": models,
@@ -321,7 +329,7 @@ def summarize_document(doc: Any, via: str, now: float, *, platform: str | None =
             result = _feed_failure(actual, identity, "stale", round(age, 1))
             result["source"]["observedAt"] = canonical["observedAt"]
             return result
-        if doc.get("health") not in ("ok", "degraded", "down"):
+        if _health(doc, actual) is None:
             raise FeedUnavailable("schema_invalid")
         summary = _summary(canonical, via, now, actual)
         # Only the PC has an accepted share-reported health source. Other platforms
@@ -686,7 +694,7 @@ def _control_get(state_dir: Path, port: int, path: str, deadline: float = CONTRO
     if (
         not isinstance(ns, str)
         or not _NONCE.match(ns)
-        or not hmac.compare_digest(str(hello.get("proof", "")), peer_link.control_server_proof(token, nc, ns))
+        or not peer_link._matches_digest(str(hello.get("proof", "")), peer_link.control_server_proof(token, nc, ns))
     ):
         raise LinkUnavailable("the process on the peer-link port did not prove it is your peer link; nothing was sent")
     status, _h, body = peer_link._http(
@@ -981,93 +989,6 @@ def windows_feed(now: float) -> tuple[dict | None, dict]:
     }
 
 
-def _strip_model_suffix(name: str) -> str:
-    """The name before its first model-file extension, wherever it sits: "q.gguf" and "q.gguf.part" both give "q"
-    (a download in progress keeps the extension in the middle). Extensions are matched as whole dot-separated
-    pieces, so "qwen3.8-27b" or "model.bin-v2" are left as they are."""
-    pieces = name.split(".")
-    for index in range(1, len(pieces)):
-        if "." + pieces[index].lower() in MODEL_FILE_SUFFIXES:
-            return ".".join(pieces[:index])
-    return name
-
-
-# First folders of a path, never of a registry id. Under a home folder the next name is an account name.
-_HOME_ROOTS = ("users", "home")
-_SYSTEM_ROOTS = _HOME_ROOTS + (
-    "private",
-    "var",
-    "tmp",
-    "volumes",
-    "opt",
-    "usr",
-    "etc",
-    "library",
-    "system",
-    "applications",
-    "root",
-    "mnt",
-)
-
-
-_TAG_ID = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$")
-_URI_SCHEMES = frozenset({"file", "http", "https", "ftp", "sftp", "s3", "gs", "hf", "smb", "afp", "nfs", "data"})
-
-
-def _final_name(text: str) -> str | None:
-    """The last usable part of a path-shaped value, cut before a model-file extension; None for account names."""
-    parts = re.split(r"[/\\:]", text)
-    index = next((i for i in range(len(parts) - 1, -1, -1) if parts[i] not in ("", ".", "..")), None)
-    if index is None or (index > 0 and parts[index - 1].lower() in _HOME_ROOTS) or parts[index].startswith("~"):
-        return None
-    name = _strip_model_suffix(parts[index]).strip()
-    return name[:120] if name and name not in (".", "..") and "%" not in name else None
-
-
-def public_id(value: Any) -> str | None:
-    """A model identifier fit to publish on the share. A registry-style id (one name, or publisher/model with at
-    most one "/", safe characters, no model-file extension in any part, a first part that is not a home or system
-    folder such as Users, home, private or var) is published as it is. Anything path-shaped (absolute, Windows or
-    URI-like, more than one "/", an empty, "." or ".." part, a part holding a model-file extension such as .gguf,
-    even mid-name as in .gguf.part, or a home or system first folder) is published only as its final name cut
-    before that extension; a final name that is an account name (the one right after Users or home, or ~name)
-    or no usable final name drops the value. A two-part relative path shaped like publisher/model (alice/models)
-    cannot be told from a registry id and is published as it is."""
-    if not isinstance(value, str) or not value.isprintable():
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if "%" in text:
-        # Percent-encoded separators ('file:%2FUsers%2Falice%2F...') are judged by what they decode to, and an id
-        # with any '%' (even a malformed escape) is never a registry id: only a safe final name is published.
-        decoded = urllib.parse.unquote(text)
-        return _final_name(decoded) if decoded.isprintable() else None
-    if ":" in text and (not _TAG_ID.match(text) or text.split(":", 1)[0].split("/")[-1].lower() in _URI_SCHEMES):
-        # URI schemes and other colon forms; only (publisher/)name:tag ids pass on to the registry rules below
-        return _final_name(text)
-    unified = text.replace("\\", "/")
-    parts = unified.split("/")
-    path_shaped = (
-        "\\" in text
-        or ":/" in unified
-        or unified.startswith(("/", "~"))
-        or len(parts) > 2
-        or any(not part or part in (".", "..") or _strip_model_suffix(part) != part for part in parts)
-        or (
-            len(parts) == 2
-            and (parts[0].lower() in _SYSTEM_ROOTS or not all(_REGISTRY_PART.match(part) for part in parts))
-        )
-    )
-    if not path_shaped:
-        return text[:120]
-    index = next((i for i in range(len(parts) - 1, -1, -1) if parts[i] not in ("", ".", "..")), None)
-    if index is None or (index > 0 and parts[index - 1].lower() in _HOME_ROOTS) or parts[index].startswith("~"):
-        return None
-    name = _strip_model_suffix(parts[index]).strip()
-    return name[:120] if name and name not in (".", "..") else None
-
-
 def host_id() -> str:
     """This Mac's presence name: the short host name in lower case (the PC's probes.host_id rule)."""
     name = socket.gethostname().split(".")[0].lower()
@@ -1131,7 +1052,8 @@ def mac_presence(
     rather than published as a complete count."""
     if not snapshot:
         raise ValueError("no snapshot yet")
-    sampled = float(snapshot["sampledAt"])
+    sampled = snapshot["sampledAt"]
+    sampled = float(snapshot.get("fullSampledAt", sampled))
     if not math.isfinite(sampled):
         raise ValueError("snapshot time is not a number")
     sources = {s.get("id"): s for s in snapshot.get("sources") or [] if isinstance(s, dict)}
@@ -1167,9 +1089,14 @@ def mac_presence(
         key = row.get("modelKey")
         groups.setdefault(key if isinstance(key, str) and key else row["id"], []).append(row)
     models = []
+    ids = peer_link.PublicIds()
+
+    def project(source):
+        return ids.record(source, public_id(source))
+
     for key, group in groups.items():
         row = next((item for item in group if item.get("id") == key or item.get("source") == "lmstudio-api"), group[0])
-        model_id = (public_id(key) if all(item.get("source") == "lms-ps" for item in group) else None) or public_id(
+        model_id = (project(key) if all(item.get("source") == "lms-ps" for item in group) else None) or project(
             row["id"]
         )
         loaded = [item for item in group if item.get("loaded") is True]
@@ -1240,6 +1167,7 @@ def mac_presence(
     )
     loaded_complete = (
         len(models) == len(groups)
+        and not ids.collision
         and all(type(row.get("loaded")) is bool and row.get("inventoryComplete") is not False for row in mac_rows)
         and (states.get("lms-ps") == "live" or inventory_complete)
         and sum(model["loadedState"] == "loaded" for model in models) <= peer_link.MAX_MODELS
@@ -1264,6 +1192,7 @@ def mac_presence(
         "health": "ok" if known else "degraded",
         "models": models,
         **({"modelsTotal": models_total} if inventory_complete else {}),
+        **({"modelsComplete": False} if ids.collision else {}),
         "loadedListComplete": loaded_complete,
         "gpus": _mac_gpus(snapshot.get("macGpu")),
         "memory": {
@@ -1558,10 +1487,15 @@ class PresencePublisher:
                 return False
             if self._closed:
                 return False
-            self._pending = snapshot
             if self._thread is None:
-                self._thread = threading.Thread(target=self._run, name="agiw-presence", daemon=True)
-                self._thread.start()
+                try:
+                    worker = threading.Thread(target=self._run, name="agiw-presence", daemon=True)
+                    worker.start()
+                except (RuntimeError, OSError):
+                    self._failure = ("unavailable", "presence worker could not start")
+                    raise
+                self._thread = worker
+            self._pending = snapshot
             self._cond.notify_all()
         return True
 

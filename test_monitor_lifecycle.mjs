@@ -56,16 +56,19 @@ test('the Map links to Suite only when the observer serves the page', () => {
   assert.match(html, /<a href="\/suite" id="suiteNav" hidden>/);
 });
 
-test('a feed failure retains fresh endpoint facts and reports the unavailable feed', () => {
+test('a failed feed keeps model identity but withdraws current map and inspector readings', () => {
   const map = documentAt(Date.now()), h = harness(map);
   vm.runInContext("selected = 'mac:lmstudio'; show(current.nodes[0]);", h.context);
   h.publish(map, {code: 'request_failed'});
   const node = vm.runInContext('current.nodes[0]', h.context);
-  assert.equal(node.health, 'ok');
-  assert.equal(node.generationTokensPerSecond, 80);
-  assert.equal(node.factState, 'endpoint answering', 'transport failure does not change a fact expiry');
+  assert.equal(node.health, 'not_measured');
+  assert.equal(node.generationTokensPerSecond, null);
+  assert.equal(node.factState, 'stale');
   assert.equal(node.modelId, 'qwen');
-  assert.equal(h.elements.detailFacts.children.some(item => String(item.textContent).includes('80')), true);
+  assert.equal(vm.runInContext('current.fleetState.facts[0].state', h.context), 'stale');
+  assert.equal(h.elements.detailFacts.children.some(item => item.textContent === 'endpoint answering'), false);
+  assert.equal(h.elements.detailFacts.children.some(item => item.textContent === 'Last reported model'), true);
+  assert.equal(map.fleetState.facts[0].state, 'endpoint answering');
   assert.equal(h.elements.tunnel.textContent, 'Monitor feed unavailable');
 });
 

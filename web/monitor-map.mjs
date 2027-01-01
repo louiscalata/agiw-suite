@@ -89,7 +89,8 @@ function paint(detail) {
     banner.textContent = demo ? `${DEMO_BANNER} Tabs below use a fictional map. The diagram uses the live feed.` : '';
   }
   const source = demo ? DEMO_MAP : detail?.map;
-  const monitors = mapMonitors(source, {feedUnavailable: demo ? false : detail?.feedUnavailable === true || !source});
+  const feedUnavailable = !demo && (detail?.feedUnavailable === true || !source);
+  const monitors = mapMonitors(source, {feedUnavailable});
   const active = monitors.some(item => item.id === window.__jaryoMapTab) ? window.__jaryoMapTab : 'all';
   window.__jaryoMapTab = active;
   paintTabs(host, monitors, active);
@@ -103,9 +104,11 @@ function paint(detail) {
   previous?.choiceCleanup?.();
   if (!sameMonitor) delete ledger.dataset.selectedStep;
   ledger.dataset.monitor = active;
-  ledger.replaceChildren(el('p', 'j-eyebrow', demo ? 'FICTIONAL MAP' : 'LIVE MAP'));
+  const heading = demo ? 'FICTIONAL MAP' : feedUnavailable ? 'DISCONNECTED'
+    : source.feedFresh === false ? 'STALE MAP' : 'LIVE MAP';
+  ledger.replaceChildren(el('p', 'j-eyebrow', heading));
   ledger.append(el('h2', 'j-board-title', active === 'all' ? 'All inference' : (visible[0]?.label || active)));
-  appendEvidence(ledger, mapEvidence(source, {feedUnavailable: demo ? false : detail?.feedUnavailable === true || !source, fictional: demo}));
+  appendEvidence(ledger, mapEvidence(source, {feedUnavailable, fictional: demo}));
   if (!visible.length) ledger.append(el('p', 'j-unavailable j-callout', '○ UNAVAILABLE · no map nodes in this sample'));
   const list = el('ul', 'j-steps');
   for (const node of visible) {

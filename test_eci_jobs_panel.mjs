@@ -27,7 +27,7 @@ const configured = {status:'ok', reason:null, owner:true, gate:'closed', active:
 test('unconfigured observer shows not configured, gate closed and no jobs', () => {
   const view = jobsView({http:200, data:unconfigured});
   assert.equal(view.message, 'Check jobs are not configured.');
-  assert.deepEqual(view.facts, [['Status','unknown'],['Gate','closed'],['Engine owner','no'],['Reason','Check jobs are not configured.'],['Active job','none recorded']]);
+  assert.deepEqual(view.facts, [['Status','unknown'],['Gate','closed'],['Engine owner','no'],['Reason','Check jobs are not configured.'],['Active job','unknown']]);
   assert.deepEqual(view.rows, []);
 });
 
@@ -40,6 +40,13 @@ test('configured status lists each job with target, model, sample set, state, at
   assert.deepEqual(view.rows[1], ['b'.repeat(32),'registry:pc:ornith','ornith-ai/ornith-1.5-9b','screening','finished','2','fc-fixture-1','unknown']);
   const running = jobsView({http:200, data:{...configured, active:'a'.repeat(32)}});
   assert.deepEqual(running.facts[4], ['Active job','a'.repeat(32)]);
+  assert.deepEqual(jobsView({http:200, data:configured}).facts[4], ['Active job','none recorded']);
+});
+
+test('an unreadable journal does not treat a null active job as none recorded', () => {
+  const view = jobsView({http:200, data:{status:'unknown', reason:'The job journal cannot be read.', owner:false, gate:'closed', jobs:[], active:null}});
+  assert.deepEqual(view.facts.at(-1), ['Active job','unknown']);
+  assert.notEqual(view.facts.at(-1)[1], 'none recorded');
 });
 
 test('a 404 from the Windows observer and any other failure stay unknown', () => {
@@ -114,7 +121,7 @@ test('the page reads /api/eci-jobs once with GET and offers no action', async ()
   const doc = fixtureDocument();
   const nodes = {tuningStatus:{textContent:''}, tuningEvidence:doc.createElement('main')};
   const requests = [];
-  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:() => {},
+  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:() => {}, clearTimeout() {},
     fetch:async (url, options) => {
       requests.push([url, options]);
       if (url === '/api/eci-jobs') return {ok:false, status:404, json:async () => ({})};
@@ -133,7 +140,7 @@ async function runPage(jobsFetch, dataset = {status:'configured'}) {
   const doc = fixtureDocument();
   const nodes = {tuningStatus:{textContent:''}, tuningEvidence:doc.createElement('main')};
   const timers = [];
-  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:(fn, ms) => { timers.push([fn, ms]); },
+  const context = {document:{...doc, getElementById:id => nodes[id]}, setTimeout:(fn, ms) => { timers.push([fn, ms]); }, clearTimeout() {},
     fetch:async url => url === '/api/eci-jobs' ? jobsFetch() : {ok:true, status:200, json:async () => ({dataset, policy:{origin:'saved', routes:{}}})}};
   vm.runInNewContext(source.replaceAll('export ', ''), context);
   const settle = async () => { for (let step = 0; step < 5; step++) await new Promise(setImmediate); };

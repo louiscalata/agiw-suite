@@ -16,6 +16,7 @@ fn fixtures(home: &Path) {
     let trusted = private.join("trusted");
     fs::create_dir_all(&trusted).expect("trusted");
     fs::create_dir(&shared).expect("shared");
+    fs::write(shared.join("trusted"), []).expect("not a directory");
     fs::set_permissions(&private, Permissions::from_mode(0o700)).expect("private mode");
     fs::set_permissions(&shared, Permissions::from_mode(0o750)).expect("shared mode");
     fs::write(home.join("file"), []).expect("regular file");
@@ -174,7 +175,7 @@ fn diagnostics() {
                     .map(|p| Value::string(p.to_str().expect("path")))
                     .collect(),
             ),
-            Value::integer(doctor::paired_count(&folder) as i128),
+            doctor::paired_count(&folder).map_or(Value::Null, |n| Value::integer(n as i128)),
             rows(doctor::check_state_dir(&folder, options, acl).unwrap()),
             rows(doctor::check_ports(tcp, udp, probe)),
             Value::integer(code.into()),

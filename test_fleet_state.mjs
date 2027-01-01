@@ -110,10 +110,13 @@ test('zero answering lanes never earn an up glyph from a host report or partial 
   for (const lanes of [[], [lane('unknown')], [lane('endpoint unavailable'), lane('unknown')]])
     assert.equal(fleetMachineCoverage(machine, lanes).glyph, '?');
   const mixed = fleetMachineCoverage(machine, [lane('endpoint unavailable'), lane('unknown')]);
-  assert.equal(mixed.text, '1 of 2 lanes endpoint unavailable');
+  assert.equal(mixed.text, '1 of 2 lanes endpoint unavailable · 1 lane pending');
   assert.match(mixed.detail, /1 lane endpoint unavailable/);
   assert.match(mixed.detail, /1 lane unobserved/);
-  assert.equal(fleetMachineCoverage(machine, [lane('endpoint answering'), lane('unknown')]).glyph, '■');
+  const answeringUnknown = fleetMachineCoverage(machine, [lane('endpoint answering'), lane('unknown')]);
+  assert.equal(answeringUnknown.glyph, '■');
+  assert.equal(answeringUnknown.text, '1 of 2 lanes answering · 1 lane pending');
+  assert.match(answeringUnknown.detail, /1 lane unobserved/);
 });
 
 test('an invalid registry stays visible with partial coverage and unknown zero', () => {
@@ -143,7 +146,8 @@ test('machine coverage distinguishes answered identity-unknown lanes from pendin
   const pending = {parentId: machine.id, state: 'unknown', ageSeconds: 1};
   assert.equal(fleetMachineCoverage(machine, [answered]).text, '1 lane answered · identity unknown');
   assert.equal(fleetMachineCoverage(machine, [answered, {...answered}]).text, '2 lanes answered · identity unknown');
-  assert.equal(fleetMachineCoverage(machine, [answered, pending]).text, '1 of 2 lanes answered · identity unknown');
+  assert.equal(fleetMachineCoverage(machine, [answered, pending]).text,
+    '1 of 2 lanes answered · identity unknown · 1 lane pending');
   assert.equal(fleetMachineCoverage(machine, [pending]).text, '1 lane · endpoint evidence pending');
   assert.equal(fleetMachineCoverage(machine, [{...answered, state: 'stale'}]).text, '1 lane · evidence stale');
   assert.equal(fleetMachineCoverage(machine, [answered]).glyph, '?');
@@ -160,7 +164,9 @@ test('mixed machine coverage names every lane count and keeps the total', () => 
     [[down, wait, wait], '1 of 3 lanes endpoint unavailable · 2 lanes pending'],
     [[down, wait, lane('reported')], '1 of 3 lanes endpoint unavailable · 2 lanes pending'],
     [[down, wait, lane(undefined)], '1 of 3 lanes endpoint unavailable · 2 lanes pending'],
+    [[up, wait], '1 of 2 lanes answering · 1 lane pending'],
     [[up, down], '1 of 2 lanes answering · 1 lane endpoint unavailable'],
+    [[old, lane('reported')], '1 of 2 lanes evidence stale · 1 lane pending'],
     [[up, down, old, answered, wait],
       '1 of 5 lanes answering · 1 lane endpoint unavailable · 1 lane evidence stale · 1 lane answered · identity unknown · 1 lane pending'],
     [[old, down, wait], '1 of 3 lanes evidence stale · 1 lane endpoint unavailable · 1 lane pending'],
@@ -169,6 +175,8 @@ test('mixed machine coverage names every lane count and keeps the total', () => 
   ]) assert.equal(fleetMachineCoverage(machine, lanes).text, text);
   assert.equal(fleetMachineCoverage(machine, [answered, wait, wait]).detail,
     'Host health not measured. 1 lane answered, identity unknown. 2 lanes unobserved.');
+  assert.equal(fleetMachineCoverage(machine, [old, lane('reported')]).detail,
+    'Host health not measured. 1 lane stale. 1 lane reported.');
 });
 
 test('answered-identity evidence expires and cannot survive a missing or future clock', () => {
@@ -190,4 +198,20 @@ test('registry completeness follows its original valid clock', () => {
     assert.equal(fleetSummary(contract, {now}).completeness, 'partial');
   registry.expiresAt = '2026-11-12T11:59:58Z';
   assert.equal(fleetSummary(contract, {now: fixture.now - 2}).completeness, 'partial');
+});
+
+test('an old feed keeps a current machine report as last known and withdraws live totals', () => {
+  const machine = sample.fleetState.facts.find(fact => fact.id === 'mac');
+  const lane = sample.fleetState.facts.find(fact => fact.id === 'mac:lmstudio');
+  const options = {now: fixture.now, fresh: false};
+  for (const state of ['endpoint answering', 'endpoint unavailable', 'unknown']) {
+    const input = {schemaVersion: 1, facts: [machine, {...lane, state, evidence: {endpointAnswered: true}}]};
+    const past = fleetState(input, options);
+    assert.equal(fleetWord(past.facts[0]), 'reported · last known');
+    assert.equal(past.facts[0].evidence.loadedCount, 1);
+    assert.equal(past.facts[1].evidence.endpointAnswered, undefined);
+    const {counts} = fleetSummary(past, {now: fixture.now});
+    assert.deepEqual([counts.answering, counts.loaded, counts.busy], [null, null, null]);
+    assert.equal(fleetLanes(input, {now: fixture.now})[0].state, state);
+  }
 });

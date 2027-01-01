@@ -2,6 +2,7 @@ mod fixture_dir;
 mod fuzz_support;
 mod oracle_batch;
 mod outside_checkout;
+mod program_file;
 mod python_version;
 
 use agiw_orchestrator_mcp::json;
@@ -1001,6 +1002,10 @@ fn queue_task_brief_depth_matches_python() {
             let lines = run(server, &root.0, &input);
             assert_eq!(lines.len(), 2);
             let mut files = std::fs::read_dir(root.0.join("inbox")).unwrap();
+            if lines[0].contains("RECURSIONERROR") {
+                assert!(files.next().is_none(), "partial record at depth {depth}");
+                return (lines.join("\n"), String::new());
+            }
             let path = files.next().unwrap().unwrap().path();
             assert!(files.next().is_none());
             assert_eq!(path.extension().unwrap(), "json");

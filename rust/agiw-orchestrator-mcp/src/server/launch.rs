@@ -67,6 +67,7 @@ pub struct JobHost {
     pub close: Box<dyn FnOnce()>,
 }
 
+#[derive(Clone)]
 pub struct SampleContext {
     pub stop: Arc<AtomicBool>,
     pub server: Weak<MonitorServer>,
@@ -206,6 +207,37 @@ fn shutdown(server: &MonitorServer, services: &impl Services, stop: &AtomicBool,
         services.close_guard();
     }
     server.shutdown();
+}
+
+fn watch_shutdown(
+    stop: &AtomicBool,
+    mut requested: impl FnMut(Duration) -> bool,
+    close: impl FnOnce(),
+) {
+    let mut last = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        let elapsed = last.elapsed();
+        if crate::catch_panic(|| requested(elapsed)).unwrap_or(false) {
+            // Shutdown may have stopped sampling or partially closed the guard.
+            crate::catch_panic(close).unwrap_or_else(|_| std::process::exit(1));
+            return;
+        }
+        if elapsed >= Duration::from_secs(2) {
+            last = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// A panic outside sample's per-tick boundary needs a new runtime.
+fn run_sampler(store: &SnapshotStore, stop: &AtomicBool, mut run: impl FnMut() -> Outcome<()>) {
+    while crate::catch_panic(&mut run).is_err() {
+        store.invalidate();
+        thread::sleep(Duration::from_secs_f64(sample::TICK));
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+    }
 }
 
 // server.py: def watch_parent()
@@ -366,16 +398,24 @@ pub(crate) fn launch(
     let slot = Arc::new(Mutex::new(LinkSlot::default()));
     let result = (|| -> io::Result<Option<Parsed>> {
         let thread_error = |_| io::Error::other("RuntimeError: can't start new thread");
-        let sampler = services.sampler(SampleContext {
+        let context = SampleContext {
             stop: stop.clone(),
             server: Arc::downgrade(&server),
             auto: auto.clone(),
             publisher: publisher.clone(),
-        });
+        };
+        let owner = services.clone();
+        let sampler = owner.sampler(context.clone());
         let samples = store.clone();
         thread::Builder::new()
             .stack_size(crate::http::THREAD_STACK)
-            .spawn(move || sampler(&samples))
+            .spawn(move || {
+                let mut next = Some(sampler);
+                run_sampler(&samples, &context.stop, || match next.take() {
+                    Some(run) => run(&samples),
+                    None => owner.sampler(context.clone())(&samples),
+                });
+            })
             .map_err(thread_error)?;
         let manual = program.stop.clone();
         if manual.is_none() {
@@ -386,24 +426,20 @@ pub(crate) fn launch(
         let owner = services.clone();
         thread::Builder::new()
             .spawn(move || {
-                let mut last = Instant::now();
-                while !watching.load(Ordering::Acquire) {
-                    let elapsed = last.elapsed();
-                    if manual.as_ref().map_or_else(
-                        agiw_posix_sys::interrupted,
-                        crate::agiw_monitor::Stop::requested,
-                    ) || watch_parent(parent, elapsed, agiw_posix_sys::getppid)
-                    {
+                watch_shutdown(
+                    &watching,
+                    |elapsed| {
+                        manual.as_ref().map_or_else(
+                            agiw_posix_sys::interrupted,
+                            crate::agiw_monitor::Stop::requested,
+                        ) || watch_parent(parent, elapsed, agiw_posix_sys::getppid)
+                    },
+                    || {
                         if let Some(server) = weak.upgrade() {
                             shutdown(&server, owner.as_ref(), &watching, guard);
                         }
-                        return;
-                    }
-                    if elapsed >= Duration::from_secs(2) {
-                        last = Instant::now();
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
+                    },
+                );
             })
             .map_err(thread_error)?;
         if let Some(exit) = announce_port(&mut *program.stdout, port)? {
@@ -460,4 +496,62 @@ pub(crate) fn launch(
         stdout: String::new(),
         stderr: String::new(),
     })
+}
+
+#[test]
+fn sampler_panic_outside_tick_invalidates_before_restart() {
+    let store = SnapshotStore::new().with_retained_snapshot(s("previous"));
+    let start = Instant::now();
+    let mut attempts = 0;
+    let mut recovered = false;
+    run_sampler(&store, &AtomicBool::new(false), || {
+        attempts += 1;
+        if attempts == 1 {
+            panic!("wait");
+        }
+        recovered = store.latest().unwrap().is_none();
+        Ok(())
+    });
+    assert!(recovered);
+    assert!(start.elapsed() >= Duration::from_secs_f64(sample::TICK));
+    assert_eq!(attempts, 2);
+}
+
+#[test]
+fn panic_during_watcher_shutdown_exits_process() {
+    if std::env::var_os("AGIW_TEST_SHUTDOWN_PANIC").is_some() {
+        watch_shutdown(
+            &AtomicBool::new(false),
+            |_| true,
+            || panic!("guard shutdown"),
+        );
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "server::launch::panic_during_watcher_shutdown_exits_process",
+        ])
+        .env("AGIW_TEST_SHUTDOWN_PANIC", "1")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
+fn watcher_retries_panicking_parent_check_after_delay() {
+    let mut calls = 0;
+    let mut closed = false;
+    let start = Instant::now();
+    watch_shutdown(
+        &AtomicBool::new(false),
+        |_| {
+            calls += 1;
+            assert_ne!(calls, 1);
+            true
+        },
+        || closed = true,
+    );
+    assert!(closed && calls == 2);
+    assert!(start.elapsed() >= Duration::from_millis(20));
 }

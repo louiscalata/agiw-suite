@@ -534,3 +534,100 @@ fn config_path_suffixes() {
         );
     }
 }
+
+#[test]
+fn panic_in_probe_completes_unknown_and_retries() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let config = registry(vec![machine(vec![lane(0)])]);
+    let first = AtomicBool::new(true);
+    let probes = BackgroundProbes::with_fetch(
+        0.2,
+        move |_, _| {
+            assert!(!first.swap(false, Ordering::Relaxed));
+            Ok((num(200), s(r#"{"data":[{"id":"demo"}]}"#), Float(0.125)))
+        },
+        || NOW,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for expected in [Null, s("demo")] {
+        loop {
+            let result = probes.snapshot(&config, None).unwrap();
+            if get(&result[1], "probeState") == &s("completed")
+                && get(&result[1], "modelId") == &expected
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{result:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn scoped_probe_panic_is_local_to_one_lane() {
+    let config = registry(vec![machine(vec![lane(0), lane(1)])]);
+    let rows = remote::collect(
+        &config,
+        Some(&|url| {
+            assert!(!url.contains(":44000/"));
+            Ok((num(200), s(r#"{"data":[{"id":"demo"}]}"#), Float(0.125)))
+        }),
+        Some(NOW),
+    )
+    .unwrap();
+    assert_eq!(get(&rows[1], "modelId"), &Null);
+    assert_eq!(get(&rows[2], "modelId"), &s("demo"));
+}
+
+#[test]
+fn scheduler_and_completion_clock_panics_clear_reading_and_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let config = registry(vec![machine(vec![lane(0)])]);
+    let probes = BackgroundProbes::with_fetch(
+        0.1,
+        |_, _| Ok((num(200), s(r#"{"data":[{"id":"demo"}]}"#), Float(0.125))),
+        || {
+            let call = CALLS.fetch_add(1, Ordering::SeqCst);
+            assert!(!matches!(call, 2 | 4));
+            NOW
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    for (calls, expected) in [(2, s("demo")), (3, Null), (5, Null), (7, s("demo"))] {
+        loop {
+            let rows = probes.snapshot(&config, Some(NOW)).unwrap();
+            if CALLS.load(Ordering::SeqCst) >= calls
+                && get(&rows[1], "modelId") == &expected
+                && get(&rows[1], "probeState") != &s("running")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{rows:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn reading_machine_uses_oldest_lane() {
+    let config = registry(vec![machine(vec![lane(0), lane(1)])]);
+    let targets = remote::lane_targets(&config).unwrap();
+    let observations = targets
+        .iter()
+        .zip([1000., 1000.5])
+        .map(|(target, at)| {
+            (
+                text(get(target, "id")).to_owned(),
+                Observation {
+                    completed: Some(at),
+                    ..Observation::default()
+                },
+            )
+        })
+        .collect();
+    let nodes = remote::nodes(&config, &targets, &observations, 1006.25, 3.).unwrap();
+    assert_eq!(get(&nodes[0], "observedAt"), get(&nodes[1], "observedAt"));
+}

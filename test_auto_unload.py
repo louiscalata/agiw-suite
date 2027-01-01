@@ -320,6 +320,21 @@ class StartupGraceTests(Base):
         self.drive(unloader, 1 * MINUTE + 5, make)
         self.assertEqual(self.control.calls, [OTHER])
 
+    def test_reused_instance_resets_idle_clock(self):
+        unloader = self.make()
+
+        def sample(key):
+            return snapshot(self.clock, self.pair_and(row(key, instance="slot")))
+
+        self.drive(unloader, 20 * MINUTE, lambda: sample("embed-a"))
+        self.clock.advance(5)
+        [candidate] = unloader.tick(sample("embed-b"))["candidates"]
+        self.assertEqual(self.control.calls, [])
+        self.assertEqual(candidate["idleSeconds"], 0)
+        self.drive(unloader, 20 * MINUTE, lambda: sample("embed-b"))
+        self.assertEqual(self.control.calls, ["slot"])
+        self.assertEqual(self.journal_rows()[0]["model"], "embed-b")
+
     def test_generation_and_queued_work_restart_the_idle_clock(self):
         for busy in (
             row(OTHER, state="generating"),
@@ -834,6 +849,22 @@ class FeedTests(Base):
         self.assertEqual(self.control.calls, [])
         self.drive(unloader, 1 * MINUTE + 5, fresh)
         self.assertEqual(self.control.calls, [OTHER])
+
+    def test_busy_during_inventory_outage_restarts_idle(self):
+        self.write_config({"enabled": True, "idleMinutes": 5})
+        unloader = self.make()
+
+        def fresh():
+            return snapshot(self.clock, self.pair_and(row(OTHER)))
+
+        unloader.tick(fresh())
+        self.drive(unloader, 298, fresh, step=2)
+        self.clock.advance(1)
+        unloader.tick(snapshot(self.clock, self.pair_and(row(OTHER, state="generating")), api="unavailable"))
+        self.clock.advance(1)
+        state = unloader.tick(fresh())
+        self.assertEqual(self.control.calls, [])
+        self.assertEqual(state["candidates"][0]["idleSeconds"], 1)
 
     def test_one_missed_sample_inside_the_gap_allowance_keeps_idle(self):
         unloader = self.make()

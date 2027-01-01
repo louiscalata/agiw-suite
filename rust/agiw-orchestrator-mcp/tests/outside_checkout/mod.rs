@@ -1,4 +1,5 @@
 use crate::fuzz_support::XorShift64Star;
+use crate::program_file;
 use agiw_orchestrator_mcp::{process::ChildGuard, urandom::mkdtemp};
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
@@ -34,7 +35,7 @@ pub fn compare(
         Location::Original => PathBuf::from(binary),
         Location::Detached => {
             let path = home.0.join("detached");
-            fs::copy(binary, &path).expect("copy executable outside checkout");
+            program_file::copy_program(binary, &path).expect("copy executable outside checkout");
             path
         }
     };

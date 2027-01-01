@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::fleet::{expected_model, model_ready};
 use crate::fleet_jev::Judge;
 use crate::fleet_routing_plan::{RoutePlan, WorkerEvidence};
 use crate::fleet_state::FleetError;
@@ -180,15 +181,6 @@ fn preanalyze_error(error: FleetError) -> JevError {
     }
 }
 
-// agiw/fleet_router_client.py: def run(self, job_id, program="nisi-smoke.mjs", workload="routine", payload=None)
-fn expected_model(row: &Value) -> Option<PyStr> {
-    match row.get("model") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(_) => Some(PyStr::new()),
-    }
-}
-
 impl<'a, T: Transport> FleetRouterClient<'a, T> {
     // agiw/fleet_router_client.py: def probe(self)
     pub fn probe(&mut self) -> Result<(HashMap<String, WorkerEvidence>, f64), RunError> {
@@ -197,7 +189,7 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             return Err(RunError::Raised("TypeError"));
         };
         let mut workers = HashMap::new();
-        for (name, _) in rows {
+        for (name, row) in rows {
             let Some(name) = name.as_str() else {
                 return Err(RunError::Raised("TypeError"));
             };
@@ -226,7 +218,7 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
                 name.to_owned(),
                 WorkerEvidence {
                     observed_at: now,
-                    local_model_ready: ready.get("model_ready") == Some(&Value::Bool(true)),
+                    local_model_ready: model_ready(&ready, expected_model(row).as_ref()),
                     authenticated: true,
                     lease_available: !busy,
                     busy: *busy,
@@ -283,19 +275,27 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             return Err(RunError::Refused("PROGRAM_REFUSED"));
         }
         let (evidence, now) = self.probe()?;
-        let evidence = evidence
-            .iter()
-            .map(|(name, row)| (name.as_str(), row.clone()))
-            .collect::<HashMap<&str, WorkerEvidence>>();
-        let hosted = Value::Object(Vec::new());
-        let decision = crate::fleet_routing_plan::plan(
-            "local", workload, &evidence, &hosted, now, "agent", false,
-        )
-        .map_err(|error| RunError::Raised(plan_class(&error)))?;
-        let Some(name) = decision.worker else {
+        let plan = |workers: &HashMap<String, WorkerEvidence>, now| {
+            let rows = workers
+                .iter()
+                .map(|(name, row)| (name.as_str(), row.clone()))
+                .collect();
+            crate::fleet_routing_plan::plan(
+                "local",
+                workload,
+                &rows,
+                &Value::Object(Vec::new()),
+                now,
+                "agent",
+                false,
+            )
+            .map_err(|error| RunError::Raised(plan_class(&error)))
+        };
+        let decision = plan(&evidence, now)?;
+        let Some(mut name) = decision.worker else {
             return Ok(blocked(decision.reason, None, job_id));
         };
-        let route = match self.dispatch_route(program, &decision, name) {
+        let mut route = match self.dispatch_route(program, &decision, name) {
             Ok(route) => route,
             Err(JevError::Code(code)) => {
                 return Ok(blocked(
@@ -306,6 +306,15 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             }
             Err(JevError::Raised(class_name)) => return Err(RunError::Raised(class_name)),
         };
+        if !evidence[name].eligible((self.now_fn)()) {
+            let (fresh, _) = self.probe()?;
+            let decision = plan(&fresh, (self.now_fn)())?;
+            let Some(worker) = decision.worker else {
+                return Ok(blocked(decision.reason, None, job_id));
+            };
+            name = worker;
+            route.set("worker", Value::string(name));
+        }
         let mut body = Value::object(vec![
             ("job_id", Value::string(job_id)),
             ("route", route.clone()),
@@ -317,6 +326,9 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
         let row = row(self.workers, name)?;
         if !matches!(row, Value::Object(_)) {
             return Err(RunError::Raised("AttributeError"));
+        }
+        if let Some(model) = row.get("model").filter(|v| **v != Value::Null) {
+            body.set("expected_model", model.clone());
         }
         if let Some(value) = row
             .get("model_timeout_s")

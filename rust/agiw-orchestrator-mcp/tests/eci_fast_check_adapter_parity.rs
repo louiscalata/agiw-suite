@@ -535,7 +535,100 @@ fn http_responses() {
 
 // eci_fast_check_adapter.py: def loaded_evidence(self)
 fn slots() -> Value {
-    Array(vec![Value::object(vec![("is_processing", Bool(false))])])
+    Array(vec![Value::object(vec![
+        ("id", num(0)),
+        ("is_processing", Bool(false)),
+    ])])
+}
+
+#[test]
+fn idle_slot_ids() {
+    let mut p = props();
+    p.set("total_slots", num(2));
+    let mut inputs = vec![];
+    for id in [num(1), num(0), num(2), Bool(true), Float(1.0), Null] {
+        let data = Array(
+            [id.clone(), num(0)]
+                .into_iter()
+                .map(|id| Value::object(vec![("id", id), ("is_processing", Bool(false))]))
+                .collect(),
+        );
+        let replies = vec![
+            response(200, &p),
+            response(200, &models()),
+            response(200, &data),
+        ];
+        let case = Value::object(vec![
+            ("op", s("loaded_evidence")),
+            ("responses", Array(replies)),
+        ]);
+        let fixture = Fixture {
+            replies: array(at(&case, "responses")),
+            requests: RefCell::new(vec![]),
+        };
+        let result = invoke(&case, &fixture, &mut json::PyStr::new(), &mut String::new());
+        assert_eq!(result.is_ok(), id == num(1), "{id:?}");
+        inputs.push(case);
+    }
+    parity(&inputs);
+}
+
+#[test]
+fn busy_slot_precedes_missing_id() {
+    let mut p = props();
+    p.set("total_slots", num(2));
+    for (busy, reason) in [(true, "lane is busy"), (false, "slot IDs")] {
+        let data = Array(vec![
+            Value::object(vec![("is_processing", Bool(false))]),
+            Value::object(vec![("id", num(1)), ("is_processing", Bool(busy))]),
+        ]);
+        let fixture = Fixture {
+            replies: &[
+                response(200, &p),
+                response(200, &models()),
+                response(200, &data),
+            ],
+            requests: RefCell::new(vec![]),
+        };
+        let mut adapter =
+            OpenAIAdapter::with_transport(&s(URL), &s(MODEL), &Null, &fixture).unwrap();
+        adapter.discover().unwrap();
+        let error = adapter.loaded_evidence().unwrap_err();
+        assert!(error.message.starts_with(reason), "{}", error.message);
+    }
+}
+
+#[test]
+fn gsm_explicit_units() {
+    let mut inputs = vec![];
+    for (gold, reply, outcome) in [
+        ("5 hours", "5 minutes", "wrong"),
+        ("5 kg", "5 g", "wrong"),
+        ("1 cent", "$1", "wrong"),
+        ("1 cent", "1 cents", "correct"),
+        ("5 kg", "5 kilograms", "correct"),
+        ("5 metres", "5 m", "correct"),
+        ("5 hours", "5", "correct"),
+        ("5", "5 cents", "unparsed"),
+    ] {
+        let case = Value::object(vec![
+            ("op", s("answer")),
+            ("benchmark", s("gsm8k")),
+            (
+                "row",
+                Value::object(vec![("question", s("Calculate.")), ("answer", s(gold))]),
+            ),
+            ("responses", Array(vec![response(200, &completion(reply))])),
+        ]);
+        let fixture = Fixture {
+            replies: array(at(&case, "responses")),
+            requests: RefCell::new(vec![]),
+        };
+        let result = invoke(&case, &fixture, &mut json::PyStr::new(), &mut String::new()).unwrap();
+        assert_eq!(at(&result, "outcome"), &s(outcome), "{gold} vs {reply}");
+        inputs.push(case);
+    }
+    parity(&inputs);
 }
 
 #[test]
@@ -668,9 +761,15 @@ fn evidence() {
             14 => data = Array(vec![Value::object(vec![("is_processing", num(0))])]),
             15 => p.set("total_slots", num(2)),
             16 => p.set("total_slots", Bool(true)),
-            17 => data = Array(vec![Value::object(vec![("is_processing", Bool(true))])]),
+            17 => {
+                data = Array(vec![Value::object(vec![
+                    ("id", num(0)),
+                    ("is_processing", Bool(true)),
+                ])])
+            }
             18 => {
                 data = Array(vec![Value::object(vec![
+                    ("id", num(0)),
                     ("is_processing", Bool(false)),
                     ("available_memory_bytes", num(0)),
                 ])])

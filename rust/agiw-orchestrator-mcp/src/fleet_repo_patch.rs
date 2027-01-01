@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod diagnostics;
 
@@ -1266,7 +1266,7 @@ pub enum ChatError {
     Transport,
     Protocol,
 }
-pub type Opener<'a> = dyn FnMut(&str, &[u8], usize) -> Result<Vec<u8>, ChatError> + 'a;
+pub type Opener<'a> = dyn FnMut(&str, &[u8], Instant) -> Result<Vec<u8>, ChatError> + 'a;
 
 pub struct Chat<'a> {
     pub endpoint: &'a str,
@@ -1278,7 +1278,12 @@ pub struct Chat<'a> {
 }
 
 // fleet_repo_patch.py: def _chat_reply(opener, endpoint, prompt, timeout, last)
-fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V), PatchError> {
+fn chat_reply(
+    chat: &mut Chat<'_>,
+    prompt: &V,
+    last: &mut V,
+    deadline: Instant,
+) -> Result<(PyStr, V), PatchError> {
     let body = json::dumps(
         prompt,
         json::Dumps {
@@ -1287,7 +1292,18 @@ fn chat_reply(chat: &mut Chat<'_>, prompt: &V, last: &mut V) -> Result<(PyStr, V
             sort_keys: false,
         },
     );
-    let raw = match (chat.opener)(chat.endpoint, body.as_bytes(), chat.timeout) {
+    let response = if Instant::now() >= deadline {
+        Err(ChatError::Timeout)
+    } else {
+        (chat.opener)(chat.endpoint, body.as_bytes(), deadline).and_then(|raw| {
+            if Instant::now() >= deadline {
+                Err(ChatError::Timeout)
+            } else {
+                Ok(raw)
+            }
+        })
+    };
+    let raw = match response {
         Ok(raw) => raw,
         Err(error) => {
             match error {
@@ -1380,6 +1396,7 @@ fn ask(
     messages: &[V],
     tokens: usize,
     last: &mut V,
+    deadline: Instant,
 ) -> Result<(PyStr, V), PatchError> {
     let mut prompt = V::object(vec![
         ("model", V::string(chat.model)),
@@ -1395,7 +1412,7 @@ fn ask(
         prompt.set("reasoning_format", V::string("none"));
         prompt.set("reasoning_effort", V::string("none"));
     }
-    chat_reply(chat, &prompt, last)
+    chat_reply(chat, &prompt, last, deadline)
 }
 
 // fleet_repo_patch.py: def chat_patcher(model_endpoint, model, timeout, *, max_tokens=None, disable_thinking=False)
@@ -1466,8 +1483,9 @@ fn patch_chat(
         message("system", &SYSTEM_PROMPT.into()),
         message("user", &prompt.user),
     ];
+    let deadline = Instant::now() + Duration::from_secs(chat.timeout as u64);
     for retry in [false, true] {
-        let (content, finish) = ask(chat, &messages, tokens, last)?;
+        let (content, finish) = ask(chat, &messages, tokens, last, deadline)?;
         let excerpt = pilot::sanitize_text(&content, 2048);
         diagnostics.last_output_excerpt = excerpt.clone();
         let chars = number(content.len());
@@ -2367,7 +2385,11 @@ pub fn execute_job(
         PatchSource::Custom(patcher) => run(payload, patcher, execution)?,
         PatchSource::Chat(mut chat) => {
             let spec = validate_spec_detailed(payload, execution.allow_local_source)?;
-            chat.timeout = integer(field(&spec, "timeout_seconds")).expect("timeout");
+            if chat.timeout == 0 {
+                chat.timeout = integer(field(&spec, "timeout_seconds")).expect("timeout");
+            } else if chat.timeout > pilot::MAX_MODEL_TIMEOUT_S as usize {
+                return Err(refusal("TIMEOUT_REFUSED"));
+            }
             run(payload, &mut chat_patcher(chat)?, execution)?
         }
     };

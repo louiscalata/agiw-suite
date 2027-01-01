@@ -202,3 +202,52 @@ fn one_writer_until_idle() {
         assert_eq!(*got, want, "case {index}");
     }
 }
+
+#[test]
+fn panic_in_write_releases_publisher_for_next_offer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut options = PublisherOptions::new("fixture");
+    options.interval = 0.;
+    let first = AtomicBool::new(true);
+    let publisher = PresencePublisher::with_callbacks(
+        options,
+        || 0.,
+        move |_, _| {
+            assert!(!first.swap(false, Ordering::Relaxed));
+            Ok(())
+        },
+    );
+    for live in [false, true] {
+        assert!(publisher.offer(|| Ok(Some(s("sample")))).unwrap());
+        assert!(publisher.wait_idle(2.));
+        let row = publisher.sources().pop().unwrap();
+        assert_eq!(row.get("state") == Some(&s("live")), live);
+    }
+    publisher.close();
+}
+
+#[test]
+fn publisher_clock_panics_release_busy_and_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut options = PublisherOptions::new("fixture");
+    options.interval = 0.;
+    let calls = AtomicUsize::new(0);
+    let publisher = PresencePublisher::with_callbacks(
+        options,
+        move || {
+            if std::thread::current().name() == Some("agiw-presence") {
+                assert!(!matches!(calls.fetch_add(1, Ordering::Relaxed), 0 | 2));
+            }
+            0.
+        },
+        |_, _| Ok(()),
+    );
+    for live in [false, false, true] {
+        assert!(publisher.offer(|| Ok(Some(s("sample")))).unwrap());
+        assert!(publisher.wait_idle(2.));
+        assert_eq!(
+            publisher.sources().pop().unwrap().get("state") == Some(&s("live")),
+            live
+        );
+    }
+}

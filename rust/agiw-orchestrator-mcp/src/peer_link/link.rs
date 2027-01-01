@@ -171,16 +171,6 @@ fn lookup(kind: &str, peer: &PyStr) -> Error {
 }
 
 // peer_link.py: def on_start(self, body)
-fn invite_id(body: &Value) -> Result<Option<&str>, Error> {
-    match field(body, "invite") {
-        Value::String(id) => Ok(id.as_str()),
-        Value::Array(_) => Err(Error::new("TYPEERROR", "unhashable type: 'list'")),
-        Value::Object(_) => Err(Error::new("TYPEERROR", "unhashable type: 'dict'")),
-        _ => Ok(None),
-    }
-}
-
-// peer_link.py: def on_start(self, body)
 fn refused(status: u16, message: impl Into<PyStr>) -> (u16, Value) {
     (status, Value::object(vec![("error", s(message))]))
 }
@@ -251,7 +241,8 @@ impl PeerLink {
 
     // peer_link.py: def __init__(self, state_dir, host, name, status_provider, ...)
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("peer state")
+        // Pairing transactions share this lock. Never resume a partial update.
+        self.state.lock().unwrap_or_else(|_| std::process::exit(1))
     }
 
     // peer_link.py: def control_token(self)
@@ -443,7 +434,10 @@ impl PeerLink {
             std::thread::Builder::new()
                 .stack_size(crate::http::THREAD_STACK)
                 .spawn(move || {
-                    let _ = link.poll_peer(pin, seen);
+                    let node = pin.node.clone();
+                    if crate::catch_panic(|| link.poll_peer(pin, seen)).is_err() {
+                        link.lock().live.remove(&node);
+                    }
                     drop(done)
                 })
                 .map_err(|_| Error::new("RUNTIMEERROR", "can't start new thread"))?;
@@ -459,6 +453,14 @@ impl PeerLink {
     // peer_link.py: def _poll(self)
     pub fn record_poll_error(&self, error: Error) {
         self.lock().poll_error = Some(description(&error))
+    }
+
+    pub(super) fn worker_failed(&self, name: &str) {
+        let mut state = self.lock();
+        if name == "_poll" {
+            state.live.clear();
+        }
+        state.poll_error = Some(format!("{name}: worker failed").into());
     }
 
     // peer_link.py: def _poll_peer(self, node, pin, seen)
@@ -772,9 +774,10 @@ impl PeerLink {
         let mut notify = self.me();
         notify.set("invite", s(&id));
         notify.set("port", Value::integer(self.options.status_port.into()));
-        let status = self.post(&endpoint, "notify", &notify, 512)?.status;
-        if status != 200 {
+        let notice = self.post(&endpoint, "notify", &notify, 512);
+        if !matches!(&notice, Ok(response) if response.status == 200) {
             self.lock().outbound.retain(|v| v.id != id);
+            let status = notice?.status;
             return Err(Error::new(
                 "CONNECTIONERROR",
                 format!("{name} did not accept the invite notice ({status})"),
@@ -793,7 +796,7 @@ impl PeerLink {
 
     // peer_link.py: def on_start(self, body)
     pub fn on_start(&self, body: &Value) -> Result<(u16, Value), Error> {
-        let Some(id) = invite_id(body)? else {
+        let Some(id) = text(body, "invite") else {
             return Ok(refused(404, "no such invite"));
         };
         self.on_start_id(body, id)
@@ -910,7 +913,7 @@ impl PeerLink {
 
     // peer_link.py: def on_finish(self, body)
     pub fn on_finish(&self, body: &Value) -> Result<(u16, Value), Error> {
-        let Some(id) = invite_id(body)? else {
+        let Some(id) = text(body, "invite") else {
             return Ok(refused(404, "no such invite"));
         };
         self.on_finish_id(body, id)
@@ -1056,6 +1059,13 @@ impl PeerLink {
         };
         let name = &pending.peer.name;
         let node = &pending.peer.node;
+        if self.store.load()?.contains_key(node) {
+            self.invalidate();
+            return Err(Error::new(
+                "PERMISSIONERROR",
+                format!("already paired on this machine. Run `agiw unpair {node}` here, then request a new invite"),
+            ));
+        }
         let spake = Spake::new(
             "joiner",
             pin,

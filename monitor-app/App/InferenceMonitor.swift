@@ -74,7 +74,6 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lock: InstanceLock?
     private var observation: NSKeyValueObservation?
     private var dashboard: NSWindow?
-    private var helper: Process?
     private let frameKey = "dashboardWindowFrame"
 
     private func alert(_ message: String) {
@@ -187,7 +186,7 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             alert("Resume the display and finish the current operation before changing Jev settings.")
             return
         }
-        guard helper?.isRunning != true else { return }
+        guard model.configurationHelper?.isRunning != true else { return }
         guard let tool = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("JevKeychain"),
               FileManager.default.isExecutableFile(atPath: tool.path) else {
             alert("The Jev Keychain helper is missing. Reinstall this build.")
@@ -204,12 +203,12 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         process.terminationHandler = { [weak self] stopped in
             let status = stopped.terminationStatus
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.model.generation == generation else { return }
+                guard let self, self.model.configurationHelper === stopped, self.model.generation == generation else { return }
                 if status != 0 { self.alert("Jev configuration did not finish successfully.") }
                 self.model.refresh()
             }
         }
-        do { try process.run(); helper = process }
+        do { try process.run(); model.configurationHelper = process }
         catch { alert("The Jev Keychain helper could not start. Reinstall this build.") }
     }
 }

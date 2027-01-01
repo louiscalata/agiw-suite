@@ -127,6 +127,25 @@ fn sums_options_write_check_and_changes() {
 }
 
 #[test]
+fn sums_reject_line_breaks_before_replacing_manifest() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let folder = oracle.home.join("release");
+    fs::create_dir(&folder).unwrap();
+    let manifest = folder.join(sums::SUM_NAME);
+    fs::write(&manifest, b"original").unwrap();
+    for separator in [
+        "\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ] {
+        let path = folder.join(format!("part1{separator}part2"));
+        fs::write(&path, b"data").unwrap();
+        compare_sums(&mut oracle, &[folder.to_str().unwrap()]);
+        assert_eq!(fs::read(&manifest).unwrap(), b"original");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 // make_sha256sums.py: def _same_sum_file(folder, path)
 fn sums_case_variants_and_staging() {
     for kind in ["file", "dangling", "hard", "old-temp-link"] {
@@ -441,17 +460,6 @@ fn wrapper_tar_headers_and_links() {
         let python = oracle.ask(&strings(&["wrapper-headers", arg, case]));
         // Keep the Python verdict even where the release policy is stricter.
         let expected = match case {
-            "links" => {
-                assert_eq!(
-                    python,
-                    response((
-                        1,
-                        "",
-                        "RecursionError: maximum recursion depth exceeded\n".into()
-                    ))
-                );
-                response((1, "", "tar link chain exceeds 8 hops\n".into()))
-            }
             "sparse" | "sparse-script" | "padding" => {
                 assert_eq!(python, accepted_archive(&path), "{case}");
                 let reason = if case == "padding" {
@@ -984,20 +992,32 @@ fn wrapper_extension_ceiling_per_member() {
 fn wrapper_limits_all_link_chains_including_unrelated_members() {
     let mut oracle = Oracle::new(FRAGMENT);
     let depth = "tar link chain exceeds 8 hops";
-    for case in ["hard", "sym", "mixed", "unrelated"] {
-        policy_case(&mut oracle, case, "8", None, false);
-        policy_case(&mut oracle, case, "9", Some(depth), false);
+    let path = oracle.home.join("policy.tar");
+    let arg = path.to_str().unwrap();
+    // A required member that is a link is missing; hop limits still apply to unrelated links.
+    for case in ["hard", "sym", "mixed"] {
+        for variant in ["8", "9", "1100"] {
+            let python = oracle.ask(&strings(&["policy", arg, case, variant]));
+            assert_eq!(
+                wrapper_response(&[arg.to_owned()]),
+                wrapper_expected(python),
+                "{case} {variant}"
+            );
+        }
     }
-    policy_case(&mut oracle, "bad-pin", "9", None, false);
-    for case in ["hard", "sym"] {
-        policy_case(&mut oracle, case, "1100", Some(depth), true);
-    }
-    policy_case(
-        &mut oracle,
-        "cycle",
-        "script",
-        Some("cyclic tar link"),
-        true,
+    policy_case(&mut oracle, "unrelated", "8", None, false);
+    policy_case(&mut oracle, "unrelated", "9", Some(depth), false);
+    let python = oracle.ask(&strings(&["policy", arg, "bad-pin", "9"]));
+    assert_eq!(
+        wrapper_response(&[arg.to_owned()]),
+        wrapper_expected(python),
+        "bad-pin 9"
+    );
+    let python = oracle.ask(&strings(&["policy", arg, "cycle", "script"]));
+    assert_eq!(
+        wrapper_response(&[arg.to_owned()]),
+        wrapper_expected(python),
+        "cycle script"
     );
     policy_case(
         &mut oracle,
@@ -1545,4 +1565,76 @@ fn git_status_waits_for_completion() {
         V::string(exporter.git_text(&oracle.home, &["status"]).unwrap()),
         expected
     );
+}
+
+#[test]
+fn wrapper_complete_manifest_does_not_override_format_checks() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    for format in ["bzip2", "XZ", "gzip", "raw"] {
+        // Python accepts the extra sparse file. Rust keeps the release restriction.
+        let reason = match format {
+            "bzip2" | "XZ" => {
+                format!("unsupported {format} compression (expected plain tar or gzip)")
+            }
+            _ => "unsupported GNU sparse PAX key 'GNU.sparse.map'".to_owned(),
+        };
+        policy_case(
+            &mut oracle,
+            "compressed-sparse",
+            format,
+            Some(&reason),
+            false,
+        );
+        rejected_pair(&mut oracle, "broken-followup", format);
+    }
+}
+
+#[test]
+fn wrapper_bounds_repeated_unsafe_pax_names() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let path = oracle.home.join("shared.tar.gz");
+    let arg = path.to_str().unwrap();
+    let expected = oracle.ask(&strings(&["policy", arg, "unsafe-global", ""]));
+    assert_eq!(wrapper_response(&[arg.to_owned()]), expected);
+    assert!(wrapper::names_of(&path).is_err());
+    assert!(wrapper::check(&path).is_err());
+    let (code, out, err) = wrapper::main(&[arg.to_owned()]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert!(err.contains("unsafe member names"));
+}
+
+#[test]
+fn export_never_writes_through_swapped_payload() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let root = oracle.home.join("repo");
+    fixture(&root);
+    let exporter = export::Exporter::with_system_owners(scripted_git(&mut oracle, "exit 0"));
+    let parent = oracle.home.join("bundles");
+    let outside = oracle.home.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let dest = parent.join("output");
+    let result = exporter.export(&root, &dest, |path| {
+        if path == root.join("web/app.js") {
+            let stage = fs::read_dir(&parent)?.next().unwrap()?.path();
+            let web = stage.join("payload/mac-web/web");
+            fs::rename(&web, oracle.home.join("moved"))?;
+            symlink(&outside, &web)?;
+        }
+        fs::read(path)
+    });
+    assert!(result.is_err());
+    assert!(!dest.exists());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn sums_refuse_a_link_at_the_publication_name() {
+    let mut oracle = Oracle::new(FRAGMENT);
+    let folder = oracle.home.join("release");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join(sums::SUM_NAME);
+    symlink("other", &target).unwrap();
+    compare_sums(&mut oracle, &[folder.to_str().unwrap()]);
+    assert!(target.is_symlink());
 }

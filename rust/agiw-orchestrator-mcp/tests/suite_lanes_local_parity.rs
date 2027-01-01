@@ -113,11 +113,42 @@ fn overflowing_number() {
 }
 
 #[test]
+fn contradictory_slots_withdraw_rates_and_counts() {
+    let slot = Value::object(vec![
+        ("id", num(0)),
+        ("is_processing", Bool(false)),
+        ("predicted_per_second", num(17)),
+    ]);
+    for slots in [
+        Array(vec![slot.clone(), slot.clone()]),
+        Value::object(vec![("busy", num(3)), ("total", num(2))]),
+        Value::object(vec![("busy", num(0)), ("total", num(0))]),
+        Value::object(vec![
+            ("complete", Bool(false)),
+            ("slots", Array(vec![slot])),
+        ]),
+    ] {
+        let lane = local::llama("mbp-muse", "fixture", "now", None, &move |url| {
+            if url.ends_with("/metrics") {
+                Ok((Null, 501))
+            } else {
+                Ok((slots.clone(), 200))
+            }
+        })
+        .unwrap();
+        for key in ["slots_busy", "slots_total", "tok_s"] {
+            assert_eq!(lane.get("metrics").unwrap().get(key), Some(&Null));
+        }
+    }
+}
+
+#[test]
 // suite_lanes_local.py: def _llama(lane_id, base, now, model)
 fn slot_division() {
     let mut oracle = Oracle::new(SCRIPT);
     for seconds in [num(3), Float(3.)] {
         let slots = Array(vec![Value::object(vec![
+            ("is_processing", Bool(true)),
             ("n_decoded", Value::integer(9007199254740993)),
             ("t_token_generation", seconds),
         ])]);
@@ -275,6 +306,38 @@ fn get() {
 }
 
 #[test]
+fn stalled_read_reports_whichever_timeout_fired_first() {
+    for shutdown_first in [true, false] {
+        let trace = RefCell::new(Vec::new());
+        let expired = Cell::new(false);
+        let reply = local::get_with_timer(
+            "http://127.0.0.1/stats",
+            1.,
+            local::ProbeContext::DIRECT,
+            |_, _| {
+                Ok(Fixture {
+                    trace: &trace,
+                    wire: Cursor::new(Vec::new()),
+                    failure: (!shutdown_first).then(|| io::ErrorKind::TimedOut.into()),
+                    expire: None,
+                })
+            },
+            |stream, _, how| {
+                stream.expire = shutdown_first.then_some((0, how, &expired));
+                Ok(|| expired.get())
+            },
+        );
+        assert_eq!(expired.get(), shutdown_first);
+        let message = if shutdown_first {
+            "probe_timeout"
+        } else {
+            "timed out"
+        };
+        assert_eq!(encoded(reply), Array(vec![s("TIMEOUTERROR"), s(message)]));
+    }
+}
+
+#[test]
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn probe_deadline_and_error_precedence() {
     let mut oracle = Oracle::new(SCRIPT);
@@ -302,6 +365,11 @@ fn probe_deadline_and_error_precedence() {
         ("/stats", s(ok.replace("200", "501")), "response", false),
         ("/stats", s(ok.replace("200", "503")), "response", false),
         ("/stats", s(""), "response", false),
+        ("/stats", s("HTTP/1."), "response", false),
+        ("/stats", s(""), "response", true),
+        ("/stats", s(""), "never", false),
+        ("/stats", s("HTTP/1."), "never", false),
+        ("/stats", s(""), "never", true),
         ("/stats", s("broken\r\n"), "response", false),
         ("/stats", s(incomplete), "response", false),
         ("/stats", s(incomplete), "response", true),
@@ -556,6 +624,17 @@ fn observations() {
                 rng.choice(&[
                     missing.clone(),
                     response(slots.clone()),
+                    response(Array(vec![])),
+                    response(Value::object(vec![
+                        ("complete", Bool(false)),
+                        ("busy", num(0)),
+                        ("total", num(2)),
+                    ])),
+                    response(Value::object(vec![
+                        ("truncated", Bool(true)),
+                        ("busy", num(0)),
+                        ("total", num(2)),
+                    ])),
                     response(Value::object(vec![
                         ("busy", number.clone()),
                         ("total", num(3)),
@@ -577,6 +656,12 @@ fn observations() {
                         Null,
                         Array(vec![]),
                         Array(vec![Value::object(vec![("name", text.clone())]), Null]),
+                        Array(vec![Value::object(vec![
+                            ("name", s(" ")),
+                            ("model", s("m")),
+                        ])]),
+                        Array(vec![Value::object(vec![("model", s("m"))])]),
+                        Array(vec![Null]),
                     ])
                     .clone(),
                 )])),
@@ -676,6 +761,53 @@ fn malformed_probe_lanes() {
 }
 
 #[test]
+// suite_lanes_local.py: def _llama(lane_id, base, now, model)
+fn llama_queue_and_health_evidence() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let lane = local::llama("linux-5080", "http://127.0.0.1", "now", None, &|url| {
+        if url.ends_with("/health") {
+            return Ok((Value::object(vec![("status", s("ok"))]), 200));
+        }
+        if url.ends_with("/props") {
+            return Ok((Value::object(vec![("model", s("x"))]), 200));
+        }
+        if url.ends_with("/slots") {
+            return Ok((
+                Array(vec![
+                    Value::object(vec![("is_processing", Bool(true))]),
+                    Value::object(vec![("is_processing", Bool(true))]),
+                ]),
+                200,
+            ));
+        }
+        Ok((
+            s("llamacpp:requests_processing 2\nllamacpp:requests_deferred 5"),
+            200,
+        ))
+    })
+    .unwrap();
+    let expected = oracle.ask(&Array(vec![s("queue_deferred")]));
+    assert_eq!(Array(vec![s("ok"), lane]), array(&expected)[0]);
+
+    let unknown = local::llama("linux-5080", "http://127.0.0.1", "now", None, &|url| {
+        if url.ends_with("/health") {
+            return Ok((Null, 501));
+        }
+        if url.ends_with("/slots") {
+            return Ok((
+                Array(vec![Value::object(vec![]), Value::object(vec![])]),
+                200,
+            ));
+        }
+        Ok((Value::object(vec![]), 200))
+    })
+    .unwrap();
+    assert_eq!(unknown.get("state"), Some(&s("unknown")));
+    let expected = oracle.ask(&Array(vec![s("health_501")]));
+    assert_eq!(Array(vec![s("ok"), unknown]), array(&expected)[0]);
+}
+
+#[test]
 // suite_lanes_local.py: def collect_local_lanes(now, config)
 fn rejected_inputs() {
     let mut oracle = Oracle::new(SCRIPT);
@@ -687,25 +819,24 @@ fn rejected_inputs() {
             s(""),
         ])
     };
-    for bad in [
-        num(3),
-        Array(vec![]),
-        Null,
-        Bool(false),
-        Float(1.2),
-        Value::Object(vec![]),
+    for urls in [
+        vec![("linux-5080", num(3)), ("mbp-muse", Null)],
+        vec![("linux-5080", Array(vec![]))],
+        vec![("linux-5080", Null)],
+        vec![("linux-5080", Bool(false))],
+        vec![("linux-5080", Float(1.2))],
+        vec![("linux-5080", Value::Object(vec![]))],
+        vec![("mbp-muse", Null), ("mini-ollama", num(3))],
+        vec![("mini-ollama", Bool(false))],
+        vec![("macpro-router", Array(vec![])), ("linux-5080", Null)],
     ] {
-        let config = Value::object(vec![(
-            "local_urls",
-            Value::object(vec![
-                ("linux-5080", bad),
-                ("mbp-muse", s("fixture")),
-                ("mini-ollama", s("fixture")),
-                ("macpro-router", s("fixture")),
-            ]),
-        )]);
-        let error = local::collect_local_lanes_with("now", &config, Arc::new(|_| Ok((Null, 501))))
-            .unwrap_err();
+        let config = Value::object(vec![("local_urls", Value::object(urls))]);
+        let error = local::collect_local_lanes_with(
+            "now",
+            &config,
+            Arc::new(|_| panic!("invalid config must be refused before probing")),
+        )
+        .unwrap_err();
         assert_eq!(
             failed(error),
             oracle.ask(&Array(vec![s("invalid"), config]))

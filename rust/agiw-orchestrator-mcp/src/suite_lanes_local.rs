@@ -6,7 +6,7 @@ use crate::{http_client, python_sum, url_split};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const TIMEOUT: f64 = 1.5;
@@ -14,6 +14,35 @@ pub const TIMEOUT: f64 = 1.5;
 pub const PROBE_WAIT: Duration = Duration::from_millis(2100);
 const LIMIT: usize = 1024 * 1024;
 const FAILED: &str = "probe failed or timed out";
+
+struct LaneWorkers {
+    serial: Mutex<()>,
+    busy: Mutex<[bool; 3]>,
+    available: Condvar,
+}
+
+impl LaneWorkers {
+    const fn new() -> Self {
+        Self {
+            serial: Mutex::new(()),
+            busy: Mutex::new([false; 3]),
+            available: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, [bool; 3]> {
+        self.busy.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct LaneBusy(&'static LaneWorkers, usize);
+
+impl Drop for LaneBusy {
+    fn drop(&mut self) {
+        self.0.lock()[self.1] = false;
+        self.0.available.notify_one();
+    }
+}
 
 struct Local {
     id: &'static str,
@@ -391,7 +420,7 @@ pub fn get_with_timer<S: Read + Write, Cancel: FnOnce() -> bool>(
         stream,
         failure: None,
     });
-    // Cancel even on a failed request or 501. Python checks expiry only after a bounded read.
+    // Cancel even on a failed request or 501.
     let response = request(&mut reader, port, &path);
     let expired = cancel();
     let Some(body) = response.map_err(|e| read_error(reader.get_mut(), e, expired))? else {
@@ -437,17 +466,33 @@ fn request<S: Read + Write>(
     port: u16,
     path: &str,
 ) -> Result<Option<Vec<u8>>, ProbeError> {
-    let request = transport::request_text(port, path)?;
-    reader
-        .get_mut()
+    let request = transport::request_text(port, path).map_err(|error| {
+        if error.code == "UNICODEENCODEERROR" {
+            ProbeError {
+                code: "OSERROR",
+                message: error.message,
+            }
+        } else {
+            error
+        }
+    })?;
+    let socket = reader.get_mut();
+    socket
         .stream
         .write_all(request.as_bytes())
-        .map_err(|e| socket_error(&e))?;
+        .inspect_err(|e| socket.failure = Some(socket_error(e)))?;
     for _ in 0..http_client::MAX_INTERIM_RESPONSES {
         let line = response_line(reader)?;
-        let (version, status) = http_client::parse_status(&line).ok_or_else(bad_response)?;
+        let invalid_status = || {
+            if line.ends_with(b"\n") {
+                bad_response()
+            } else {
+                ProbeError::new("incomplete_status")
+            }
+        };
+        let (version, status) = http_client::parse_status(&line).ok_or_else(invalid_status)?;
         if status != 100 && version != "HTTP/0.9" && !version.starts_with("HTTP/1.") {
-            return Err(bad_response());
+            return Err(invalid_status());
         }
         let mut headers = Vec::new();
         for index in 0..=http_client::MAX_HEADERS {
@@ -494,6 +539,9 @@ fn socket_error(error: &io::Error) -> ProbeError {
 // suite_lanes_local.py: def _get(url, timeout=TIMEOUT)
 fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError, expired: bool) -> ProbeError {
     if let Some(failure) = reader.failure.take() {
+        if expired {
+            return refusal("TIMEOUTERROR", "probe_timeout");
+        }
         return failure;
     }
     if error.code != "PROBEERROR" {
@@ -501,10 +549,12 @@ fn read_error<R>(reader: &mut ResponseReader<R>, error: ProbeError, expired: boo
     }
     match error.message.as_str() {
         // The transport reports oversize after successfully reading LIMIT + 1 bytes.
-        Some("oversize") if expired => refusal("TIMEOUTERROR", "probe_timeout"),
+        Some("oversize" | "incomplete_status" | "incomplete_body") if expired => {
+            refusal("TIMEOUTERROR", "probe_timeout")
+        }
         Some("oversize") => refusal("VALUEERROR", "response_too_large"),
         Some("timeout") => refusal("TIMEOUTERROR", "timed out"),
-        Some("incomplete_body" | "unavailable") => bad_response(),
+        Some("incomplete_status" | "incomplete_body" | "unavailable") => bad_response(),
         _ => error,
     }
 }
@@ -637,7 +687,7 @@ fn rates(raw: &str, metrics: &mut Value) -> Result<(), ProbeError> {
             name,
             "llamacpp:tokens_predicted_total"
                 | "llamacpp:tokens_predicted_seconds_total"
-                | "llamacpp:requests_processing"
+                | "llamacpp:requests_deferred"
                 | "llamacpp:n_busy_slots"
         ) {
             continue;
@@ -657,7 +707,7 @@ fn rates(raw: &str, metrics: &mut Value) -> Result<(), ProbeError> {
         match name {
             "llamacpp:tokens_predicted_total" => predicted = n,
             "llamacpp:tokens_predicted_seconds_total" => seconds = n,
-            "llamacpp:requests_processing" if metrics.get("queue") == Some(&Value::Null) => {
+            "llamacpp:requests_deferred" if metrics.get("queue") == Some(&Value::Null) => {
                 metrics.set("queue", n.map_or(Value::Null, Value::Float))
             }
             _ => {}
@@ -747,6 +797,60 @@ fn unavailable(error: &ProbeError) -> bool {
 
 pub type Fetch = dyn Fn(&PyStr) -> Reply + Send + Sync;
 
+fn slot_counts(slots: &Value) -> Option<(Value, Value)> {
+    let rows = match slots {
+        Value::Array(rows) => rows,
+        Value::Object(_) => {
+            if slots.get("complete") == Some(&Value::Bool(false))
+                || slots.get("truncated") == Some(&Value::Bool(true))
+            {
+                return None;
+            }
+            let (Value::Integer(busy), Value::Integer(total)) =
+                (slots.get("busy")?, slots.get("total")?)
+            else {
+                return None;
+            };
+            if busy.starts_with('-')
+                || total.starts_with('-')
+                || total == "0"
+                || (busy.len(), busy) > (total.len(), total)
+            {
+                return None;
+            }
+            match slots.get("slots") {
+                None => return Some((Value::Integer(busy.clone()), Value::Integer(total.clone()))),
+                Some(Value::Array(rows)) => rows,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut active = 0;
+    for row in rows {
+        let Value::Bool(processing) = row.get("is_processing")? else {
+            return None;
+        };
+        if let Some(id) = row.get("id") {
+            if !matches!(id, Value::String(_) | Value::Integer(_))
+                || !seen.insert(json::dumps(id, json::DUMPS_COMPACT))
+            {
+                return None;
+            }
+        }
+        active += i128::from(*processing);
+    }
+    let counts = (Value::integer(active), Value::integer(rows.len() as i128));
+    if rows.is_empty()
+        || matches!(slots, Value::Object(_))
+            && (slots.get("busy")? != &counts.0 || slots.get("total")? != &counts.1)
+    {
+        return None;
+    }
+    Some(counts)
+}
+
 // suite_lanes_local.py: def _llama(lane_id, base, now, model)
 pub fn llama(
     id: &str,
@@ -758,7 +862,7 @@ pub fn llama(
     let base = base.into();
     let mut metrics = empty_metrics();
     let mut probe = || -> Result<Value, ProbeError> {
-        fetch(&(base.clone() + "/health"))?;
+        let (_, health_code) = fetch(&(base.clone() + "/health"))?;
         let (props, _) = fetch(&(base.clone() + "/props"))?;
         let (slots, status) = fetch(&(base.clone() + "/slots"))?;
         let (raw, metrics_code) = match fetch(&(base.clone() + "/metrics")) {
@@ -766,18 +870,8 @@ pub fn llama(
             Err(e) if unavailable(&e) => (Value::Null, 0),
             Err(e) => return Err(e),
         };
-        let (busy, total) = match (&slots, status) {
-            (Value::Array(rows), 200) => (
-                Value::integer(
-                    rows.iter()
-                        .filter(|r| r.get("is_processing") == Some(&Value::Bool(true)))
-                        .count() as i128,
-                ),
-                Value::integer(rows.len() as i128),
-            ),
-            (Value::Object(_), 200) => (metric(&slots, "busy")?, metric(&slots, "total")?),
-            _ => (Value::Null, Value::Null),
-        };
+        let counts = (status == 200).then(|| slot_counts(&slots)).flatten();
+        let (busy, total) = counts.clone().unwrap_or((Value::Null, Value::Null));
         let mut reason = "health ok".to_owned();
         if busy != Value::Null && total != Value::Null {
             reason += &format!(
@@ -794,7 +888,7 @@ pub fn llama(
                 &mut metrics,
             )?;
         }
-        if metrics.get("tok_s") == Some(&Value::Null) && metrics_code != 200 && status == 200 {
+        if metrics.get("tok_s") == Some(&Value::Null) && metrics_code != 200 && counts.is_some() {
             metrics.set("tok_s", slot_rate(&slots)?);
         }
         if nonnegative(metrics.get("tok_s"))?.is_none() {
@@ -809,6 +903,18 @@ pub fn llama(
         } else {
             None
         };
+        if health_code != 200 {
+            metrics.set("slots_busy", Value::Null);
+            metrics.set("slots_total", Value::Null);
+            return Ok(lane(
+                id,
+                now,
+                "unknown",
+                "health unavailable",
+                actual.or_else(|| model.map(PyStr::from)),
+                Some(std::mem::replace(&mut metrics, Value::Null)),
+            ));
+        }
         Ok(lane(
             id,
             now,
@@ -854,13 +960,19 @@ pub fn ollama(base: impl Into<PyStr>, now: &str, fetch: &Fetch) -> Result<Value,
     };
     let names: Vec<_> = rows
         .iter()
-        .filter_map(|row| match row.get("name") {
-            Some(Value::String(name)) => Some(name.clone()),
-            _ => None,
+        .filter_map(|row| {
+            ["name", "model"].into_iter().find_map(|key| {
+                row.get(key)?
+                    .as_pystr()
+                    .filter(|name| !name.strip().is_empty())
+                    .cloned()
+            })
         })
         .collect();
-    Ok(if names.is_empty() {
+    Ok(if rows.is_empty() {
         lane(id, now, "idle", "no models loaded", None, None)
+    } else if names.is_empty() {
+        lane(id, now, "unknown", "loaded models unavailable", None, None)
     } else {
         lane(
             id,
@@ -901,6 +1013,18 @@ pub fn collect_local_lanes_in(
     router: ProbeContext,
     fetch: impl Fn(&PyStr, ProbeContext) -> Reply + Send + Sync + 'static,
 ) -> Result<Vec<Value>, ProbeError> {
+    static WORKERS: LaneWorkers = LaneWorkers::new();
+    collect_with_workers(&WORKERS, now, config, router, fetch)
+}
+
+fn collect_with_workers(
+    workers: &'static LaneWorkers,
+    now: &str,
+    config: &Value,
+    router: ProbeContext,
+    fetch: impl Fn(&PyStr, ProbeContext) -> Reply + Send + Sync + 'static,
+) -> Result<Vec<Value>, ProbeError> {
+    let _serial = workers.serial.lock().unwrap_or_else(|e| e.into_inner());
     let fetch = Arc::new(fetch);
     let base = |item: &Local| match config.get("local_urls").and_then(|row| row.get(item.id)) {
         Some(Value::String(url)) => Ok(url.clone()),
@@ -915,28 +1039,44 @@ pub fn collect_local_lanes_in(
             Err(refusal("TYPEERROR", &message))
         }
     };
-    let mut pending = Vec::new();
-    for item in &LANES[..3] {
-        let (send, receive) = mpsc::channel();
-        pending.push(receive);
-        let url = base(item);
-        let now = now.to_owned();
-        let fetch = Arc::clone(&fetch);
-        std::thread::Builder::new()
-            .spawn(move || {
-                let fetch = move |url: &PyStr| fetch(url, ProbeContext::DIRECT);
-                let row = url.and_then(|url| {
-                    if item.id == "mini-ollama" {
+    // Python probes the router inline before reading worker results in lane order.
+    let router_base = base(&LANES[3])?;
+    let urls = LANES[..3].iter().map(base).collect::<Result<Vec<_>, _>>()?;
+    let start =
+        |index: usize, url: PyStr, send: mpsc::Sender<_>, mut busy: MutexGuard<'_, [bool; 3]>| {
+            let item = &LANES[index];
+            busy[index] = true;
+            drop(busy);
+            let guard = LaneBusy(workers, index);
+            let now = now.to_owned();
+            let fetch = Arc::clone(&fetch);
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let guard = guard;
+                    let fetch = move |url: &PyStr| fetch(url, ProbeContext::DIRECT);
+                    let row = if item.id == "mini-ollama" {
                         ollama(&url, &now, &fetch)
                     } else {
                         llama(item.id, &url, &now, item.model, &fetch)
-                    }
-                });
-                let _ = send.send(row);
-            })
-            .map_err(|_| refusal("RUNTIMEERROR", "can't start new thread"))?;
+                    };
+                    drop(guard);
+                    let _ = send.send(row);
+                })
+                .map_err(|_| refusal("RUNTIMEERROR", "can't start new thread"))
+        };
+    let mut pending = Vec::new();
+    let mut deferred = Vec::new();
+    for (index, url) in urls.into_iter().enumerate() {
+        let (send, receive) = mpsc::channel();
+        pending.push(receive);
+        let busy = workers.lock();
+        if busy[index] {
+            deferred.push((index, url, send));
+        } else {
+            start(index, url, send, busy)?;
+        }
     }
-    let router = fetch(&(base(&LANES[3])? + "/stats"), router);
+    let router = fetch(&(router_base + "/stats"), router);
     if let Err(e) = &router {
         if !unavailable(e) {
             return Err(e.clone());
@@ -976,6 +1116,26 @@ pub fn collect_local_lanes_in(
         win,
     );
     let deadline = Instant::now() + PROBE_WAIT;
+    // Retry whichever lane frees up first, sharing the row deadline.
+    while !deferred.is_empty() {
+        let busy = workers.lock();
+        let (busy, _) = workers
+            .available
+            .wait_timeout_while(
+                busy,
+                deadline.saturating_duration_since(Instant::now()),
+                |busy| deferred.iter().all(|(index, _, _)| busy[*index]),
+            )
+            .unwrap_or_else(|e| e.into_inner());
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Some(pos) = deferred.iter().position(|(index, _, _)| !busy[*index]) else {
+            break;
+        };
+        let (index, url, send) = deferred.swap_remove(pos);
+        start(index, url, send, busy)?;
+    }
     let mut result = Vec::with_capacity(5);
     for (item, receive) in LANES.iter().zip(pending) {
         result.push(
@@ -1038,4 +1198,164 @@ fn get_with_expired_deadline() {
         Array(vec![s(error.code), s(error.message)]),
         array(&expected)[0]
     );
+}
+
+#[test]
+fn real_get_times_out_when_the_peer_stalls() {
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn stall(drip: bool) -> io::Result<(u16, Arc<AtomicBool>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            if drip {
+                let mut buf = [0u8; 256];
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let _ = stream.read(&mut buf);
+                // Headers arrive at once so a later byte keeps resetting the socket timeout.
+                if stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {
+                    return;
+                }
+                while !flag.load(Ordering::SeqCst) {
+                    if stream.write_all(b" ").is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                }
+            } else {
+                while !flag.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        Ok((port, stop))
+    }
+
+    let timeout = 0.3;
+    let limit = Duration::from_secs_f64(timeout + 0.5);
+    for drip in [false, true] {
+        let (port, stop) = stall(drip).expect("loopback listener");
+        let url = format!("http://127.0.0.1:{port}/stats");
+        let started = Instant::now();
+        let error = get(&url, timeout).unwrap_err();
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(error.code, "TIMEOUTERROR", "{error:?} drip={drip}");
+        assert!(elapsed <= limit, "{elapsed:?} drip={drip}");
+    }
+}
+
+#[test]
+fn collect_retries_busy_lane_after_router_error() {
+    static WORKERS: LaneWorkers = LaneWorkers::new();
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let (finished, previous) = mpsc::channel();
+    let running = Mutex::new(running);
+    let held = Mutex::new(held);
+    let first = collect_with_workers(
+        &WORKERS,
+        "first",
+        &Value::Null,
+        ProbeContext::DIRECT,
+        move |url, _| {
+            if url.ends_with("18901/health") {
+                started.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(PROBE_WAIT * 2).unwrap();
+            } else if url.ends_with("18901/metrics") {
+                finished.send(()).unwrap();
+            } else if url.ends_with("/stats") {
+                running.lock().unwrap().recv_timeout(PROBE_WAIT).unwrap();
+                return Err(refusal("OVERFLOWERROR", "router error"));
+            }
+            Ok((Value::Null, 200))
+        },
+    );
+    assert_eq!(first.unwrap_err().code, "OVERFLOWERROR");
+    assert!(WORKERS.lock()[1]);
+
+    let previous = Mutex::new(previous);
+    let second = collect_with_workers(
+        &WORKERS,
+        "second",
+        &Value::Null,
+        ProbeContext::DIRECT,
+        move |url, _| {
+            if url.ends_with("/stats") {
+                let release = release.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(25));
+                    release.send(()).unwrap();
+                });
+            } else if url.ends_with("18901/health") {
+                previous.lock().unwrap().try_recv().unwrap();
+            }
+            Ok((Value::Null, 501))
+        },
+    )
+    .unwrap();
+    let muse = &second[1];
+    assert_eq!(
+        muse.get("reason"),
+        Some(&Value::string("health unavailable"))
+    );
+    assert_eq!(muse.get("model"), Some(&Value::string("muse-glimmer-30b")));
+    assert_eq!(*WORKERS.lock(), [false; 3]);
+}
+
+#[test]
+fn overlapping_collect_does_not_start_a_second_worker_per_lane() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    let inflight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let fetch = {
+        let inflight = Arc::clone(&inflight);
+        let peak = Arc::clone(&peak);
+        Arc::new(move |url: &PyStr| {
+            let n = inflight.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(n, Ordering::SeqCst);
+            if !url.ends_with("/stats") {
+                thread::sleep(Duration::from_millis(2500));
+            }
+            inflight.fetch_sub(1, Ordering::SeqCst);
+            Ok((Value::object(Vec::<(&str, Value)>::new()), 200))
+        })
+    };
+    let done = Arc::new(AtomicBool::new(false));
+    let first = {
+        let fetch = Arc::clone(&fetch);
+        let done = Arc::clone(&done);
+        thread::spawn(move || {
+            let result = collect_local_lanes_with("now", &Value::Object(vec![]), fetch);
+            done.store(true, Ordering::SeqCst);
+            result
+        })
+    };
+    let started = std::time::Instant::now();
+    while !done.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(4) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    let second = collect_local_lanes_with("now", &Value::Object(vec![]), fetch).unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed >= PROBE_WAIT, "{elapsed:?}");
+    assert!(
+        elapsed < PROBE_WAIT + Duration::from_millis(500),
+        "{elapsed:?}"
+    );
+    drop(first);
+    assert!(
+        peak.load(Ordering::SeqCst) <= 5,
+        "{}",
+        peak.load(Ordering::SeqCst)
+    );
+    assert_eq!(second[0].get("reason"), Some(&Value::string(FAILED)));
 }

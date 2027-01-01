@@ -302,3 +302,27 @@ fn repeated_stop_and_self_stop_match_python() {
         session.idle_poll(60.0, WALL);
     }
 }
+
+#[test]
+fn panic_in_heartbeat_discards_previous_and_retries() {
+    use std::sync::atomic::AtomicUsize;
+    let _serial = TESTS.lock().unwrap();
+    let step = Arc::new(AtomicUsize::new(0));
+    let probe = step.clone();
+    let timer = step.clone();
+    let worker = WindowsWorker::new(
+        Box::new(move |_| {
+            assert_ne!(probe.load(Ordering::SeqCst), 1);
+            Outcome::Observed.reply()
+        }),
+        Box::new(move || timer.load(Ordering::SeqCst) as f64 * 60.),
+        Box::new(|| WALL),
+    );
+    for (i, state) in ["advertised", "unknown", "advertised"].iter().enumerate() {
+        step.store(i, Ordering::SeqCst);
+        worker.windows_worker(WALL);
+        assert!(worker.hold(Duration::from_secs(2)).finished());
+        let (reading, _) = worker.windows_worker(WALL);
+        assert_eq!(reading.get("state").and_then(Value::as_str), Some(*state));
+    }
+}

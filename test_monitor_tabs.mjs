@@ -630,6 +630,8 @@ test('the map node word checks measured health, then stale, then not configured,
   const words = vm.runInContext(`${source}\n__statusWordCases.map(([node]) => statusWord(node));`, vm.createContext({__statusWordCases: cases}));
   assert.deepEqual(words, cases.map(([, expected]) => expected));
   assert.deepEqual([...new Set(words)], ['OK', 'DEGRADED', 'DOWN', 'STALE', 'NOT CONFIGURED', 'DISCONNECTED']);
+  const unavailable = vm.runInContext(`${source}\nfeedUnavailable = true; statusWord({factState: 'endpoint answering', health: 'ok'});`, vm.createContext({}));
+  assert.equal(unavailable, 'DISCONNECTED');
 });
 
 
@@ -718,7 +720,40 @@ test('job absence requires its own observation clock and complete projection',()
   sample.windowsJobs.observationAgeSeconds=0;sample.windowsJobs.projectionComplete=false;
   assert.equal(byId(deriveMonitors(sample,{feedFresh:true,snapshotAge:0}),'job:j').word,'UNKNOWN');
   sample.windowsJobs.projectionComplete=true;
+  sample.windowsJobs.inFlight[0].timeoutSeconds=60;
   assert.equal(byId(deriveMonitors(sample,{feedFresh:true,snapshotAge:0}),'job:j').word,'RUNNING');
+});
+
+test('an expired in-flight job is not running on the job or client tab', () => {
+  const sample = {schemaVersion: 1, sampledAt: 99, host: 'mac',
+    windowsJobs: {schemaVersion: 1, complete: true, liveAvailable: true, observationAgeSeconds: 0,
+      inFlight: [{id: 'mac-123456789012', client: 'codex', ageSeconds: 89, timeoutSeconds: 60}], recent: []},
+    clients: [{id: 'codex'}]};
+  const tabs = deriveMonitors(sample, {feedFresh: true, now: 101});
+  assert.notEqual(byId(tabs, 'job:mac-123456789012').word, 'RUNNING');
+  assert.notEqual(byId(tabs, 'client:codex').word, 'RUNNING');
+});
+
+test('an in-flight job ages from the snapshot time when snapshotAge is omitted', () => {
+  const sample = {schemaVersion: 1, sampledAt: 100, host: 'mac',
+    windowsJobs: {schemaVersion: 1, complete: true, liveAvailable: true, observationAgeSeconds: 0,
+      inFlight: [{id: 'mac-123456789012', client: 'codex', ageSeconds: 88, timeoutSeconds: 60}], recent: []},
+    clients: [{id: 'codex'}]};
+  assert.equal(byId(deriveMonitors(sample, {feedFresh: true, now: 100}), 'job:mac-123456789012').word, 'RUNNING');
+  assert.notEqual(byId(deriveMonitors(sample, {feedFresh: true, now: 103}), 'job:mac-123456789012').word, 'RUNNING');
+  assert.equal(byId(deriveMonitors(sample, {feedFresh: true, now: 102, snapshotAge: 2}), 'job:mac-123456789012').word, 'RUNNING');
+});
+
+test('in-flight jobs count confirmed rows and treat unconfirmed liveness as unknown', () => {
+  const row = (id, ageSeconds) => ({id, client: 'codex', ageSeconds, timeoutSeconds: 60});
+  const sample = extra => ({...demoSnapshot(), windowsJobs: {schemaVersion: 1, complete: true, liveAvailable: true,
+    observationAgeSeconds: 0, inFlight: extra, recent: []}});
+  const metric = jobs => byId(deriveMonitors(sample(jobs), {feedFresh: true, fictional: true, snapshotAge: 2}), 'machine:pc')
+    .metrics.find(item => item.label === 'In-flight jobs').value;
+  assert.equal(metric([row('mac-aaaaaaaaaaaa', 10)]), '1');
+  assert.equal(metric([row('mac-aaaaaaaaaaaa', 89)]), 'Unknown');
+  assert.notEqual(metric([row('mac-aaaaaaaaaaaa', 89)]), '0');
+  assert.equal(metric([row('mac-aaaaaaaaaaaa', 10), row('mac-bbbbbbbbbbbb', 89)]), '1 confirmed · 1 unknown');
 });
 
 
@@ -853,4 +888,22 @@ test('inferred history keeps a conflicting attempt when the current run is infer
     const live = {runId: 'route', attemptId: 1, traceKey: 'router-active:', ...marker};
     assert.deepEqual(activityEvidence({runs: [live, failed]}).history, [failed]);
   }
+});
+
+test('a stale full sample withdraws endpoint claims before PC facts expire', () => {
+  const snapshot = fleetSnapshot(), now = fleetFixture.now + 4;
+  const tabs = deriveMonitors(snapshot, {now, feedFresh: false});
+  assert.match(byId(tabs, 'all').word, /Answering count unknown/);
+  assert.match(byId(tabs, 'machine:registry:pc').word, /stale/);
+  assert.match(byId(tabs, 'machine:peer:spare').word, /last known/i);
+  assert.equal(byId(deriveMonitors(snapshot, {now, feedFresh: true}), 'machine:registry:pc').word, '2 of 2 lanes answering');
+});
+
+test('disconnected map tabs and badges withdraw endpoint claims', () => {
+  const options = {now: fleetFixture.now, feedUnavailable: true}, map = fleetSnapshot();
+  const tabs = mapMonitors(map, options);
+  assert.equal(byId(tabs, 'all').word, 'DISCONNECTED');
+  assert.match(byId(tabs, 'registry:pc').word, /stale/);
+  assert.equal(byId(tabs, 'registry:pc:fast').word, 'STALE');
+  assert.equal(mapEvidence(map, options).badges.lane, 'Not measured');
 });

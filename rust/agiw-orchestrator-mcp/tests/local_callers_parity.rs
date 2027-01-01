@@ -4,7 +4,7 @@ mod python_version;
 
 use agiw_orchestrator_mcp::json::{self, Parsed, Value};
 use agiw_orchestrator_mcp::local_callers::{
-    endpoint, listeners, parse, CallerError, CommandOutput, LocalCallers,
+    endpoint, listeners, parse, validate_output, CallerError, CommandOutput, LocalCallers,
 };
 use agiw_orchestrator_mcp::{
     ip_address, mem_guard_common, process, py_int, python_str, telemetry_records,
@@ -340,8 +340,8 @@ fn socket_pairs_and_grouping_match_python() {
 
 pub mod metadata {
     // telemetry.py: def _bounded_command(arguments, *, limit, timeout, ok_codes, merge_stderr)
-    pub(super) fn run(command: &str) -> Result<String, super::CallerError> {
-        bounded_command(&[command.into()], 0.5, 8192, &[0, 1])
+    pub(super) fn run(args: &[String]) -> Result<String, super::CallerError> {
+        bounded_command(args, 0.5, 8192, &[0, 1])
             .map_err(|CallerError(code, detail)| super::CallerError(code, detail))
     }
 
@@ -351,7 +351,7 @@ pub mod metadata {
 // telemetry.py: def _bounded_command(arguments, *, limit, timeout, ok_codes, merge_stderr)
 fn metadata_spawn_case(command: &str, expected_code: &str) {
     python_version::require_python();
-    let result = metadata::run(command);
+    let result = metadata::run(&[command.into()]);
     let code = result.as_ref().expect_err("command must fail to start").0;
     let mut cases = Cases::default();
     cases.add(
@@ -361,6 +361,24 @@ fn metadata_spawn_case(command: &str, expected_code: &str) {
     );
     cases.compare();
     assert_eq!(code, expected_code, "{command}");
+}
+
+#[test]
+fn metadata_failure_stops_background_writer() {
+    use std::fs;
+    let dir = agiw_orchestrator_mcp::urandom::mkdtemp("metadata-exit-").unwrap();
+    let marker = dir.join("done");
+    let result = metadata::run(&[
+        "/bin/sh".into(),
+        "-c".into(),
+        "exec >/dev/null 2>&1; (/bin/sleep .3; touch \"$0\") & exit 7".into(),
+        marker.to_str().unwrap().into(),
+    ]);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let survived = marker.exists();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(result.unwrap_err().0, "OSERROR");
+    assert!(!survived);
 }
 
 #[test]
@@ -418,6 +436,11 @@ fn pids_case(cases: &mut Cases, state: &str, text: &str, code: i32, err: &str, d
 }
 
 #[test]
+fn incomplete_socket_is_not_an_empty_listing() {
+    assert!(validate_output("p10\ncStudio\nf4\n", "ESTABLISHED", 5200).is_err());
+}
+
+#[test]
 // local_callers.py: def _pids(self, state: str, port: int, deadline: float) -> str
 fn process_envelopes_and_diagnostics_match_python() {
     python_version::require_python();
@@ -430,6 +453,9 @@ fn process_envelopes_and_diagnostics_match_python() {
         "p4",
         "p4\n",
         "p4\ncX\n",
+        "p4\ncX\nf4\n",
+        "p4\ncX\nf4\nf5\nn*:4321\n",
+        "p4\ncX\nf4\np5\ncY\nn*:4321\n",
         "cX\n",
         "p7\np8\ncY\n",
         "p3\nc\n",

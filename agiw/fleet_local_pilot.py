@@ -16,6 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .fleet_resources import pilot_data
 from .fleet_routing_plan import WORKERS, HostedEvidence, WorkerEvidence, plan
 from .windows_worker_receipt_check import valid_route
 
@@ -102,9 +103,12 @@ def _model_ids(items, loaded_only):
     for m in items:
         if not isinstance(m, dict):
             continue
-        state = m.get("state")
-        if loaded_only and state is not None and state != "loaded":
+        if loaded_only and not _lmstudio_resident(m):
             continue
+        if not loaded_only and "status" in m:
+            status = m["status"]
+            if not isinstance(status, dict) or status.get("value") != "loaded":
+                continue
         ident = m.get("id")
         if isinstance(ident, str) and ident and len(ident) <= 200:
             ids.append(ident)
@@ -113,20 +117,26 @@ def _model_ids(items, loaded_only):
     return ids
 
 
-def detect_models(base_url, getter=get):
-    """llama-server /v1/models first; LM Studio /api/v0/models only on 404/unavailable."""
+def _llama_healthy(base, getter):
     try:
-        data = getter(base_url + "/v1/models")
+        health = getter(base + "/health")
     except PROBE_ERRORS:
-        data, unavailable = None, True
-    else:
-        unavailable = False
-    if not unavailable:
-        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-            raise Refused("MODELS_INVALID")
-        return _model_ids(data["data"], False), "llama-server"
+        return False
+    return isinstance(health, dict) and health.get("status") == "ok"
+
+
+def _catalog(base, getter, llama):
+    if llama:
+        try:
+            data = getter(base + "/v1/models")
+        except PROBE_ERRORS:
+            pass
+        else:
+            if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+                raise Refused("MODELS_INVALID")
+            return _model_ids(data["data"], False), "llama-server"
     try:
-        data = getter(base_url + "/api/v0/models")
+        data = getter(base + "/api/v0/models")
     except PROBE_ERRORS as exc:
         raise Refused("MODELS_UNAVAILABLE") from exc
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
@@ -134,25 +144,24 @@ def detect_models(base_url, getter=get):
     return _model_ids(data["data"], True), "lm-studio"
 
 
+def detect_models(base_url, getter=get):
+    """LM Studio also lists unloaded models at /v1/models."""
+    return _catalog(base_url, getter, _llama_healthy(base_url, getter))
+
+
 def _lmstudio_loaded(item, model):
-    ctx = item.get("loaded_context_length") if isinstance(item, dict) else None
-    return (
-        isinstance(item, dict)
-        and item.get("id") == model
-        and item.get("state") == "loaded"
-        and type(ctx) is int
-        and ctx > 0
-    )
+    return isinstance(item, dict) and item.get("id") == model and _lmstudio_resident(item)
+
+
+def _lmstudio_resident(item):
+    ctx = item.get("loaded_context_length")
+    return item.get("state") == "loaded" and type(ctx) is int and ctx > 0
 
 
 def readiness(url, model, getter=get):
     base = endpoint(url)
-    try:
-        health = getter(base + "/health")
-    except PROBE_ERRORS:
-        health = None
-    if isinstance(health, dict) and health.get("status") == "ok":
-        models, _source = detect_models(base, getter=getter)
+    if _llama_healthy(base, getter):
+        models, _source = _catalog(base, getter, True)
         if model not in models:
             raise Refused("MODEL_NOT_VERIFIED")
         # llama.cpp /slots must explicitly establish every slot is idle. Missing is unknown.
@@ -172,7 +181,7 @@ def readiness(url, model, getter=get):
     return WorkerEvidence(time.time(), True, True, True, False)
 
 
-ROUTER_CONFIG = PILOT / "fleet-workers.json"
+ROUTER_CONFIG = pilot_data(PILOT / "fleet-workers.json")
 # Per-lane model-call timeout (seconds). Monterey generates at ~1 tok/s, so it needs far longer.
 # Lane defaults (max_tokens, model_timeout_s, job_timeout_s) live in fleet-workers.json "lanes".
 DEFAULT_MODEL_TIMEOUT_S = 30
@@ -331,7 +340,7 @@ def _acceptance_criteria(program):
     if not name:
         return []
     try:
-        manifest = json.loads((PILOT / "program-tasks.json").read_bytes())
+        manifest = json.loads(pilot_data(PILOT / "program-tasks.json").read_bytes())
         criteria = manifest["tasks"][name]["acceptanceCriteria"]
     except (OSError, KeyError, TypeError, ValueError):
         return []

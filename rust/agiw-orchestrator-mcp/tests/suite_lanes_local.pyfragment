@@ -100,6 +100,28 @@ for line in sys.stdin:
                 reply = b"broken\r\n"
                 local._get = get
                 result = local.collect_local_lanes("now", {})
+            elif operation == "queue_deferred":
+                def queued(url):
+                    if url.endswith("/health"):
+                        return {"status": "ok"}, 200
+                    if url.endswith("/props"):
+                        return {"model": "x"}, 200
+                    if url.endswith("/slots"):
+                        return [{"is_processing": True}, {"is_processing": True}], 200
+                    if url.endswith("/metrics"):
+                        return "llamacpp:requests_processing 2\nllamacpp:requests_deferred 5", 200
+                    raise AssertionError(url)
+                local._get = queued
+                result = local._llama("linux-5080", "http://127.0.0.1", "now", None)
+            elif operation == "health_501":
+                def unhealthy(url):
+                    if url.endswith("/health"):
+                        return None, 501
+                    if url.endswith("/slots"):
+                        return [{}, {}], 200
+                    return {}, 200
+                local._get = unhealthy
+                result = local._llama("linux-5080", "http://127.0.0.1", "now", None)
             elif operation == "broken_metrics":
                 reply = b"broken\r\n"
                 def fetch(url):

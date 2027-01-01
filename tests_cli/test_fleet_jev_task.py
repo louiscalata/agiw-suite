@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -280,6 +281,30 @@ class AnalyzerTests(unittest.TestCase):
             post("x"),
             {"status": "unavailable", "stage": "post", "errorCode": "JEV_LEDGER_BUSY"},
         )
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    def test_failed_analyzer_stops_background_writer(self):
+        script = self.root / "analyzer"
+        script.write_text('#!/bin/sh\n(sleep .3; touch "$0.done") >/dev/null 2>&1 &\nexit 7\n')
+        script.chmod(0o700)
+        pre, _ = jev.make_analyzers(str(script), timeout=3)
+        self.assertEqual(pre("x")["errorCode"], "JEV_INVALID_OUTPUT")
+        time.sleep(0.6)
+        self.assertFalse(script.with_suffix(".done").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    def test_timeout_stops_background_analyzer(self):
+        script = self.root / "analyzer"
+        script.write_text(
+            '#!/bin/sh\ncd "$(dirname "$0")"\n(touch started; sleep 0.7; touch done) & wait\n',
+            encoding="utf-8",
+        )
+        script.chmod(0o700)
+        pre, _ = jev.make_analyzers(str(script), timeout=0.3)
+        self.assertEqual(pre("x")["errorCode"], "JEV_TIMEOUT")
+        self.assertTrue((self.root / "started").exists())
+        time.sleep(0.8)
+        self.assertFalse((self.root / "done").exists())
 
     def test_timeout_is_reported_and_temp_dir_removed(self):
         pre, _post = jev.make_analyzers(str(write_fake(self.root, "timeout")), timeout=0.2)

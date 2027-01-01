@@ -191,7 +191,8 @@ impl Flight {
         if let Err(error) = start(
             name,
             Box::new(move || {
-                let result = read();
+                // The receiver may already have timed out.
+                let result = crate::catch_panic(read);
                 running.store(false, Ordering::Release);
                 drop(tx.send(result));
             }),
@@ -200,7 +201,8 @@ impl Flight {
             return Err(start_error(error));
         }
         match rx.recv_timeout(timeout) {
-            Ok(result) => Ok(Some(result)),
+            Ok(Ok(result)) => Ok(Some(result)),
+            Ok(Err(_)) => Err(FeedError::new("RuntimeError", "share reader failed")),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 self.0.store(false, Ordering::Release);

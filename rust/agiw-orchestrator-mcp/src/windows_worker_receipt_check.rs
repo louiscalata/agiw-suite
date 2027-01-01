@@ -10,6 +10,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub const LIMIT: u64 = 65536;
+// A staged diff can expand to twelve bytes per character under JSON escaping.
+pub const RECEIPT_BODY_LIMIT: usize = 262_144 * 12 + 256 * 1024;
 pub const SOURCE_LIMIT: u64 = 4 * 1024 * 1024;
 pub const JOB_KIND: &str = "agiw.windows.job-receipt.v1";
 pub const JOB_SCHEMA_VERSION: i128 = 2;
@@ -485,10 +487,15 @@ pub fn main_with(
         };
     }
     let model = args["expected_model"].as_pystr();
+    let limit = if job {
+        RECEIPT_BODY_LIMIT as u64
+    } else {
+        LIMIT
+    };
     let receipt = args["receipt"]
         .as_pystr()
         .ok_or_else(|| invalid(UNREADABLE))
-        .and_then(|path| read(path, LIMIT))
+        .and_then(|path| read(path, limit))
         .and_then(|bytes| parse_receipt(&bytes));
     if job {
         let Ok(receipt) = receipt else {

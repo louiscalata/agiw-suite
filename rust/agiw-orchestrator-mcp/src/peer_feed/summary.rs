@@ -89,28 +89,62 @@ pub fn validate_status(doc: &Value, host: &str, now: f64) -> FeedResult<()> {
 }
 
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
-fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
+fn summarize_models(doc: &Value, now: f64) -> FeedResult<(Value, bool)> {
     let Array(raw) = field(doc, "models") else {
         return Ok((Array(Vec::new()), false));
     };
-    let mut seen = HashSet::new();
-    let mut models = Vec::new();
+    let mut ids = PublicIds::default();
+    let mut rows = Vec::new();
     for model in raw.iter().take(MAX_MODELS) {
-        let Some(id) = model_id(model).filter(|id| !id.strip().is_empty()) else {
-            continue;
-        };
-        let id = json::text::take(id, 256);
-        if !seen.insert(id.clone()) {
-            continue;
+        if model_id(model).is_some() {
+            if let Some(id) = ids.read(field(model, "id")) {
+                rows.push((id, model));
+            }
         }
+    }
+    let lanes = !ids.collision
+        && field(doc, "modelsComplete") != &Bool(false)
+        && field(doc, "loadedListComplete") != &Bool(false);
+    let mut seen = HashMap::new();
+    let mut valid = Vec::new();
+    for (id, model) in rows {
+        let lane = if lanes {
+            text(field(model, "lane"), 64).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let (index, previous) = seen
+            .entry((id.clone(), lane))
+            .or_insert((valid.len(), model));
+        if *index == valid.len() {
+            valid.push(Some((id, model)));
+        } else if field(previous, "loadedState") != field(model, "loadedState")
+            || text(field(previous, "activity"), 64) != text(field(model, "activity"), 64)
+        {
+            valid[*index] = None;
+        }
+    }
+    let mut models = Vec::new();
+    for (id, model) in valid.into_iter().flatten() {
         let mut row = Value::object(vec![
-            ("id", Value::String(id)),
+            ("id", Value::string(id)),
             ("loadedState", field(model, "loadedState").clone()),
         ]);
-        for key in ["activity", "lane", "servedModel"] {
+        for key in ["activity", "lane"] {
             if let Some(value) = text(field(model, key), 64) {
                 row.set(key, Value::string(value));
             }
+        }
+        if let Some(served) = served_model(field(model, "servedModel")) {
+            row.set("servedModel", Value::string(json::text::take(&served, 64)));
+        }
+        if !crate::machine_state::slot_current(model, now) {
+            row.set("activity", Value::string("unknown"));
+            models.push(row);
+            continue;
+        }
+        if let Some(at) = model.get("slotObservedUnix") {
+            row.set("slotObservedUnix", at.clone());
         }
         for key in ["slotsBusy", "slotsTotal"] {
             let value = field(model, key);
@@ -123,7 +157,10 @@ fn summarize_models(doc: &Value) -> FeedResult<(Value, bool)> {
         }
         models.push(row);
     }
-    let complete = field(doc, "modelsComplete") != &Bool(false)
+    let complete = doc
+        .get("modelsComplete")
+        .map_or(platform_key(doc) == "platform", |v| v == &Bool(true))
+        && !ids.collision
         && models.len() == raw.len()
         && (platform_key(doc) != "platform"
             || field(doc, "modelsTotal") == &Value::integer(models.len() as i128));
@@ -156,8 +193,10 @@ fn summarize_gpus(doc: &Value) -> FeedResult<Value> {
 }
 
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
-fn health(doc: &Value) -> Option<&str> {
-    string(field(doc, "health")).filter(|word| matches!(*word, "ok" | "degraded" | "down"))
+fn health<'a>(doc: &'a Value, platform: &str) -> Option<&'a str> {
+    string(field(doc, "health")).filter(|word| {
+        matches!(*word, "ok" | "degraded" | "down") || (platform == "windows" && *word == "unknown")
+    })
 }
 
 // peer_feed.py: def _summary(doc, via, now, platform="windows")
@@ -169,7 +208,7 @@ pub fn summary(doc: &Value, via: &str, now: f64, platform: &str) -> FeedResult<V
             "PC observation is dated in the future (clock mismatch)",
         ));
     }
-    let (models, complete) = summarize_models(doc)?;
+    let (models, complete) = summarize_models(doc, now)?;
     let gpus = summarize_gpus(doc)?;
     let memory = field(doc, "memory");
     let mut projected = Object(Vec::new());
@@ -185,7 +224,7 @@ pub fn summary(doc: &Value, via: &str, now: f64, platform: &str) -> FeedResult<V
             "host",
             Value::string(text(field(doc, "host"), 63).unwrap_or_default()),
         ),
-        ("health", health(doc).map_or(Null, Value::string)),
+        ("health", health(doc, platform).map_or(Null, Value::string)),
         ("observedAt", field(doc, "observedAt").clone()),
         ("ageSeconds", Float(rounded(age.max(0.0)))),
         ("models", models),
@@ -316,7 +355,7 @@ fn project_document(
         mutable_field(&mut row, "source").set("observedAt", stamp.clone());
         return row;
     }
-    if health(doc).is_none() {
+    if health(doc, actual).is_none() {
         return feed_failure(actual, reported, "schema_invalid", None);
     }
     let Ok(mut feed) = summary(

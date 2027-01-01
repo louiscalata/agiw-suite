@@ -1,4 +1,5 @@
 mod fixture_dir;
+mod program_file;
 pub mod suite_oracle;
 
 use agiw_orchestrator_mcp::fleet::{ROUTER_CONFIG, TOKEN_MINIMUM, WORKERS};
@@ -74,7 +75,7 @@ impl App {
         let contents = root.join("build/Name.app/Contents");
         let program = contents.join("MacOS/agiw-orchestrator");
         fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_agiw-orchestrator"), &program).unwrap();
+        program_file::copy_program(env!("CARGO_BIN_EXE_agiw-orchestrator"), &program).unwrap();
         let router = contents.join("Resources").join(ROUTER_CONFIG);
         fs::create_dir_all(router.parent().unwrap()).unwrap();
         let invalid = root.join("invalid-utf8");

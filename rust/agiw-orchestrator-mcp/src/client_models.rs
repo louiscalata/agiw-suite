@@ -5,7 +5,7 @@ use crate::json::{self, Parsed, Value};
 use crate::json_bytes;
 use crate::mem_guard_common::{number, schema_one};
 use crate::posix_path;
-use crate::process::ChildGuard;
+use crate::process::BoundedChild;
 use agiw_posix_sys::{getuid, O_NOFOLLOW, O_NONBLOCK};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
@@ -1011,7 +1011,7 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
             "relative path can't be expressed as a file URI",
         ));
     }
-    let mut child = ChildGuard(
+    let mut child = BoundedChild::spawn(|| {
         Command::new("/usr/bin/sqlite3")
             .env_clear()
             .args([
@@ -1026,10 +1026,10 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()?,
-    );
-    let mut input = child.0.stdin.take().expect("sqlite stdin");
-    let mut output = BufReader::new(child.0.stdout.take().expect("sqlite stdout"));
+            .spawn()
+    })?;
+    let mut input = child.stdin.take().expect("sqlite stdin");
+    let mut output = BufReader::new(child.stdout.take().expect("sqlite stdout"));
     let (tx, rx) = mpsc::channel();
     let database = path.to_owned();
     std::thread::Builder::new().spawn(move || {
@@ -1053,8 +1053,7 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
     let rows = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            child.0.kill()?;
-            Err(io::Error::new(
+            return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "OpenCode query deadline",
             ))
@@ -1063,8 +1062,19 @@ pub fn opencode_observations(path: &Path, deadline: Instant) -> io::Result<Vec<O
             return Err(io::Error::other("sqlite reader stopped"))
         }
     };
-    let status = child.0.wait()?;
     let rows = rows?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "OpenCode query deadline",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
     if !status.success() {
         return Err(io::Error::other("OpenCode query failed"));
     }

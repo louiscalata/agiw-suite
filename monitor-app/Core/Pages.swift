@@ -41,6 +41,7 @@ struct ComponentsPage: Decodable, Sendable {
     let nisi: Nisi
     let node: Node
     let check: NisiCheck
+    var nodeReady: Bool { node.found && check.state != "needs-node" }
 
     private enum CodingKeys: CodingKey {
         case nisi, node, check
@@ -82,6 +83,11 @@ struct JevPage: Decodable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .state, in: fields,
                                                    debugDescription: "Invalid Jev connection state.")
         }
+    }
+
+    var configurationLabel: String {
+        if state == "unavailable" { return "Unknown" }
+        return configured ? "Configured" : "Unconfigured"
     }
 }
 

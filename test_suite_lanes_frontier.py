@@ -250,6 +250,33 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(neon["reason"], "no valid ledger rows")
         self.assertEqual(len(errors), 3)
 
+    def test_conflicting_rate_status(self):
+        for key in ("status", "http_status", "status_code", "outcome"):
+            row = dict(at=self.now.isoformat(), status="error", http_status=500, outcome="ok")
+            row[key] = "429" if key == "outcome" else 429
+            self.assertEqual(lanes._shared_ledger_state([row], self.now)[0], "rate_limited")
+            self.assertTrue(lanes._rate_fields(row, self.now)[0])
+
+    def test_pool_status_aliases(self):
+        path = self.home / "pool.jsonl"
+        for key in ("status", "http_status", "status_code", "outcome"):
+            row = {"at": self.now.isoformat(), key: "429" if key == "outcome" else 429}
+            path.write_text(json.dumps(row))
+            config = dict(self.config(), ledgers={"codex-free-pool": str(path)})
+            found, routes, _ = lanes.collect_frontier_lanes(self.now, config)
+            pool = next(lane for lane in found if lane["id"] == "codex-free-pool")
+            self.assertEqual(pool["usage"]["calls_24h"], 1)
+            self.assertEqual(next(r for r in routes if r["lane"] == pool["id"])["outcome"], "429")
+
+    def test_shared_ledger_uses_all_rate_status_fields(self):
+        for field in ("status", "status_code", "http_status"):
+            row = {"at": self.now.isoformat(), field: 429, "retry_after_s": 60}
+            reset = self.now + dt.timedelta(seconds=60)
+            recovered = {"at": reset.isoformat(), "outcome": "ok"}
+            state, _, retry, stamp = lanes._shared_ledger_state([row], self.now)
+            self.assertEqual((state, retry, lanes._iso(stamp)), ("rate_limited", 60, reset))
+            self.assertEqual(lanes._shared_ledger_state([row, recovered], reset)[0], "up")
+
     def test_429_retry_after_math(self):
         row = {"at": "2026-11-30T19:00:00Z", "status": 429, "retry_after_s": 45}
         limited, seconds, resets = lanes._rate_fields(row, self.now)
@@ -402,6 +429,47 @@ class FrontierTests(unittest.TestCase):
                 self.assertEqual(found["codex-free-pool"]["usage"]["calls_24h"], expected)
                 self.assertEqual(found["gemini-neon"]["usage"]["calls_24h"], expected)
 
+    def test_damaged_session_record_makes_count_unknown(self):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        old = '{"timestamp":"2020-01-01T00:00:00Z"}\n'
+        recent = json.dumps({"timestamp": self.now.isoformat(), "type": "session_meta"})
+        for suffix, state in (('{"type":"session_meta","timestamp":"', "unknown"), ("broken\n" + recent, "up")):
+            with self.subTest(state=state):
+                session.write_text(old + suffix, encoding="utf-8")
+                lane, _ = lanes._codex(self.config(), self.now, [])
+                self.assertIsNone(lane["usage"]["runs_started_24h"])
+                self.assertEqual(lane["state"], state)
+
+    def test_undated_starts_make_session_coverage_incomplete(self):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        old = '{"type":"session_meta","timestamp":"2020-01-01T00:00:00Z"}\n'
+        for event in (
+            {"type": "session_meta", "timestamp": "bad"},
+            {"type": "event_msg", "payload": {"type": "task_started"}},
+        ):
+            session.write_text(old + json.dumps(event), encoding="utf-8")
+            lane, _ = lanes._codex(self.config(), self.now, [])
+            self.assertEqual((lane["state"], lane["usage"]["runs_started_24h"]), ("unknown", None))
+
+    def test_truncated_current_session_is_unknown(self):
+        path = self.home / ".codex/sessions/current.jsonl"
+        path.parent.mkdir(parents=True)
+        row = {"timestamp": self.now.isoformat(), "type": "task_started", "pad": "x" * lanes._TAIL}
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        lane, _ = lanes._codex(self.config(), self.now, [])
+        self.assertIsNone(lane["usage"]["runs_started_24h"])
+        self.assertEqual(lane["state"], "unknown")
+
+    def test_missing_session_ledgers_have_unknown_counts(self):
+        codex, _ = lanes._codex(self.config(), self.now, [])
+        claude = lanes._claude(self.config(), self.now, [])
+        for lane, counter in ((codex, "runs_started_24h"), (claude, "active_sessions")):
+            with self.subTest(counter=counter):
+                self.assertEqual(lane["state"], "unknown")
+                self.assertIsNone(lane["usage"][counter])
+
     def test_long_codex_session_with_new_events_is_up(self):
         session = self.home / ".codex/sessions/2026/11/session.jsonl"
         session.parent.mkdir(parents=True)
@@ -467,6 +535,20 @@ class FrontierTests(unittest.TestCase):
         lane = lanes._claude(self.config(), self.now, [])
         self.assertIsNone(lane["observed_at"])
         self.assertEqual(lane["recent"][0]["at"], "2026-11-30T19:30:00Z")
+
+    def test_codex_scan_still_reads_the_newest_sessions(self):
+        sessions = self.home / ".codex/sessions"
+        sessions.mkdir(parents=True)
+        for index in range(3):
+            path = sessions / f"{index}.jsonl"
+            path.write_text(
+                json.dumps({"timestamp": "2026-11-30T19:00:00Z", "type": "session_meta"}) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(path, (self.now.timestamp() - 10 + index, self.now.timestamp() - 10 + index))
+        lane, _ = lanes._codex(self.config(), self.now, [])
+        self.assertEqual(lane["state"], "up")
+        self.assertEqual(lane["usage"]["runs_started_24h"], 3)
 
 
 if __name__ == "__main__":

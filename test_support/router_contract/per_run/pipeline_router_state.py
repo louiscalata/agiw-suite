@@ -32,7 +32,7 @@ import re
 import time
 from pathlib import Path
 
-CONTRACT_VERSION = "1.0.0"
+CONTRACT_VERSION = "1.1.0"
 NOTE_KIND = "codemode.router.note.v1"
 POLICY_KIND = "codemode.router.policy.v1"
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")

@@ -44,7 +44,7 @@ class ControlSnapshot(unittest.TestCase):
         link._lock = threading.RLock()
         link._seen, link._live, link._outbound, link._inbound = {}, {}, {}, {}
         link._control_challenges, link._nonces = {}, {}
-        link.store = SimpleNamespace(quarantined=[])
+        link.store = SimpleNamespace(quarantined=[], unreadable=set())
         link.poll_error = None
         link.allow_loopback = False
         self.wall_clock = mock.patch.object(pl.time, "time", return_value=NOW)
@@ -112,6 +112,15 @@ class ControlSnapshot(unittest.TestCase):
     def test_default_snapshot_never_reads_provider(self):
         self.assertNotIn("selfStatus", self.link.snapshot())
         self.link.status_provider.assert_not_called()
+
+    def test_windows_snapshot_keeps_unreadable_pairing_unknown(self):
+        with mock.patch.object(pl.os, "name", "nt"):
+            self.assertEqual(self.link.snapshot()["peers"], [])
+            self.link.store.unreadable.add("peer")
+            (peer,) = self.link.snapshot()["peers"]
+        self.assertEqual((peer["node"], peer["state"]), ("peer", "unknown"))
+        self.assertIsNone(peer["paired"])
+        self.assertIsNone(peer["status"])
 
     def test_control_peers_never_reads_the_provider_so_the_monitor_never_waits(self):
         # The Mac monitor polls /control/peers with a 1 s budget; a slow local provider must not touch it.
@@ -288,7 +297,7 @@ class ControlSnapshot(unittest.TestCase):
         peer, key, nonce, ts = "peer-node", b"k" * 32, "d" * 32, str(NOW)
         self.link.trusted = lambda: {peer: {"key": key}}
         path = pl.PREFIX + "/status"
-        signed = "\n".join(("GET", path, peer, self.link.node, ts, nonce)).encode()
+        signed = "\n".join(("GET", path, peer, self.link.node, ts, nonce, "203.0.113.1:8768")).encode()
         keys = pl.Subkeys(key)
         handler = self.handler(
             path,
@@ -300,6 +309,7 @@ class ControlSnapshot(unittest.TestCase):
                 "X-Agiw-Sig": hmac.new(keys.request, signed, hashlib.sha256).hexdigest(),
             },
         )
+        handler.connection = SimpleNamespace(getsockname=lambda: ("203.0.113.1", 8768))
         expected = pl.canonical(pl.project_status(pl.validate_status(self.document, "linux", NOW)))
         # Obtain the new control document first, then exercise the existing LAN handler.
         self.assertIn("selfStatus", self.link.snapshot(include_self_status=True))

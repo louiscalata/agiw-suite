@@ -8,12 +8,84 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from scripts import make_sha256sums
 
 ROOT = Path(__file__).resolve().parent
 SCRIPT = ROOT / "scripts" / "make_sha256sums.py"
 
 
 class Sha256SumsTest(unittest.TestCase):
+    def test_late_manifest_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            target = folder / make_sha256sums.SUM_NAME
+            (folder / "file").write_bytes(b"data")
+            original = hashlib.sha256
+
+            def late_manifest(*args):
+                target.write_bytes(b"keep")
+                return original(*args)
+
+            with patch.object(hashlib, "sha256", late_manifest):
+                with self.assertRaisesRegex(SystemExit, "refusing to replace"):
+                    make_sha256sums.write_sums(folder)
+            self.assertEqual(target.read_bytes(), b"keep")
+            self.assertEqual(sorted(os.listdir(folder)), [target.name, "file"])
+
+    def test_directory_swap_during_hash_does_not_redirect_publication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "release"
+            moved = root / "moved"
+            other = root / "other"
+            folder.mkdir()
+            other.mkdir()
+            (folder / "file").write_bytes(b"data")
+            original = hashlib.sha256
+
+            def swap(*args):
+                folder.rename(moved)
+                folder.symlink_to(other)
+                return original(*args)
+
+            with patch.object(hashlib, "sha256", swap):
+                with self.assertRaisesRegex(SystemExit, "Checksum directory changed"):
+                    make_sha256sums.write_sums(folder)
+            self.assertEqual(os.listdir(other), [])
+            self.assertEqual(os.listdir(moved), ["file"])
+
+    def test_replaced_temporary_file_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            sentinel = folder / "sentinel"
+            sentinel.write_bytes(b"keep")
+            sentinel.chmod(0o600)
+            chmod, fchmod = os.chmod, os.fchmod
+
+            def swap(file, mode, **kwargs):
+                staged = next(folder.glob(".SHA256SUMS.txt.*.tmp"))
+                staged.unlink()
+                staged.symlink_to(sentinel)
+                return (fchmod if isinstance(file, int) else chmod)(file, mode, **kwargs)
+
+            with patch.object(os, "chmod", swap), patch.object(os, "fchmod", swap):
+                with self.assertRaisesRegex(SystemExit, "Temporary checksum file changed"):
+                    make_sha256sums.write_sums(folder)
+            self.assertEqual(sentinel.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(next(folder.glob(".SHA256SUMS.txt.*.tmp")).readlink(), sentinel)
+            self.assertFalse((folder / make_sha256sums.SUM_NAME).exists())
+
+    def test_canonical_link_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            target = folder / make_sha256sums.SUM_NAME
+            target.symlink_to("absent")
+            with self.assertRaisesRegex(SystemExit, "refusing to replace"):
+                make_sha256sums.write_sums(folder)
+            self.assertTrue(target.is_symlink())
+
     def test_write_and_check_round_trip(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
@@ -43,6 +115,23 @@ class Sha256SumsTest(unittest.TestCase):
             )
             self.assertEqual(failed.returncode, 1)
             self.assertIn("checksum mismatch: notes.txt", failed.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Windows disallows control characters in file names")
+    def test_line_breaks_are_rejected_before_staging(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            target = folder / make_sha256sums.SUM_NAME
+            target.write_bytes(b"original")
+            for separator in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+                with self.subTest(separator=separator):
+                    path = folder / f"part1{separator}part2"
+                    path.write_bytes(b"data")
+                    with patch("tempfile.NamedTemporaryFile", wraps=tempfile.NamedTemporaryFile) as stage:
+                        with self.assertRaisesRegex(SystemExit, "line break"):
+                            make_sha256sums.main([temp])
+                        stage.assert_not_called()
+                    self.assertEqual(target.read_bytes(), b"original")
+                    path.unlink()
 
     def test_v1_0_0_line_shape(self):
         with tempfile.TemporaryDirectory() as temp:

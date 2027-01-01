@@ -172,6 +172,16 @@ impl Leader<'_> {
                 }
             }
             Err(e) if e.raw_os_error() == Some(3) => (),
+            // Darwin can deny killpg for a lone zombie. Probe only for existence.
+            Err(e)
+                if e.raw_os_error() == Some(1)
+                    && matches!(agiw_posix_sys::peek_exit_code(self.child), Ok(Some(code)) if code != 0)
+                    && self.reap()?.is_some()
+                    && agiw_posix_sys::kill(-pid, 0)
+                        .is_err_and(|err| err.raw_os_error() == Some(3)) =>
+            {
+                return Ok(())
+            }
             Err(e) => return Err(failure(e, None)),
         }
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -234,7 +244,12 @@ impl Leader<'_> {
         }
         let exit = loop {
             check()?;
-            if let Some(status) = self.reap()? {
+            if let Some(status) =
+                agiw_posix_sys::peek_exit_code(self.child).map_err(|e| failure(e, None))?
+            {
+                if status == 0 {
+                    self.reap()?;
+                }
                 break status;
             }
             sleep();
@@ -310,7 +325,8 @@ pub fn run_cli(
         );
         op.check()?;
     }
-    let mut child = command.spawn().map_err(|e| failure(e, Some(&executable)))?;
+    let mut child = crate::process::BoundedChild::spawn(|| command.spawn())
+        .map_err(|e| failure(e, Some(&executable)))?;
     let leader = Leader {
         child: &mut child,
         signal: &agiw_posix_sys::kill,

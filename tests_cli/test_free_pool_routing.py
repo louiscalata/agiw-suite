@@ -1,3 +1,5 @@
+import ctypes
+import http.client
 import io
 import json
 import os
@@ -5,12 +7,13 @@ import random
 import socket
 import string
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib import error as urlerror
 
 from agiw import free_pool_call as fpc
@@ -58,6 +61,26 @@ def mechanics_config():
     cfg["routes"]["large_change"] = ["gpt-6-astra", "gpt-6.1-sol", "gpt-5.5", "gpt-6-sol", "gpt-6.2-astra"]
     cfg["local_lanes_only"] = []
     return cfg
+
+
+class PoolResponseTests(unittest.TestCase):
+    def test_interim_responses_before_final_status(self):
+        def reply(prefix):
+            stream = io.BytesIO(prefix + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+            def connect(conn):
+                conn.sock = unittest.mock.Mock()
+                conn.sock.makefile.return_value = stream
+
+            with patch.object(http.client.HTTPSConnection, "connect", connect):
+                with fpc._urlopen(fpc.ENDPOINT, timeout=2) as response:
+                    return response.read()
+
+        self.assertEqual(reply(b""), b"{}")
+        hints = b"HTTP/1.1 103 Early Hints\r\nLink: /example\r\n\r\n"
+        self.assertEqual(reply(b"HTTP/1.1 100 Continue\r\n\r\n" + hints * 2), b"{}")
+        with self.assertRaises(urlerror.URLError):
+            reply(hints * 100)
 
 
 class RoutingBase(unittest.TestCase):
@@ -197,6 +220,294 @@ class ConfigTests(RoutingBase):
 
 
 class GuardTests(RoutingBase):
+    def test_unreadable_ledger_blocks_planning_and_reports_unknown(self):
+        self.seed(model="gpt-5.4-mini", total_tokens=9_000_000)
+        with patch.object(fpc, "open", side_effect=PermissionError):
+            code, out = self.run_cli("--dry-run", "--kind", "docs_text")
+            self.assertEqual((code, out.get("refused")), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+            code, report = self.run_cli("--budget-only")
+        self.assertEqual((code, report["error"]), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+        for group in report["groups"].values():
+            self.assertIsNone(group["used"])
+            self.assertIsNone(group["billed_models_today"])
+
+    def test_stale_lock_retries_back_off_and_time_out(self):
+        held = fpc._Lock(self.root, wait_s=1)
+        held.__enter__()
+        self.addCleanup(held.__exit__)
+        os.utime(held.path, (1, 1))
+        waiter = fpc._Lock(self.root, wait_s=1, stale_s=0)
+        with patch("time.monotonic", side_effect=[0, 0.5, 2]):
+            with patch("time.sleep") as sleep, self.assertRaises(fpc.Refused) as ctx, waiter:
+                self.fail("lock acquired")
+        self.assertEqual(ctx.exception.code, "LEDGER_LOCK_BUSY")
+        sleep.assert_called_once_with(0.1)
+
+    def test_leftover_plan_lock_file_can_be_taken(self):
+        lock = fpc._Lock(self.root, wait_s=1, stale_s=0)
+        Path(lock.path).touch()
+        os.utime(lock.path, (1, 1))
+        with lock:
+            self.assertTrue(Path(lock.path).exists())
+            self.assertGreater(os.path.getmtime(lock.path), time.time() - 5)
+
+    def test_windows_plan_lock_stamps_only_the_held_handle(self):
+        lock = fpc._Lock(self.root)
+        handle = 2**33 + 7
+        crt = Mock()
+        crt.get_osfhandle.return_value = handle
+        kernel = Mock()
+        with (
+            patch.object(os, "name", "nt"),
+            patch.object(os, "supports_fd", os.supports_fd - {os.utime}),
+            patch.object(os, "utime", side_effect=TypeError("utime requires a path")),
+            patch.dict("sys.modules", msvcrt=crt),
+            patch.object(ctypes, "windll", create=True, kernel32=kernel),
+        ):
+            with lock:
+                fd = lock.fd
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertEqual(crt.get_osfhandle.call_count, 2)
+        self.assertEqual(kernel.SetFileTime.call_count, 2)
+        stamps = []
+        for call in kernel.SetFileTime.call_args_list:
+            target, _, _, modified = call.args
+            self.assertEqual(target.value, handle)
+            stamps.append(ctypes.cast(modified, ctypes.POINTER(ctypes.c_uint64)).contents.value)
+        self.assertAlmostEqual((stamps[0] - stamps[1]) / 10_000_000, time.time(), delta=5)
+        self.assertEqual(stamps[1], 116444736000000000)
+
+    def test_plan_lock_closes_on_interrupted_entry(self):
+        lock = fpc._Lock(self.root, wait_s=0)
+        with patch.object(fpc, "_lock_matches_path", side_effect=KeyboardInterrupt) as check:
+            with self.assertRaises(KeyboardInterrupt), lock:
+                self.fail("lock acquired")
+        with self.assertRaises(OSError):
+            os.fstat(check.call_args.args[0])
+        self.assertIsNone(lock.fd)
+        with fpc._Lock(self.root, wait_s=0):
+            pass
+
+    def test_lock_stamp_failure_closes_and_refuses_before_post(self):
+        for failure in ([OSError()], [None, OSError()]):
+            with (
+                self.subTest(stage="entry" if len(failure) == 1 else "exit"),
+                patch.object(fpc, "_stamp_lock", side_effect=failure) as stamp,
+                patch.object(fpc, "post") as post,
+            ):
+                code, out = self.run_cli(*self.real("--kind", "docs_text"))
+                self.assertEqual((code, out["refused"]), (fpc.EXIT_USAGE, "INPUT_UNAVAILABLE"))
+                post.assert_not_called()
+                with self.assertRaises(OSError):
+                    os.fstat(stamp.call_args.args[0])
+
+    def test_replaced_plan_lock_does_not_admit_two_holders(self):
+        holder = fpc._Lock(self.root, wait_s=1)
+        holder.__enter__()
+        self.addCleanup(holder.__exit__)
+
+        def replace():
+            try:
+                os.remove(holder.path)
+            except FileNotFoundError:
+                pass
+            Path(holder.path).touch()
+
+        try:
+            replace()
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32:
+                raise
+            # Windows denies removal while the lock is open.
+            with self.assertRaises(fpc.Refused) as caught, fpc._Lock(self.root, wait_s=0):
+                self.fail("two holders")
+            self.assertEqual(caught.exception.code, "LEDGER_LOCK_BUSY")
+            return
+        opened, resume = threading.Event(), threading.Event()
+        held, waiter_b = [], fpc._Lock(self.root, wait_s=5)
+        waiter_c = fpc._Lock(self.root, wait_s=1)
+        real_open = os.open
+        b_thread = []
+
+        def opener(path, flags, mode=0o777):
+            fd = real_open(path, flags, mode)
+            if path == holder.path and b_thread and threading.current_thread() is b_thread[0]:
+                opened.set()
+                resume.wait(2)
+            return fd
+
+        def run_b():
+            try:
+                waiter_b.__enter__()
+            except fpc.Refused:
+                return
+            held.append("B")
+            waiter_b.__exit__(None, None, None)
+
+        with patch.object(fpc.os, "open", side_effect=opener):
+            thread = threading.Thread(target=run_b)
+            b_thread.append(thread)
+            thread.start()
+            self.assertTrue(opened.wait(2))
+            replace()
+            waiter_c.__enter__()
+            held.append("C")
+            resume.set()
+            thread.join(0.3)
+            self.assertEqual(held, ["C"])
+            waiter_c.__exit__(None, None, None)
+            thread.join(2)
+
+    def test_released_plan_lock_lets_an_old_excl_client_in_at_once(self):
+        lock = fpc._Lock(self.root, wait_s=1)
+        with lock:
+            pass
+        try:
+            fd = os.open(lock.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            self.assertGreater(time.time() - os.path.getmtime(lock.path), 120)
+            os.remove(lock.path)
+            fd = os.open(lock.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+
+    def test_suspended_owner_keeps_the_plan_lock(self):
+        machine = self.machine()
+        req = {
+            "est_in": 50,
+            "max_out": 45,
+            "kind": "docs_text",
+            "model": None,
+            "source": "code",
+            "lane": "unit-test",
+            "project": "agiw-suite",
+            "prompt_sha256": "",
+        }
+        plan = fpc._plan_for_machine
+        real_lock = fpc._Lock
+
+        def short_lock(directory, wait_s=15.0, stale_s=120.0):
+            return real_lock(directory, wait_s=0.2, stale_s=stale_s)
+
+        def suspended(*args):
+            answer = plan(*args)
+            os.utime(real_lock(machine["receipts_dir"]).path, (1, 1))
+            with patch.object(fpc, "_plan_for_machine", plan), self.assertRaises(fpc.Refused) as caught:
+                fpc._reserve(*args)
+            self.assertEqual(caught.exception.code, "LEDGER_LOCK_BUSY")
+            return answer
+
+        with patch.object(fpc, "_Lock", short_lock), patch.object(fpc, "_plan_for_machine", suspended):
+            fpc._reserve(self.cfg, machine, req)
+        used, _ = fpc.usage_today(self.cfg, machine)
+        reserved = [row for row in self.ledger_rows() if row.get("kind") == "reservation"]
+        self.assertEqual(len(reserved), 1)
+        self.assertEqual(used[reserved[0]["group"]], reserved[0]["est_tokens"])
+
+    def test_null_usage_does_not_retire_a_reservation_or_count_as_zero(self):
+        self.seed(kind="reservation", reservation_id="r", model="gpt-5.4-mini", group="official_10M", est_tokens=95)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 95)
+        self.seed(kind="usage", reservation_id="r", model="gpt-5.4-mini", group="official_10M", total_tokens=None)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 95)
+        code, report = self.run_cli("--budget-only")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["groups"]["official_10M"]["used"], 95)
+        self.assertEqual(self.run_cli("--dry-run", "--kind", "docs_text")[0], 0)
+        self.seed(kind="usage", reservation_id="r", model="gpt-5.4-mini", group="official_10M", total_tokens=40)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 40)
+
+    def test_null_usage_without_a_reservation_is_unavailable(self):
+        self.seed(kind="usage", reservation_id="missing", model="gpt-5.4-mini", group="official_10M", total_tokens=None)
+        with self.assertRaises(fpc.Refused) as caught:
+            fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(caught.exception.code, "BUDGET_UNAVAILABLE")
+        code, report = self.run_cli("--budget-only")
+        self.assertEqual((code, report["error"]), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+        self.assertIsNone(report["groups"]["official_10M"]["used"])
+
+    def test_response_without_usage_charges_the_estimate_on_the_next_plan(self):
+        payload = api_payload()
+        payload.pop("usage")
+        with self.opener(payload):
+            code, out = self.run_cli(*self.real("--kind", "docs_text"))
+        self.assertEqual(code, 0)
+        reservation = [row for row in self.ledger_rows() if row.get("kind") == "reservation"][-1]
+        usage = [row for row in self.ledger_rows() if row.get("kind") == "usage"][-1]
+        self.assertEqual(usage["total_tokens"], reservation["est_tokens"])
+        self.assertIsNone(usage["input_tokens"])
+        self.assertIsNone(usage["output_tokens"])
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used[reservation["group"]], reservation["est_tokens"])
+        self.assertEqual(self.run_cli(str(self.prompt), "--kind", "docs_text", "--dry-run")[0], 0)
+        self.assertEqual(out["usage"], {})
+
+    def test_old_null_usage_row_does_not_block_today(self):
+        path = self.root / "receipts" / fpc.LEDGER_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "kind": "usage",
+                    "utc_day": "2000-01-01",
+                    "group": "official_10M",
+                    "reservation_id": "old",
+                    "model": "gpt-5.4-mini",
+                    "total_tokens": None,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used.get("official_10M", 0), 0)
+        self.assertEqual(self.run_cli("--dry-run", "--kind", "docs_text")[0], 0)
+
+    def test_append_retries_short_writes_and_separates_a_torn_line(self):
+        path = self.root / fpc.LEDGER_NAME
+        path.write_bytes(b'{"torn":')
+        write = os.write
+        with patch("os.write", side_effect=lambda fd, data: write(fd, data[:3])):
+            fpc._append(path, {"tokens": 123})
+        self.assertEqual(path.read_bytes(), b'{"torn":\n{"tokens": 123}\n')
+
+    def test_append_rejects_no_progress(self):
+        with patch("os.write", return_value=0), self.assertRaises(OSError):
+            fpc._append(self.root / fpc.LEDGER_NAME, {"tokens": 123})
+
+    def test_damaged_ledger_blocks_today_and_expires(self):
+        path = self.root / "receipts" / fpc.LEDGER_NAME
+        path.parent.mkdir()
+        path.write_text("{broken", encoding="utf-8")
+        code, out = self.run_cli("--dry-run", "--kind", "docs_text")
+        self.assertEqual((code, out.get("refused")), (fpc.EXIT_BUDGET, "BUDGET_UNAVAILABLE"))
+        os.utime(path, (1, 1))
+        self.assertEqual(self.run_cli("--dry-run", "--kind", "docs_text")[0], 0)
+        self.assertEqual(self.run_cli("--record", "gpt-5.4-mini", "9")[0], 0)
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used["official_10M"], 9)
+        with path.open("ab") as handle:
+            handle.write(b"\xff\n")
+        self.assertEqual(self.run_cli("--budget-only")[0], fpc.EXIT_BUDGET)
+
+    def test_incomplete_response_keeps_text_and_charges_usage(self):
+        response = api_payload(text="partial")
+        response.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+        with self.opener(response):
+            code, out = self.run_cli(*self.real("--kind", "docs_text"))
+        self.assertNotEqual(code, 0)
+        self.assertEqual((out["status"], out["output_text"]), ("incomplete", "partial"))
+        self.assertEqual(out["usage"], response["usage"])
+        self.assertEqual(self.ledger_rows()[-1]["outcome"], "INCOMPLETE")
+        used, _ = fpc.usage_today(self.cfg, self.machine())
+        self.assertEqual(used[out["receipt"]["group"]], 120)
+        response["billing"]["payer"] = "developer"
+        with self.opener(response):
+            code, out = self.run_cli(*self.real("--kind", "docs_text"))
+        self.assertEqual((code, out["status"]), (fpc.EXIT_PAYER, "payer_refused"))
+
     def test_near_cap_fails_over_within_the_same_kind(self):
         allowed = int(9_000_000 * 0.6 * 0.95)
         self.seed(model="gpt-5.4-mini", group="official_10M", total_tokens=allowed - 100, response_id="r1")
@@ -628,12 +939,121 @@ class GateTests(RoutingBase):
         env_file.write_text("A=1", encoding="utf-8")
         self.assert_gate(str(env_file), "--project", "nisi", "--source", "code", "--lane", "t", "--kind", "review")
 
+    def test_secret_receipt_metadata_is_refused_before_write_or_print(self):
+        secret = "sk-proj-" + "A" * 24
+        code, out = self.run_cli(*self.real("--kind", "docs_text", "--dry-run"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["precheck"], "pass")
+        for flag in ("--source", "--lane"):
+            with self.subTest(flag=flag):
+                args = [
+                    str(self.prompt),
+                    "--project",
+                    "agiw-suite",
+                    "--source",
+                    "code",
+                    "--lane",
+                    "unit-test",
+                    "--kind",
+                    "docs_text",
+                    "--dry-run",
+                ]
+                args[args.index(flag) + 1] = secret
+                code, out = self.run_cli(*args)
+                self.assertEqual(code, fpc.EXIT_GATE, out)
+                self.assertEqual(out["refused"], "SECRET_VALUE_REFUSED")
+                self.assertNotIn(secret, json.dumps(out))
+                self.assertEqual(self.ledger_rows(), [])
+        with self.opener(api_payload()):
+            code, out = self.run_cli(
+                str(self.prompt),
+                "--project",
+                "agiw-suite",
+                "--source",
+                secret,
+                "--lane",
+                "unit-test",
+                "--kind",
+                "docs_text",
+            )
+        self.assertEqual(code, fpc.EXIT_GATE, out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.ledger_rows(), [])
+        self.assertNotIn(secret, json.dumps(out))
+        code, out = self.run_cli(*self.real("--kind", "docs_text", "--dry-run"))
+        self.assertEqual((code, out["precheck"]), (0, "pass"))
+
     def test_key_loader_does_not_recurse_and_reads_env_file(self):
         env_path = self.root / "fp.env"
         env_path.write_text('export OPENAI_API_KEY="from-file-value"\n', encoding="utf-8")
         os.chmod(env_path, 0o600)
         with patch.dict(os.environ, {"CODEX_API_FREE_POOL_ENV": str(env_path)}, clear=True):
             self.assertEqual(fpc.load_api_key({}), "from-file-value")
+
+    def test_windows_key_loader_discards_descriptor_and_uses_private_fallback(self):
+        with (
+            patch.dict(os.environ, {"OPENAI_FREE_POOL_KEY_FD": "77"}, clear=True),
+            patch.object(os, "name", "nt"),
+            patch.object(os, "read") as read,
+            patch.object(os, "close") as close,
+            patch.object(fpc, "_read_env_file", return_value=FAKE_KEY) as fallback,
+        ):
+            self.assertEqual(fpc.load_api_key({"key_env_file": "fixture"}), FAKE_KEY)
+            self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
+        fallback.assert_called_once_with("fixture")
+        read.assert_not_called()
+        close.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "Windows does not inherit free-pool pipe descriptors")
+    def test_key_loader_reads_inherited_descriptor_once_then_falls_back(self):
+        env_path = self.root / "fixture"
+        fallback = patch.object(
+            fpc, "_read_private_key_file", return_value='OPENAI_FREE_POOL_API_KEY="from-file-value"'
+        )
+        fallback.start()
+        self.addCleanup(fallback.stop)
+        read_fd, write_fd = os.pipe()
+        try:
+            os.write(write_fd, FAKE_KEY.encode("utf-8"))
+        finally:
+            os.close(write_fd)
+        try:
+            with patch.dict(
+                os.environ,
+                {"CODEX_API_FREE_POOL_ENV": str(env_path), "OPENAI_FREE_POOL_KEY_FD": str(read_fd)},
+                clear=True,
+            ):
+                self.assertEqual(fpc.load_api_key({}), FAKE_KEY)
+                self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
+                with self.assertRaises(OSError):
+                    os.fstat(read_fd)
+        finally:
+            try:
+                os.close(read_fd)
+            except OSError:
+                pass
+        empty_r, empty_w = os.pipe()
+        os.close(empty_w)
+        try:
+            with patch.dict(
+                os.environ,
+                {"CODEX_API_FREE_POOL_ENV": str(env_path), "OPENAI_FREE_POOL_KEY_FD": str(empty_r)},
+                clear=True,
+            ):
+                self.assertEqual(fpc.load_api_key({}), "from-file-value")
+                self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
+        finally:
+            try:
+                os.close(empty_r)
+            except OSError:
+                pass
+        with patch.dict(
+            os.environ,
+            {"CODEX_API_FREE_POOL_ENV": str(env_path), "OPENAI_FREE_POOL_KEY_FD": "999999"},
+            clear=True,
+        ):
+            self.assertEqual(fpc.load_api_key({}), "from-file-value")
+            self.assertNotIn("OPENAI_FREE_POOL_KEY_FD", os.environ)
 
 
 PAID_KEY = "paid-fixture-key-value"

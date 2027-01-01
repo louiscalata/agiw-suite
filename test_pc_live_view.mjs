@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import * as fleet from './web/fleet-state.mjs';
 import {pcAdaptersView} from './web/map-layout.mjs';
 
 // Evaluate the production helper without starting app.js's DOM and polling loop,
@@ -15,7 +16,7 @@ const formatters = ['ageText', 'capital'].map(name => {
   return source[0];
 }).join('\n');
 // pcAdaptersView is imported by app.js from map-layout.mjs; inject the real one into the harness scope.
-const pcLiveRows = new Function('pcAdaptersView', `${formatters}\n${app.slice(start, end)}\nreturn pcLiveRows;`)(pcAdaptersView);
+const pcLiveRows = new Function('pcAdaptersView', 'slotCurrent', `${formatters}\n${app.slice(start, end)}\nreturn pcLiveRows;`)(pcAdaptersView, fleet.slotCurrent);
 
 const model = (over = {}) => ({id: 'gpt-oss-20b', loadedState: 'loaded', activity: 'idle',
   slotsBusy: 0, slotsTotal: 2, ...over});
@@ -30,6 +31,14 @@ test('fresh share feed names the PC and preserves loaded, idle and zero busy slo
     rows: [['gpt-oss-20b', 'Loaded · Idle · 0/2 slots busy'],
       ['Observed', '5s ago · via shared-folder files, unsigned']],
   });
+});
+
+test('slot expiry removes activity, slots and rate together', () => {
+  const live = feed({observedAt: new Date(1000000).toISOString(), ageSeconds: 10,
+    models: [model({slotObservedUnix: 996, activity: 'busy', slotsBusy: 1, liveTokensPerSecond: 17})]});
+  const detail = now => pcLiveRows(live, {feedFresh: true, snapshotAge: now-1010, now}).rows[0][1];
+  assert.equal(detail(1011), 'Loaded · Busy · 1/2 slots busy · 17 tok/s reported');
+  assert.equal(detail(1012), 'Loaded');
 });
 
 test('LAN and share provenance use distinct signed and unsigned wording', () => {

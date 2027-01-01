@@ -127,6 +127,11 @@ struct EvaluationPage: Decodable, Sendable {
     struct Routing: Decodable, Sendable {
         let origin, reason: String?
         let routes: [String: Selection]
+
+        var readFailure: String? {
+            guard origin == "unreadable" else { return nil }
+            return reason ?? "Saved policy could not be read or validated."
+        }
     }
 
     struct Selection: Decodable, Sendable {
@@ -136,6 +141,21 @@ struct EvaluationPage: Decodable, Sendable {
         private enum CodingKeys: String, CodingKey {
             case model, machine, confidence, reason, basis, status
             case runID = "run_id"
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            model = try fields.decodeIfPresent(String.self, forKey: .model)
+            runID = try fields.decodeIfPresent(String.self, forKey: .runID)
+            machine = try fields.decodeIfPresent(String.self, forKey: .machine)
+            reason = try fields.decodeIfPresent(String.self, forKey: .reason)
+            basis = try fields.decodeIfPresent(String.self, forKey: .basis)
+            status = try fields.decode(String.self, forKey: .status)
+            if let number = try? fields.decode(Double.self, forKey: .confidence) {
+                confidence = String(number)
+            } else {
+                confidence = try fields.decodeIfPresent(String.self, forKey: .confidence)
+            }
         }
     }
 
