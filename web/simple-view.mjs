@@ -208,7 +208,7 @@ export function mountSimpleView({ window, document, fetch, setInterval, clearInt
       return rows.find(row => [row.id, row.instanceId, row.modelKey].includes(control.modelId))
         || { id: control.modelId, name: control.modelId };
     }
-    return rows.find(row => row.loaded === true) || rows[0] || null;
+    return rows.find(row => row.loaded === true && row.representedByInstances !== true) || rows[0] || null;
   };
   const readNow = () => {
     const clock = typeof now === 'function' ? now() : Date.now() / 1000;
