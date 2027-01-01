@@ -170,9 +170,8 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
     );
     assert_eq!(log, expected_call);
     if mode == "route_busy" {
-        assert!(
-            text(get(&result, "message")).contains("Router is not quiet (router status is running)")
-        );
+        assert!(text(get(&result, "message"))
+            .contains("Router is not quiet (router status is running)"));
     } else if mode == "cli_unsafe" {
         assert!(text(get(&result, "message"))
             .contains("The installed LM Studio CLI is unavailable or unsafe."));
@@ -431,7 +430,9 @@ fn durable_worker_identity_refusal_survives_restart() -> io::Result<()> {
         control
             .request(&s("unload"), &s(model), None, None)
             .map_err(debug_error)?;
-        assert!(control.join(&Value::integer(3), None).map_err(debug_error)?);
+        assert!(control
+            .join(&Value::integer(3), None)
+            .map_err(debug_error)?);
         assert!(trace.lock().unwrap().is_empty());
         let state = control.read();
         assert_eq!(get(&state, "status"), &s("failed"));
