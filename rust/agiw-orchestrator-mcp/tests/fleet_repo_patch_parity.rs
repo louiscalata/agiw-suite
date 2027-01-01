@@ -134,6 +134,45 @@ fn patch_regression_replacement_can_add_markdown_heading() {
 }
 
 #[test]
+fn patch_regression_replacement_divider_check_has_a_limit() {
+    let allow = ["a".into()];
+    let tail = "\n".repeat(128);
+    let files = V::object(vec![("a", V::string(format!("x\n{tail}")))]);
+    let parse = |count| {
+        let text = V::string(format!(
+            "a\n<<<<<<< SEARCH\nx\n=======\n{}>>>>>>> REPLACE",
+            "=====\n".repeat(count)
+        ));
+        patch::parse_edits(&text, &allow).unwrap()
+    };
+
+    assert_eq!(
+        patch::apply_edits(&files, &parse(16), &allow).unwrap(),
+        V::object(vec![("a", V::string(format!("{}{tail}", "=====\n".repeat(16))))]),
+    );
+    for count in [17, 1024] {
+        assert!(matches!(
+            patch::apply_edits(&files, &parse(count), &allow),
+            Err(error) if error.reason == Some("AMBIGUOUS_DIVIDER")
+        ));
+    }
+}
+
+#[test]
+fn patch_regression_parsed_edit_can_be_cloned_and_compared() {
+    let allow = ["a".into()];
+    let text = V::string("a\n<<<<<<< SEARCH\nx\n=====\ny\n=======\nz\n>>>>>>> REPLACE");
+    let edits = patch::parse_edits(&text, &allow).unwrap();
+    let cloned = edits[0].clone();
+    assert_eq!(cloned, edits[0]);
+    assert_ne!(cloned, patch::Edit::new("a".into(), "x".into(), "other".into()));
+
+    let files = V::object(vec![("a", V::string("x\n=====\ny\n"))]);
+    let error = patch::apply_edits(&files, &[cloned], &allow).unwrap_err();
+    assert_eq!(error.reason, Some("AMBIGUOUS_DIVIDER"));
+}
+
+#[test]
 // fleet_repo_patch.py: def parse_edits(text, allowlist=None)
 fn unicode_edit_markers() {
     let mut cases = vec![];

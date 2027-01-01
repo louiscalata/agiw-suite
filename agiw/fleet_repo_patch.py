@@ -752,6 +752,9 @@ class _ParsedEdit(tuple):
         edit.divider = divider
         return edit
 
+    def __getnewargs__(self):
+        return (*self, self.divider)
+
 
 def parse_edits(text, allowlist=None):
     """Parse SEARCH/REPLACE blocks into (path, search, replace) triples."""
@@ -831,16 +834,22 @@ def _replace_once(content, search, replace):
 
 
 def _check_divider(content, search, replace, divider):
+    max_checks = 16
     lines = replace.split("\n")
+    candidates = []
     for index, line in enumerate(lines):
         if _DIVIDER_MARK.match(line):
-            longer_search = "\n".join([search, divider, *lines[:index]])
-            try:
-                _replace_once(content, longer_search, "")
-            except _EditRefused as exc:
-                if exc.reason == "SEARCH_NOT_FOUND":
-                    continue
-            _refused("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER")
+            if len(candidates) == max_checks:
+                _refused("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER")
+            candidates.append(index)
+    for index in candidates:
+        longer_search = "\n".join([search, divider, *lines[:index]])
+        try:
+            _replace_once(content, longer_search, "")
+        except _EditRefused as exc:
+            if exc.reason == "SEARCH_NOT_FOUND":
+                continue
+        _refused("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER")
 
 
 def apply_edits(files, edits, allowlist):

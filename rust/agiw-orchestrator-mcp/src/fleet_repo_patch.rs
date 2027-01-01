@@ -577,6 +577,7 @@ fn next_mark(lines: &[PyStr], start: usize, pattern: char) -> Result<usize, Edit
     Err(EditRefused::invalid("MALFORMED_BLOCK"))
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Edit {
     pub path: PyStr,
     pub search: PyStr,
@@ -713,18 +714,27 @@ fn check_divider(
     replace: &PyStr,
     divider: &PyStr,
 ) -> Result<(), EditRefused> {
-    let mut prefix = vec![search.clone(), divider.clone()];
-    for line in replace.split('\n') {
-        if mark(&line) == Some('=') {
-            let longer_search = PyStr::join(&prefix, "\n");
-            if !matches!(
-                replace_once_unicode(content, &longer_search, &PyStr::default()),
-                Err(error) if error.reason == Some("SEARCH_NOT_FOUND")
-            ) {
+    const MAX_CHECKS: usize = 16;
+    let mut lines = vec![search.clone(), divider.clone()];
+    lines.extend(replace.split('\n'));
+    let mut candidates = Vec::new();
+    for (index, line) in lines.iter().enumerate().skip(2) {
+        if mark(line) == Some('=') {
+            if candidates.len() == MAX_CHECKS {
                 return Err(EditRefused::invalid("AMBIGUOUS_DIVIDER"));
             }
+            candidates.push(index);
         }
-        prefix.push(line);
+    }
+
+    for index in candidates {
+        let longer_search = PyStr::join(&lines[..index], "\n");
+        if !matches!(
+            replace_once_unicode(content, &longer_search, &PyStr::default()),
+            Err(error) if error.reason == Some("SEARCH_NOT_FOUND")
+        ) {
+            return Err(EditRefused::invalid("AMBIGUOUS_DIVIDER"));
+        }
     }
     Ok(())
 }

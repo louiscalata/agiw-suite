@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import os
@@ -242,6 +243,28 @@ class EditFormatTests(unittest.TestCase):
             rp.apply_edits(files, rp.parse_edits(text), ["README.md"]),
             {"README.md": "Use v1.\n=======\nMore\n=====\nUse v1.\n"},
         )
+
+    def test_replacement_divider_check_has_a_limit(self):
+        files = {"a": "x\n" + "\n" * 128}
+        start = "a\n<<<<<<< SEARCH\nx\n=======\n"
+        end = ">>>>>>> REPLACE"
+        replacement = "=====\n" * 16
+        self.assertEqual(
+            rp.apply_edits(files, rp.parse_edits(start + replacement + end), ["a"]),
+            {"a": replacement + "\n" * 128},
+        )
+        for count in (17, 1024):
+            with self.subTest(count=count):
+                text = start + "=====\n" * count + end
+                self.assertEqual(self.reason(files, text, ["a"]), ("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER"))
+
+    def test_deepcopy_preserves_parsed_edit_and_divider_check(self):
+        text = "a\n<<<<<<< SEARCH\nx\n=====\ny\n=======\nz\n>>>>>>> REPLACE"
+        edits = copy.deepcopy(rp.parse_edits(text))
+        self.assertEqual(edits, [("a", "x", "y\n=======\nz")])
+        with self.assertRaises(rp.Refused) as ctx:
+            rp.apply_edits({"a": "x\n=====\ny\n"}, edits, ["a"])
+        self.assertEqual(ctx.exception.reason, "AMBIGUOUS_DIVIDER")
 
     def test_search_must_be_found(self):
         files = {"README.md": "hello\n"}
