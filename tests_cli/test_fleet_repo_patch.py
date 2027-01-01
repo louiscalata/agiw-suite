@@ -258,6 +258,17 @@ class EditFormatTests(unittest.TestCase):
                 text = start + "=====\n" * count + end
                 self.assertEqual(self.reason(files, text, ["a"]), ("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER"))
 
+    def test_divider_limit_retry_asks_to_split_replacement(self):
+        text = "a\n<<<<<<< SEARCH\nx\n=======\n" + "=====\n" * 17 + ">>>>>>> REPLACE"
+        fixed = "a\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE"
+        patcher = rp.chat_patcher("http://127.0.0.1:9/v1/chat/completions", "m", 1)
+        with mock.patch.object(rp, "_chat_reply", side_effect=[(text, "stop"), (fixed, "stop")]) as reply:
+            self.assertEqual(patcher({"a": "x\n"}, "edit a", ".", allowlist=["a"]), {"a": "y\n"})
+        self.assertEqual(patcher.last["firstAttempt"]["error"], "AMBIGUOUS_DIVIDER")
+        reminder = reply.call_args.args[2]["messages"][-1]["content"]
+        self.assertIn("Split the replacement into smaller edits", reminder)
+        self.assertNotIn("narrower SEARCH", reminder)
+
     def test_deepcopy_preserves_parsed_edit_and_divider_check(self):
         text = "a\n<<<<<<< SEARCH\nx\n=====\ny\n=======\nz\n>>>>>>> REPLACE"
         edits = copy.deepcopy(rp.parse_edits(text))

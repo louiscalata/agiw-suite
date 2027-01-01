@@ -424,6 +424,15 @@ impl EditRefused {
             reason: Some(reason),
         }
     }
+
+    // Only the retry prompt distinguishes the limit from a matching longer SEARCH.
+    fn reported(self) -> Self {
+        if self.reason == Some("DIVIDER_LIMIT") {
+            Self::invalid("AMBIGUOUS_DIVIDER")
+        } else {
+            self
+        }
+    }
 }
 
 // fleet_repo_patch.py: def parse_edits(text, allowlist=None)
@@ -577,12 +586,19 @@ fn next_mark(lines: &[PyStr], start: usize, pattern: char) -> Result<usize, Edit
     Err(EditRefused::invalid("MALFORMED_BLOCK"))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct Edit {
     pub path: PyStr,
     pub search: PyStr,
     pub replace: PyStr,
     divider: Option<PyStr>,
+}
+
+// Like Python's parsed tuple, the divider is only metadata for matching.
+impl PartialEq for Edit {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.search == other.search && self.replace == other.replace
+    }
 }
 
 impl Edit {
@@ -721,7 +737,7 @@ fn check_divider(
     for (index, line) in lines.iter().enumerate().skip(2) {
         if mark(line) == Some('=') {
             if candidates.len() == MAX_CHECKS {
-                return Err(EditRefused::invalid("AMBIGUOUS_DIVIDER"));
+                return Err(EditRefused::invalid("DIVIDER_LIMIT"));
             }
             candidates.push(index);
         }
@@ -741,6 +757,10 @@ fn check_divider(
 
 // fleet_repo_patch.py: def apply_edits(files, edits, allowlist)
 pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[PyStr]) -> Result<V, EditRefused> {
+    apply_edits_detailed(files, edits, allowlist).map_err(EditRefused::reported)
+}
+
+fn apply_edits_detailed(files: &V, edits: &[Edit], allowlist: &[PyStr]) -> Result<V, EditRefused> {
     if edits.is_empty() {
         return Err(EditRefused::invalid("NO_EDITS"));
     }
@@ -907,6 +927,7 @@ pub fn retry_note(reason: &str, paths: &[PyStr], noop: &[PyStr]) -> PyStr {
         "EXAMPLE_COPY" => "Your previous reply copied the format example instead of editing the files. Never output the example itself.".into(),
         "OFF_ALLOWLIST" => "Your previous reply edited paths that are not allowed.".into(),
         "AMBIGUOUS_DIVIDER" => "Use a narrower SEARCH that excludes the line of equals signs.".into(),
+        "DIVIDER_LIMIT" => "Split the replacement into smaller edits with fewer lines of equals signs per edit.".into(),
         _ => "Your previous reply contained no SEARCH/REPLACE blocks.".into()
     };
     let paths = PyStr::join(paths, ", ");
@@ -1431,7 +1452,7 @@ fn attempt(
         }
         .into());
     }
-    let out = apply_edits(files, &edits, allowlist)?;
+    let out = apply_edits_detailed(files, &edits, allowlist)?;
     let count = noop_edit_count(files, &edits, &out);
     for Edit {
         search, replace, ..
@@ -1567,6 +1588,7 @@ fn patch_chat(
         let excerpt = excerpt.map_or(V::Null, V::String);
         let waste = match &result {
             Err(error) => {
+                let error = error.reported();
                 last.set("error", error.reason.map_or(V::Null, V::string));
                 last.set("outputExcerpt", excerpt.clone());
                 error.reason.filter(|r| {
@@ -1599,7 +1621,8 @@ fn patch_chat(
             if paths.is_empty() {
                 paths.extend(request.files.iter().map(|(p, _)| p.clone()));
             }
-            messages.push(message("user", &retry_note(waste, &paths, &noop)));
+            let retry_reason = result.as_ref().err().and_then(|e| e.reason).unwrap_or(waste);
+            messages.push(message("user", &retry_note(retry_reason, &paths, &noop)));
             continue;
         }
         let V::Object(items) = &mut result.map_err(|e| PatchError::Refused(e.code))? else {

@@ -653,9 +653,10 @@ _PATH_PREFIX = re.compile(r"^(?:file|path)\s*:\s*", re.I)
 class _EditRefused(Refused):
     """A refusal plus the machine reason recorded on the patch diagnostics."""
 
-    def __init__(self, code, reason):
+    def __init__(self, code, reason, *, retry_reason=None):
         super().__init__(code)
         self.reason = reason
+        self.retry_reason = retry_reason or reason
 
 
 def _refused(code, reason):
@@ -840,7 +841,7 @@ def _check_divider(content, search, replace, divider):
     for index, line in enumerate(lines):
         if _DIVIDER_MARK.match(line):
             if len(candidates) == max_checks:
-                _refused("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER")
+                raise _EditRefused("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER", retry_reason="DIVIDER_LIMIT")
             candidates.append(index)
     for index in candidates:
         longer_search = "\n".join([search, divider, *lines[:index]])
@@ -982,6 +983,7 @@ _RETRY_NOTES = {
     ),
     "OFF_ALLOWLIST": "Your previous reply edited paths that are not allowed.",
     "AMBIGUOUS_DIVIDER": "Use a narrower SEARCH that excludes the line of equals signs.",
+    "DIVIDER_LIMIT": "Split the replacement into smaller edits with fewer lines of equals signs per edit.",
 }
 
 _RETRY_REMINDER = (
@@ -1406,7 +1408,8 @@ def chat_patcher(model_endpoint, model, timeout, *, max_tokens=None, disable_thi
                 "outputChars": last["outputChars"],
                 "outputExcerpt": first_excerpt,
             }
-            reminder = _retry_note(waste, list(allowlist or files.keys()), noop_searches)
+            retry_reason = result.retry_reason if isinstance(result, _EditRefused) else waste
+            reminder = _retry_note(retry_reason, list(allowlist or files.keys()), noop_searches)
             result = attempt(messages + [{"role": "user", "content": reminder}])
         if isinstance(result, Refused):
             raise result

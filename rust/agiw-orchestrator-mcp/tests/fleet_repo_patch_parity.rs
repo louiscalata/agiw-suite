@@ -159,6 +159,19 @@ fn patch_regression_replacement_divider_check_has_a_limit() {
 }
 
 #[test]
+fn patch_regression_edit_equality_ignores_divider() {
+    let parse = |divider: &str| {
+        let text = V::string(format!("a\n<<<<<<< SEARCH\nx\n{divider}\ny\n>>>>>>> REPLACE"));
+        patch::parse_edits(&text, &["a".into()]).unwrap().remove(0)
+    };
+    let edit = parse("=====");
+    assert_eq!(edit, parse("======="));
+    assert_eq!(edit, patch::Edit::new("a".into(), "x".into(), "y".into()));
+    assert_ne!(edit, patch::Edit::new("b".into(), "x".into(), "y".into()));
+    assert_ne!(edit, patch::Edit::new("a".into(), "z".into(), "y".into()));
+}
+
+#[test]
 fn patch_regression_parsed_edit_can_be_cloned_and_compared() {
     let allow = ["a".into()];
     let text = V::string("a\n<<<<<<< SEARCH\nx\n=====\ny\n=======\nz\n>>>>>>> REPLACE");
@@ -840,7 +853,11 @@ fn stored_reports_and_callbacks() {
     for (mode, fixed) in (0..count)
         .map(|i| (modes[i % modes.len()], false))
         .chain(modes.map(|mode| (mode, true)))
-        .chain([("surrogate", true), ("divider", true)])
+        .chain([
+            ("surrogate", true),
+            ("divider", true),
+            ("divider_limit", true),
+        ])
     {
         let mut payload = spec("fix colour and license");
         if mode == "surrogate" {
@@ -864,6 +881,7 @@ fn stored_reports_and_callbacks() {
             ),
             "ambiguous" => "old\nold\n".to_owned(),
             "divider" => "old\n=======\nbody\n".to_owned(),
+            "divider_limit" => "old\n".to_owned(),
             _ => {
                 if fixed || l18::next(&mut seed).is_multiple_of(2) {
                     "old\r\n".into()
@@ -879,6 +897,11 @@ fn stored_reports_and_callbacks() {
             "malformed" => "a\n<<<<<<< SEARCH\nbroken".into(),
             "missing" => "a\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
             "divider" => "a\n<<<<<<< SEARCH\nold\n=======\nbody\n=======\nnew\n>>>>>>> REPLACE".into(),
+            "divider_limit" => format!(
+                "a\n<<<<<<< SEARCH\nold\n=======\n{}>>>>>>> REPLACE",
+                "=====\n".repeat(17)
+            )
+            .into(),
             "off" | "repeat" => "x\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
             "example" => "notes.md\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
             "noop" | "empty" => "a\n<<<<<<< SEARCH\nold\n=======\nold\n>>>>>>> REPLACE".into(),
@@ -987,6 +1010,15 @@ fn stored_reports_and_callbacks() {
         )
         .unwrap();
         assert_eq!(tmp.read_dir().unwrap().count(), 0);
+        if mode == "divider_limit" {
+            assert_eq!(requests.len(), 2);
+            let V::Array(retry) = &requests[1] else {
+                panic!("retry request")
+            };
+            let body = retry[1].as_str().unwrap();
+            assert!(body.contains("Split the replacement into smaller edits"));
+            assert!(!body.contains("narrower SEARCH"));
+        }
         let id = result.get("report").unwrap().get("runId").unwrap().clone();
         let Some(V::String(path)) = result.get("reportPath") else {
             panic!("report path")
