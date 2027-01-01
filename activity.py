@@ -29,12 +29,11 @@ _HOME = Path.home()
 _ROOT = _HOME / ".local/state/codemode-router"
 _ACTIVE = _ROOT / "active.json"
 _RECEIPTS = _HOME / ".local/state/inference-monitor/receipts"
-# The router's active-record ceiling (MAX_CHECKPOINT): a record may carry a bounded candidate.
 _MAX_BYTES = 3 * 1024 * 1024
 _MAX_ARCHIVE_BYTES = 3 * 1024 * 1024
 _MAX_ARCHIVE_ENTRIES = 256
-_MAX_ARCHIVE_SCAN = 4096  # archive names examined before sorting by mtime
-_MAX_ACTIVE_READS = 4  # per-run records read per sample, newest by mtime
+_MAX_ARCHIVE_SCAN = 4096
+_MAX_ACTIVE_READS = 4
 _MAX_ACTIVE_LISTED = 64
 _READ_RETRIES = 3
 _READ_RETRY_S = 0.02
@@ -343,8 +342,6 @@ def _archive_files() -> list[Path]:
         scan_cut = False
         read_failed = False
         with os.scandir(archive) as entries:
-            # Scan up to 4096 names, then sort by mtime: the newest runs are never cut off by
-            # directory order once the archive grows past a screenful (spec 6.12).
             for index, entry in enumerate(entries):
                 if index >= _MAX_ARCHIVE_SCAN:
                     scan_cut = True
@@ -719,8 +716,6 @@ def _project_archive(record: dict[str, Any], now: float) -> dict[str, Any] | Non
     if not isinstance(status, str) or not _SAFE_STATUS.fullmatch(status):
         status = "unknown"
     digest = record.get("inputSha256")
-    # Preserve a dated legacy status, but never attach contradictory returned
-    # evidence to the request named by its enclosing archive.
     contradictory = (
         "requestSha256" in result
         and result["requestSha256"] != digest
@@ -794,8 +789,6 @@ def _project_archive(record: dict[str, Any], now: float) -> dict[str, Any] | Non
                     "usage": jev_usage,
                 }
             )
-    # Individual stage metrics do not prove every attempted invocation is
-    # represented. Without an independent manifest, whole-run usage is unknown.
     stage = record.get("stage")
     completion_bound = not contradictory and _completion_owner_bound(record, result, run_id, status)
     completion = _completion_evidence(result.get("completionEvidence")) if completion_bound else None
@@ -914,8 +907,6 @@ def _project_monitor_receipt(receipt: dict[str, Any], now: float) -> dict[str, A
                 ".draft" if role == "author" else ".review"
             ):
                 continue
-            # A receipt explicitly naming another parent/request/attempt cannot
-            # borrow this container's identity, even when the run name matches.
             if (
                 _binding_conflict(row, run_id, digest)
                 or role not in ("author", "reviewer")
@@ -975,8 +966,6 @@ def _project_monitor_receipt(receipt: dict[str, Any], now: float) -> dict[str, A
         if isinstance(owner.get("status"), str) and _SAFE_STATUS.fullmatch(owner.get("status"))
         else "unknown"
     )
-    # A self-reported logicalCallCount is not an independent manifest of every
-    # inference attempt; keep whole-run totals unknown even when included rows sum.
     reported_usage = {"inputTokens": None, "outputTokens": None, "totalTokens": None}
     route_choice = _label(intake.get("route"))
     decision = {
@@ -1025,7 +1014,7 @@ def _receipt_runs(now: float, paths: list[Path] | None = None) -> list[dict[str,
                 result.append(item)
             elif isinstance(paths, _Listing):
                 paths.read_failed = True
-        except Exception:  # one malformed receipt (a RecursionError included) is skipped
+        except Exception:
             if isinstance(paths, _Listing):
                 paths.read_failed = True
             continue
@@ -1060,7 +1049,7 @@ def _history_source(source_id, label, paths, runs):
     )
 
 
-_MAX_FLAGGED_KEPT = 4  # older flagged history rows kept past the newest-first cut
+_MAX_FLAGGED_KEPT = 4
 
 
 def _flagged(row: dict[str, Any]) -> bool:
@@ -1126,7 +1115,7 @@ def _history_bound(
             floors.append(max(0.0, sampled - cut))
     floors += [row["ageSeconds"] for row in dropped if _finite(row.get("ageSeconds"))]
     if any(not _finite(row.get("ageSeconds")) for row in dropped):
-        floors.append(0.0)  # An undated omitted record can fall in any time window.
+        floors.append(0.0)
     return {"truncated": truncated, "missingFromAgeSeconds": round(min(floors), 3) if floors else None}
 
 
@@ -1173,8 +1162,7 @@ def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
         observed = live.get((run_id, record["_layout"]))
         activity = "unknown"
         if observed and not observed.get("live") and observed.get("state") == "changing":
-            status = "changing"  # changed while observed (a checkpoint): re-checked next sample
-        # The observation describes this record only when both name the same input.
+            status = "changing"
         bound = (
             observed
             if observed and not record.get("_unreadable") and observed.get("inputSha256") == record.get("inputSha256")
@@ -1231,7 +1219,7 @@ def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
         if layout == "note":
             stage, recorded = None, note.get("sinceUnix")
         elif layout == "per-run" and not os.path.lexists(str(_ACTIVE.parent / "active" / (run_id + ".json"))):
-            continue  # its record is gone since the observation: it finished
+            continue
         else:
             stage = (
                 observed.get("stage")
@@ -1268,8 +1256,6 @@ def _active_rows(sampled: float) -> tuple[list[dict[str, Any]], bool, str]:
             )
         )
     rows.sort(key=lambda row: (row["activity"] != "unknown", row["recordedAt"] or 0.0), reverse=True)
-    # The collector owns the display cap, so it can include omitted active rows
-    # in the same history bound as omitted archives and receipts.
     return rows, problem, listing
 
 
@@ -1308,9 +1294,6 @@ def collect_activity(now: float | None = None, *, current_evidence: Any = None) 
                     and receipt.get("status") == item.get("status")
                 )
                 if same_trace:
-                    # The receipt owns call and host-acceptance display, while the
-                    # exact matching router archive owns criterion evidence.
-                    # Both sides are already projected and bounded.
                     receipt["completionEvidence"] = item["completionEvidence"]
                     receipt["completionEvidenceSource"] = item["completionEvidenceSource"]
                     receipt["testsStatus"] = item["testsStatus"]
@@ -1318,7 +1301,7 @@ def collect_activity(now: float | None = None, *, current_evidence: Any = None) 
                 runs.append(item)
             elif isinstance(archive_paths, _Listing):
                 archive_paths.read_failed = True
-        except Exception:  # one malformed archive (a RecursionError included) is skipped
+        except Exception:
             reads_complete = False
             if isinstance(archive_paths, _Listing):
                 archive_paths.read_failed = True
@@ -1329,17 +1312,10 @@ def collect_activity(now: float | None = None, *, current_evidence: Any = None) 
         archive_paths,
         [r for r in runs if r.get("source") == "router-archive"],
     )
-    # Newest first across sources, before any truncation: receipts were read first and the
-    # archives appended after them, so a 17-day-old receipt led the list (the dashboard's
-    # default trace) and 12 receipt files would have cut every router route.  The sort is
-    # stable (equal times keep their read order) and a row without a finite time goes last.
     runs.sort(key=lambda r: r["recordedAt"] if _finite(r.get("recordedAt")) else float("-inf"), reverse=True)
     try:
         active_rows, problem, listing = _active_rows(sampled)
     except Exception:
-        # One malformed record must never fail the whole sample (spec R2.9 rule 2): the
-        # readers above validate every field they use and make a record that fails in any
-        # other way one unreadable row; this is only the last line of defence.
         active_rows, problem, listing = [], True, "ok"
     cut = "; the active/ listing was cut at 4096 entries" if listing == "truncated" else ""
     if active_rows:
@@ -1368,8 +1344,6 @@ def collect_activity(now: float | None = None, *, current_evidence: Any = None) 
             + ("; the router run directory is unsafe or another record was unreadable" if problem else "")
             + cut,
         )
-        # Active rows carry their layout in the trace key: one run ID can have a row in each
-        # layout (a collision), and the two must stay distinct.
         for item in active_rows:
             item["traceKey"] = "router-active:" + item["runId"] + ":" + item["layout"]
         history, dropped = _bounded_history(
@@ -1393,8 +1367,6 @@ def collect_activity(now: float | None = None, *, current_evidence: Any = None) 
         )
         if not reads_complete:
             bound.update(truncated=True, missingFromAgeSeconds=0.0)
-        # Fresh lock-verified liveness and saved terminal results do not expire
-        # with checkpoint/event age. Unknown open records still require recency.
         current = current_run_evidence(current_evidence, sampled)
         if (
             problem

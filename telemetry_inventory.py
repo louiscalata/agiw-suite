@@ -9,8 +9,6 @@ from typing import Any
 from telemetry_records import _finite, _integer, _metadata_label, _text
 
 _API_HOST = "127.0.0.1"
-# LM Studio's port comes from AGIW_LMSTUDIO_API_PORT, else from `lms server status --json`,
-# else 1234. A present but invalid setting is an error, not a reason to try another port.
 _API_PORT = 1234
 _API_PORT_ENV = "AGIW_LMSTUDIO_API_PORT"
 
@@ -133,13 +131,10 @@ def _model_row(
     raw: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw = raw or {}
-    # Only exact status strings documented/observed by LM Studio are actionable.
     raw_status = raw.get("status")
     if raw_status == "generating":
         state = "generating"
     elif raw_status in ("busy", "processingPrompt"):
-        # LM Studio reports this exact phase while evaluating the prompt,
-        # before it transitions to generating output tokens.
         state = "busy"
     elif raw_status == "idle":
         state = "idle"
@@ -195,7 +190,6 @@ def _parse_api(payload: dict[str, Any], now: float) -> list[dict[str, Any]]:
         name = _metadata_label(item.get("display_name")) or model_id
         instances = item.get("loaded_instances")
         loaded = bool(instances) if isinstance(instances, list) else None
-        # API v1 is inventory evidence, not evidence that generation is happening.
         row = _model_row(
             model_id,
             name,
@@ -221,8 +215,6 @@ def _parse_api(payload: dict[str, Any], now: float) -> list[dict[str, Any]]:
             )
             else None
         )
-        # A catalog row is not a runtime-instance count. Until the CLI accounts
-        # for each alias, multiple or unprojectable instances forbid an exact total.
         row["inventoryComplete"] = row["loadedInstanceIds"] is not None and len(row["loadedInstanceIds"]) <= 1
         if loaded is True and not instances_detail:
             row.update(loaded=None, state="unknown")
@@ -258,7 +250,6 @@ def _parse_lms(payload: dict[str, Any], now: float) -> list[dict[str, Any]]:
         seen.add(candidate)
         model_id = candidate
         name = _metadata_label(item.get("displayName")) or model_id
-        # Restrict generation claims to exact reported values. Unknown enums stay unknown.
         raw = {key: item.get(key) for key in ("status", "queued", "parallel", "contextLength", "sizeBytes")}
         raw["max_context_length"] = item.get("max_context_length")
         row = _model_row(model_id, name, state="loaded", loaded=True, source="lms-ps", age=0.0, raw=raw)
@@ -278,10 +269,7 @@ def _merge_cli_rows(
     api_by_instance = {}
     for api in api_by_id.values():
         for instance in api.get("loadedInstanceIds") or []:
-            # Only an unambiguous instance ID can supply a missing CLI model key.
             api_by_instance[instance] = api if instance not in api_by_instance else None
-    # Validate all collisions before mutating any row. Inventing a replacement ID
-    # would break model_control's exact model-key/instance-ID confirmation contract.
     for row in cli_rows:
         same_id = models_by_id.get(row["id"])
         if (
@@ -315,7 +303,6 @@ def _merge_cli_rows(
                 row["name"] = previous["name"]
             if row["modelKey"] is None:
                 row["modelKey"] = previous["modelKey"] or previous["id"]
-            # Only the same-ID row may inherit the API's complete instance list.
             if (
                 row["loadedInstanceIds"] is None
                 and row["id"] == previous["id"]
@@ -324,8 +311,6 @@ def _merge_cli_rows(
             ):
                 row["loadedInstanceIds"] = previous["loadedInstanceIds"]
         if coincident and row["modelKey"] != (coincident["modelKey"] or coincident["id"]):
-            # Inventory keys and instance IDs are separate namespaces. Preserve the
-            # inventory and keep this activity out of flat UI/control row identities.
             collisions.append(
                 {
                     key: row[key]
@@ -353,8 +338,6 @@ def _merge_cli_rows(
             for cli in cli_rows
             if cli.get("modelKey") == row.get("modelKey") and cli.get("instanceId") == cli["id"]
         }
-        # Keep API confirmation for model_control, but do not count its catalog
-        # row as another loaded instance once all instances have CLI evidence.
         if (
             row.get("modelKey")
             and isinstance(instances, list)
@@ -365,8 +348,6 @@ def _merge_cli_rows(
             row["representedByInstances"] = True
         elif matching and not any(c["id"] in matching for c in collisions):
             row["inventoryComplete"] = False
-    # A same-ID CLI row can replace the catalog itself. Preserve contradictory
-    # instance evidence in that case too; otherwise the missing aliases vanish.
     for catalog in api_by_key.values():
         matching = {row["id"] for row in cli_rows if row.get("modelKey") == catalog["modelKey"]}
         instances = catalog.get("loadedInstanceIds")
@@ -379,7 +360,6 @@ def _merge_cli_rows(
 
 def _flag_oversized_inventory(sources: list[dict[str, Any]], models_by_id: dict[str, dict[str, Any]]) -> None:
     if len(models_by_id) > 256:
-        # A complete source can still overflow the projection after API/CLI merging.
         for source in sources:
             if source["id"] in ("lmstudio-api", "lms-ps"):
                 source.update(
@@ -391,8 +371,6 @@ def _flag_oversized_inventory(sources: list[dict[str, Any]], models_by_id: dict[
 
 
 def _inventory_complete(sources: list[dict[str, Any]], models_by_id: dict[str, dict[str, Any]]) -> bool:
-    # Independent complete inputs may exceed the shared display/publication budget.
-    # Carry that loss through every consumer, including presence and history counts.
     models_complete = len(models_by_id) <= 256
     if not models_complete:
         for source in sources:

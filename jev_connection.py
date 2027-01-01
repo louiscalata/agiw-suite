@@ -59,8 +59,6 @@ def _default_helper() -> Path | None:
     """Return the signed bundled helper path when running inside the app bundle."""
     if os.name != "posix" or not hasattr(os, "uname") or os.uname().sysname != "Darwin":
         return None
-    # Installed app: Contents/Resources/jev_connection.py and Contents/MacOS/JevKeychain.
-    # Development checkouts intentionally have no helper.
     resources = Path(__file__).resolve().parent
     if resources.name != "Resources" or resources.parent.name != "Contents":
         return None
@@ -156,7 +154,6 @@ class JevConnection:
             self._transition_locked("observe", credential=self._key_status())
             if self._credential.state is not CredentialState.CONFIGURED:
                 return self._snapshot_locked()
-            # An invalidated check still owns the worker until its bounded call ends.
             if self._probe.state is ProbeState.CHECKING or (self._worker and self._worker.is_alive()):
                 return self._snapshot_locked()
             self._transition_locked("start")
@@ -206,7 +203,6 @@ class JevConnection:
                 if state not in _CHECK_STATES:
                     state = "error"
         except Exception:
-            # Never include helper stderr/stdout or implementation details.
             state = "error"
         with self._lock:
             try:

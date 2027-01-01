@@ -89,8 +89,6 @@ class BundledComponents:
                     "message": "Install Node.js 22 or newer for Apple silicon, then run this check again.",
                 }
                 return
-            # Exclude NODE_OPTIONS, NODE_PATH, credentials and owner router settings.
-            # Commands and paths are fixed; user input never becomes executable code.
             with tempfile.TemporaryDirectory(prefix="agiw-nisi-check-") as scratch:
                 env = {"PATH": "/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "en_US.UTF-8"}
                 version = None

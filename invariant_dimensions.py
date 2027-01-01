@@ -253,7 +253,6 @@ def windows_snapshot(root, mode, queue_mode):
 
 def generate():
     template = base()
-    # Date's representable range is narrower than finite IEEE-754 numbers.
     for capture, frozen in itertools.product(
         (NOW, None, 1e20, -1e20, 8.64e12, -8.64e12, 8.64e12 + 0.001), ("paused", "disconnected")
     ):

@@ -19,8 +19,6 @@ INTEGER_FIELDS = ("count", "max_tokens", "request_timeout_s")
 FACT_PREFIX = "facts."
 _JOB_PATH = re.compile(r"/api/eci-jobs/jobs/([0-9a-f]{32})\Z")
 _INTEGER = re.compile(r"(0|[1-9][0-9]{0,9})\Z")
-# A refusal the caller can correct is 400 or 404; one about engine state is 503.
-# Every other refusal is a decision or a limit that stands against the request.
 HTTP_STATUS = {
     "invalid_request": 400,
     "unknown_job": 404,

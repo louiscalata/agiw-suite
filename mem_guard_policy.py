@@ -107,7 +107,6 @@ def load_config(path: Optional[_guard.os.PathLike] = None, *, uid: Optional[int]
         if not isinstance(raw, dict):
             raise ValueError("not a JSON object")
     except (OSError, ValueError, RecursionError) as error:
-        # RecursionError: Python 3.9's json raises it for a small but deeply nested file.
         notes.append(f"config ignored: {_guard._clean_text(str(error), 80) or 'unreadable'}")
         return cfg
     finally:
@@ -179,7 +178,6 @@ def _swap_sample_eligible(state: Any, cfg: dict) -> bool:
 def _swap_only_tight(state: dict, cfg: dict) -> bool:
     if not _guard._swap_sample_eligible(state, cfg):
         return False
-    # A concurrent pressure, availability, compressor or VM-space reason retains its own level.
     without_swap = dict(state, swapUsedBytes=None)
     return _guard.classify(without_swap, cfg)[0] in ("ok", "watch")
 
@@ -256,9 +254,6 @@ def _rule_compressor(
     if compressed is not None and ram:
         fraction = compressed / ram
         text = f"compressor {_guard.gb(compressed)} ({fraction * 100:.0f}% of RAM)"
-        # Compressor occupancy lags: it stays high long after pressure has passed. On its own it
-        # raises the level only to watch; it counts toward tight when the kernel agrees memory is
-        # short (pressure warning or worse, or availability already below the watch threshold).
         corroborated = (pressure is not None and pressure >= 2) or (
             avail is not None and avail < cfg["watch_available_percent"]
         )
@@ -320,7 +315,6 @@ def classify(
         level = "unknown"
         reasons.insert(0, "memory state unknown: macOS pressure and availability unreadable")
     reasons.extend(str(note) for note in cfg.get("notes") or [])
-    # Said last, so a refusal's first reason is still the memory reason itself.
     _guard._source_reason(s, level, reasons)
     return level, reasons
 
@@ -342,10 +336,9 @@ class Decision:
 def _kind_and_need(need_bytes: Any, kind: Optional[str]) -> tuple[str, int]:
     need = _guard._number_in(need_bytes, 0, float(1 << 50))
     if need is None:
-        return "heavy", _guard.HEAVY_BYTES  # an unknown size is treated as heavy work
+        return "heavy", _guard.HEAVY_BYTES
     size = int(need)
     derived = "heavy" if size >= _guard.HEAVY_BYTES else "light"
-    # An explicit kind wins only when it is stricter than the size implies.
     return ("heavy" if kind == "heavy" else derived), size
 
 
@@ -415,7 +408,6 @@ def _admit(
         if fits:
             return decide(True, f"{prefix}; {headroom()}; admitted")
         return decide(False, f"{prefix}; {headroom()}; refused")
-    # ok
     if available is None:
         if k == "light":
             return decide(True, f"memory ok but the available amount is unknown; {what} admitted")

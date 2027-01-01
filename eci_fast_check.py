@@ -22,13 +22,9 @@ from fractions import Fraction
 from pathlib import Path
 
 PROTOCOL = "agiw-fast-check-v1"
-# Record schema 2 excludes transport errors from unknown_finish and parsed
-# counts and pairs unparsed answers as wrong. Schema 1 records keep validating
-# under the rules they were written with (see the _v1 functions below).
 SCHEMA_VERSION = 2
 SCHEMA_VERSIONS = (1, 2)
 PLAN_VERSION = "fast-check-plan-v1"
-# Matched to mac-pipecfg-v2/admit.py:28,47-49. Other benchmarks must declare chance.
 CHANCE = {"arc": "0.25", "gsm8k": "0", "winogrande": "0.5"}
 OUTCOMES = ("correct", "wrong", "truncated_empty", "unparsed", "error")
 TOKEN_LIMIT_REASONS = (
@@ -136,7 +132,6 @@ def timestamp(value):
 
 
 def json_value(value):
-    # Avoid accepting Python tuples, nonstring keys, NaN, or objects JSON cannot preserve.
     if value is None or type(value) in (str, bool):
         return
     if type(value) in (int, float):
@@ -400,7 +395,7 @@ def normalized(raw, chance):
 def statistics(correct, n, chance):
     numeric(n, integer=True)
     numeric(correct, 0, n, integer=True)
-    normalized(None, chance)  # Validate even when there are no completed items.
+    normalized(None, chance)
     if not n:
         return dict(
             accuracy=None,
@@ -560,11 +555,8 @@ def fit_gate(model, pre, provenance):
         raise ValidationError("unknown fit gate")
     evidence = provenance.get("already_loaded")
     fields(evidence, ALREADY_LOADED_FIELDS)
-    # served_model must equal the record's validated model name and
-    # served_model_source is an enum, so only the statement needs its own check.
     if evidence["statement"] != ALREADY_LOADED_STATEMENT:
         raise ValidationError("already-loaded statement differs")
-    # null: /props carried no is_sleeping field; a sleeping lane is never loaded.
     if evidence["is_sleeping"] is not None and evidence["is_sleeping"] is not False:
         raise ValidationError("already-loaded lane must not be sleeping")
     for key in ("n_ctx", "total_slots"):
@@ -591,7 +583,6 @@ def fit_gate(model, pre, provenance):
         or inputs["available_memory_bytes"] is not None
         or inputs["file_size_bytes"] is None
         or inputs["quantization"] is None
-        # The receipt may not name a memory source the gate says it lacked.
         or provenance.get("available_memory_source", "unknown") != "unknown"
     ):
         raise ValidationError("already-loaded gate applies only when available memory is unknown")
@@ -887,13 +878,9 @@ def summarize(spec, observations, wall_time_s, stop_reason):
 
 
 def outcomes(bench):
-    # A transport failure supplies no model answer and cannot be a wrong pair.
     return {o["item_id"]: None if o["outcome"] == "error" else o["correct"] for o in bench["observations"]}
 
 
-# Schema version 1 rules, frozen at agiw-suite 46ebf83 (PR #141). They exist
-# only to validate records written before schema version 2; never use them to
-# write a new record.
 def _summarize_v1(spec, observations, wall_time_s, stop_reason):
     counts = {name: sum(o["outcome"] == name for o in observations) for name in OUTCOMES}
     parsed = sum(o["parsed"] for o in observations)
@@ -1110,13 +1097,8 @@ def _comparisons_validated(record, baseline, alpha):
         or canonical(baseline["hardware"]) != canonical(record["hardware"])
         or canonical(baseline["runtime_settings"]) != canonical(record["runtime_settings"])
     ):
-        # Full settings equality includes parse/template versions and template
-        # hashes when present. Legacy records remain valid in their own cohort;
-        # missing fields cannot silently match a versioned adapter result.
         raise ValidationError("baseline plan, hardware or settings mismatch")
     known = hardware_known(record["hardware"]) and settings_known(record["runtime_settings"])
-    # Pairs are formed under the rules of the record being compared; a schema
-    # 1 record was written with schema 1 rules for both sides.
     pair_outcomes = _outcomes_v1 if legacy_record(record) else outcomes
     result = {}
     for spec, bench in zip(record["plan"]["benchmarks"], record["benchmarks"]):
@@ -1196,8 +1178,6 @@ def checkpoint_open(path, binding, plan):
             validate_observation(entry["observation"])
             key = (entry["benchmark"], entry["observation"]["item_id"])
             if "supersedes_sha256" in entry:
-                # Only an error in the current trailing suffix may be replaced.
-                # The exact old entry hash binds each replacement to its history.
                 position = next(
                     (i for i, old in enumerate(observations) if old["entry_sha256"] == entry["supersedes_sha256"]), None
                 )
@@ -1319,7 +1299,6 @@ def run_check(
         pre["inputs"][k] != model[k] for k in ("file_size_bytes", "quantization")
     ):
         raise ValidationError("pre decision or model inputs disagree")
-    # Validate a stated gate even beside a CHECK, so a record cannot carry both.
     authorized = fit_gate(model, pre, provenance) == "already_loaded" or pre["decision"] == "CHECK"
     available = pre["inputs"]["available_memory_bytes"]
     if available is not None and hardware.get("memory_bytes") is not None and available > hardware["memory_bytes"]:
@@ -1401,7 +1380,6 @@ def run_check(
                     supplied = adapter_call(answer, (row,), spec)
                     if not isinstance(supplied, dict):
                         raise ValidationError("adapter must supply classified outcome evidence")
-                    # Retain every valid measured value even if another field or scoring fails.
                     bad_measurement = False
                     for key in ("prompt_tokens", "completion_tokens", "seconds"):
                         value = supplied.get(key)
@@ -1653,7 +1631,6 @@ def _pair_verdict_validated(candidate, baseline, alpha):
                 p_exact=None,
             )
         return "INCONCLUSIVE", tests
-    # Every benchmark must have complete verified pairs, even where another wins.
     if any(t["verification"] != "VERIFIED" or t["reason"] == "incomplete pairs" for t in tests.values()):
         return "INCONCLUSIVE", tests
     directions = {t["verdict"] for t in tests.values()} - {"INCONCLUSIVE"}
@@ -1807,7 +1784,6 @@ def rank(records):
                     b["normalized_score"] is not None and b["attempted"] == b["planned"] for b in record["benchmarks"]
                 )
             )
-            # Screening only: an operator statement is not a measured fit.
             loaded = record_fit_gate(record) == "already_loaded"
             if loaded or record["pre"]["decision"] != "CHECK" or record["post"]["decision"] != "ADMIT" or not known:
                 pending.append(
@@ -1914,7 +1890,6 @@ def main(argv=None):
     try:
         if args.command == "plan":
             value = make_plan(load(args.datasets), args.count, args.version, args.wall_budget_s)
-            # Exclusive creation protects a frozen plan from accidental replacement.
             with args.output.open("x", encoding="utf-8") as stream:
                 stream.write(json.dumps(value, indent=2, allow_nan=False) + "\n")
         else:

@@ -15,7 +15,7 @@ from typing import Any
 _IOREG = "/usr/sbin/ioreg"
 CEILING_ENV = "AGIW_GPU_WORKING_SET_BYTES"
 CEILING_SOURCE = "Metal recommendedMaxWorkingSetSize (read by the app shell)"
-_CEILING_MIN = 1 << 30  # every Apple-silicon Mac reports several GiB; less means a wrong value
+_CEILING_MIN = 1 << 30
 _CEILING_MAX = 1 << 50
 _MAX_OUTPUT = 1 << 20
 _STAT = re.compile(r'"PerformanceStatistics" = \{([^}]*)\}')

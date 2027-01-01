@@ -12,8 +12,6 @@ import math
 from machine_state import finite_number as _finite
 
 MAP_SCHEMA = "agiw.inference-map.v1"
-# Up to 32 configured remote roots + 64 lanes, with room for local nodes
-# and their caller observations. Keep the CLI export bounded as the map grows.
 MAX_MAP_NODES = 128
 MAX_MAP_EDGES = 256
 HEALTH = frozenset({"ok", "degraded", "down", "not_measured"})
@@ -48,8 +46,6 @@ def expire_map(document, now):
             interval = node.get("probeIntervalSeconds", 3)
             interval = interval if _finite(interval) and interval > 0 else 3
             max_age = 2 * interval
-            # Pending probes have no completion time. Keep their explicit unknown
-            # reason without borrowing a newer snapshot timestamp.
             if node.get("observedAt") is None and node.get("health") == "not_measured" and node.get("modelId") is None:
                 continue
         else:
@@ -72,8 +68,6 @@ def expire_map(document, now):
             rollup.update(health="not_measured", reason="lane_unknown")
         for field in ("health", "reason", "promptTokensPerSecond", "generationTokensPerSecond"):
             node[field] = rollup[field]
-    # Upstream and caller links are observations too; retain only structural links
-    # when either end has expired, without changing the node layout.
     if "edges" in document:
         document["edges"] = [
             edge
@@ -268,16 +262,14 @@ def _sum(nodes, machine, key):
         if _finite(value) and value >= 0:
             total = value if total is None else total + value
         elif type(node.get("slotsBusy")) is int and node["slotsBusy"] > 0:
-            unmeasured_busy = True  # a lane known to be working has no rate yet: the sum would be a lower bound
+            unmeasured_busy = True
         elif node.get("role") == "llama" and node.get("slotsBusy") is None and node.get("reason") == "timeout":
-            unmeasured_busy = True  # a lane that did not answer in time may be working: its rate is unknown
+            unmeasured_busy = True
     return None if unmeasured_busy else total
 
 
 def machine_node(machine, label, children, *, observed_at=None, vram=None, reason=None):
     healths = [node["health"] for node in children]
-    # Additional machines describe only configured lanes. One answering lane
-    # cannot establish health for another lane whose probe failed.
     if machine not in ("mac", "pc") and any(item == "not_measured" for item in healths):
         health = "not_measured"
         if reason is None:
@@ -321,8 +313,6 @@ def apply_rates(machines, nodes):
         prompt = _sum(nodes, machine, "promptTokensPerSecond")
         generation = _sum(nodes, machine, "generationTokensPerSecond")
         for row in rows:
-            # These rates are probed through the tunnel, not reported by the machine: they go only on a row that is
-            # up, never on one that is unknown or never observed.
             if row.get("state") != "up":
                 continue
             if prompt is not None:

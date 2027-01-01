@@ -45,7 +45,6 @@ MEMBERS = "cluster/members.json"
 WORKLOADS = "workloads-history.json"
 LOG = "logs/nvpair.jsonl"
 ALLOWED = (SETTINGS, ADMISSION, MEMBERS, WORKLOADS, LOG)
-# Never opened, whatever a caller asks for: key material, certificates and identity records.
 FORBIDDEN_NAMES = frozenset({"node.key", "node.crt", "identity.json", "node-id.json", ".updaterId"})
 
 MAX_SMALL = 64 * 1024
@@ -53,7 +52,7 @@ MAX_WORKLOADS = 2 * 1024 * 1024
 TAIL_BYTES = 64 * 1024
 LOG_FRESH_SECONDS = 120.0
 HISTORY_FRESH_SECONDS = 330.0
-NODE_FRESH_SECONDS = 30.0  # PLAN C1: a node observation older than 30 seconds is not current.
+NODE_FRESH_SECONDS = 30.0
 FUTURE_TOLERANCE = 5.0
 MAX_MEMBERS = 16
 MAX_NODES = 16
@@ -72,7 +71,6 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z\Z")
 _POLLED = re.compile(r"remote engine status polled for ([0-9a-f-]{36})\Z")
 _DISCOVERY = "discovery:nodes-changed"
-# Plausible epoch seconds: 2020-01-01 to 2100-01-01.
 _EPOCH_MIN, _EPOCH_MAX = 1577836800, 4102444800
 
 
@@ -128,8 +126,6 @@ def _open_directory(path: Path | str, *, dir_fd: int | None = None) -> tuple[int
         return None, "missing"
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
-            # Some platforms report ENOTDIR for O_DIRECTORY | O_NOFOLLOW on a symlink.
-            # This check only names the error; the failed open is never retried.
             try:
                 info = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
                 if stat.S_ISLNK(info.st_mode):
@@ -242,7 +238,7 @@ def _node(row: dict[str, Any], now: float) -> dict[str, Any]:
         names = [n for v in loaded.values() for n in v]
         loaded_names = [n for n in names if isinstance(n, str) and _MODEL.fullmatch(n)][:MAX_LOADED_NAMES]
         if len(loaded_names) != len(names):
-            loaded_names = None  # a name this module cannot show safely: the list is incomplete
+            loaded_names = None
     if reason is not None:
         model_count = loaded_count = loaded_names = None
     return {
@@ -272,7 +268,7 @@ def _tail(data: bytes | None, truncated: bool, now: float) -> dict[str, Any]:
         return out
     lines = data.split(b"\n")
     if truncated:
-        lines = lines[1:]  # the first line of a mid-file read is partial
+        lines = lines[1:]
     for line in lines:
         if not line.strip():
             continue

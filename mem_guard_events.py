@@ -54,7 +54,6 @@ class OsascriptNotifier:
 
     @staticmethod
     def _arg(text: str, limit: int) -> str:
-        # A leading dash could be read as an osascript option; strip it.
         return _guard._clean_text(text, limit).lstrip("- ") or "(no text)"
 
     def __call__(self, title: str, body: str) -> bool:

@@ -16,8 +16,6 @@ from pathlib import Path
 
 SCRIPTS = Path.home() / ".codex/skills/local-llm-orchestrator/scripts"
 PROMPT = "Reply with exactly the word READY and nothing else."
-# The probe proves the route, not quality, so it only uses a model that answers
-# well inside its budget. Larger models took 73-178 s in recorded runs.
 PREFERRED = ("gpt-oss-20b",)
 CODES = frozenset(
     {
@@ -29,8 +27,6 @@ CODES = frozenset(
         "RESULT_INVALID",
         "TIMEOUT",
         "PENDING_INVALID",
-        # Router-concurrency transport (spec R2.9 rule 6).  Owner.request takes the Mac-wide
-        # fast lane token itself; none of these publishes a job.
         "LANE_BUSY",
         "LANE_UNKNOWN",
         "LANE_UNAVAILABLE",
@@ -42,8 +38,6 @@ CODES = frozenset(
         "PENDING_CHANGED",
     }
 )
-# The transport is a router generation file: it refuses to load while an install or rollback
-# is in progress (router_fence.require_loadable).  That is a probe not-run, not an error.
 INSTALL_CODE = re.compile(r"ROUTER_INSTALL_[A-Z_]{1,40}\Z")
 
 
@@ -91,8 +85,6 @@ def main(argv: list[str]) -> int:
             try:
                 result = owner.request(PROMPT, model, timeout=seconds)
             except Exception as exc:
-                # Still holding the owner lock: a failure after publication
-                # leaves a pending record, which is the job to report.
                 code = getattr(exc, "code", None)
                 code = (
                     code
