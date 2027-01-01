@@ -15,6 +15,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -169,9 +170,9 @@ class Base(unittest.TestCase):
         if default_enabled and not os.path.lexists(self.config):
             self.write_config({"enabled": True})
         options.setdefault("unload_fn", self.control.unload)
+        options.setdefault("now", self.clock.time)
         unloader = au.AutoUnloader(
             clock=self.clock.monotonic,
-            now=self.clock.time,
             config_path=self.config,
             journal_path=self.journal,
             **options,
@@ -1122,6 +1123,148 @@ class SingleOwnerTests(Base):
         self.assertEqual(self.control.calls, [])
         self.assertEqual(state["blocked"], "auto-unload is closed")
 
+    def test_close_during_router_check_defers_takeover_and_cancels_dispatch(self):
+        self.write_config({"enabled": True, "tightIdleMinutes": 1, "maxPerHour": 1})
+        entered, resume = threading.Event(), threading.Event()
+
+        def sample():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
+        def check():
+            entered.set()
+            if not resume.wait(10):
+                raise TimeoutError("test did not release the router check")
+            return sample()
+
+        successor_control = FakeControl()
+        owner = self.make(route_check_fn=check)
+        successor = self.make(unload_fn=successor_control.unload)
+        for _ in range(6):
+            owner.tick(sample())
+            successor.tick(sample())
+            self.clock.advance(10)
+
+        tick = threading.Thread(target=lambda: owner.tick(sample()), daemon=True)
+        tick.start()
+        try:
+            self.assertTrue(entered.wait(5), "owner did not reach the router check")
+            self.within(owner.close)
+            blocked = successor.tick(sample())["blocked"]
+        finally:
+            resume.set()
+            tick.join(5)
+        self.assertFalse(tick.is_alive(), "owner did not finish its tick")
+        self.clock.advance(10)
+        successor.tick(sample())
+
+        self.assertEqual(
+            (self.control.calls, successor_control.calls, len(self.journal_rows())),
+            ([], [OTHER], 1),
+        )
+        self.assertEqual(blocked, "another Monitor owns auto-unload")
+
+    def test_close_during_disable_defers_takeover_until_config_is_written(self):
+        self.write_config({"enabled": True, "tightIdleMinutes": 1})
+        owner = self.make()
+        successor_control = FakeControl()
+        successor = self.make(unload_fn=successor_control.unload)
+        entered, resume = threading.Event(), threading.Event()
+        fsync = os.fsync
+
+        def pause_fsync(fd):
+            if threading.current_thread() is disable:
+                entered.set()
+                if not resume.wait(10):
+                    raise TimeoutError("test did not release the config write")
+            fsync(fd)
+
+        def sample():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
+        for _ in range(6):
+            successor.tick(sample())
+            self.clock.advance(10)
+
+        disable = threading.Thread(target=lambda: owner.set_enabled(False), daemon=True)
+        with mock.patch.object(au.os, "fsync", side_effect=pause_fsync):
+            disable.start()
+            try:
+                self.assertTrue(entered.wait(5), "disable did not reach fsync")
+                self.within(owner.close)
+                blocked = successor.tick(sample())["blocked"]
+            finally:
+                resume.set()
+                disable.join(5)
+        self.assertFalse(disable.is_alive(), "disable did not finish")
+        self.assertEqual(blocked, "another Monitor owns auto-unload")
+        self.clock.advance(10)
+        self.assertEqual(successor.tick(sample())["blocked"], "auto-unload is off")
+        self.assertEqual(successor_control.calls, [])
+
+    def test_close_allows_takeover_while_state_is_stalled(self):
+        entered, resume = threading.Event(), threading.Event()
+
+        def now():
+            if threading.current_thread() is read:
+                entered.set()
+                if not resume.wait(10):
+                    raise TimeoutError("test did not release state()")
+            return self.clock.time()
+
+        read = None
+        owner = self.make(now=now)
+        successor = self.make()
+        self.clock.advance(10)
+        read = threading.Thread(target=owner.state, daemon=True)
+        read.start()
+        try:
+            self.assertTrue(entered.wait(5), "state() did not reach its clock")
+            self.within(owner.close)
+            state = successor.tick(snapshot(self.clock, self.pair_and(row(OTHER))))
+            self.assertIsNone(state["blocked"])
+        finally:
+            resume.set()
+            read.join(5)
+        self.assertFalse(read.is_alive(), "state() did not finish")
+
+    def test_close_during_unload_callback_defers_takeover_until_attempt_is_recorded(self):
+        self.write_config({"enabled": True, "tightIdleMinutes": 1, "maxPerHour": 1})
+        entered, resume = threading.Event(), threading.Event()
+
+        def unload(instance_id):
+            entered.set()
+            if not resume.wait(10):
+                raise TimeoutError("test did not release the unload callback")
+            return self.control.unload(instance_id)
+
+        def sample():
+            return snapshot(self.clock, self.pair_and(row(OTHER)), memory="tight")
+
+        successor_control = FakeControl()
+        owner = self.make(unload_fn=unload)
+        successor = self.make(unload_fn=successor_control.unload)
+        for _ in range(6):
+            owner.tick(sample())
+            successor.tick(sample())
+            self.clock.advance(10)
+
+        tick = threading.Thread(target=lambda: owner.tick(sample()), daemon=True)
+        tick.start()
+        try:
+            self.assertTrue(entered.wait(5), "owner did not enter the unload callback")
+            self.within(owner.close)
+            self.assertEqual(successor.tick(sample())["blocked"], "another Monitor owns auto-unload")
+            self.assertEqual(self.journal_rows(), [])
+        finally:
+            resume.set()
+            tick.join(5)
+        self.assertFalse(tick.is_alive(), "owner did not finish its tick")
+        self.clock.advance(10)
+        state = successor.tick(sample())
+        self.assertEqual(state["blocked"], "hourly limit reached (1/1)")
+        self.assertEqual((self.control.calls, successor_control.calls), ([OTHER], []))
+        self.assertEqual([(row["instanceId"], row["result"]) for row in self.journal_rows()], [(OTHER, "requested")])
+
     def test_unsafe_lock_files_block(self):
         for name in ("fifo", "symlink", "hardlink"):
             with self.subTest(case=name):
@@ -1520,6 +1663,24 @@ class ConfigTests(Base):
         self.clock.advance(1)
         unloader.tick(snapshot(self.clock, self.pair_and(row(OTHER))))
         self.assertEqual(self.control.calls, [OTHER])
+
+    def test_concurrent_toggles_each_report_their_own_setting(self):
+        unloader = self.make()
+        write_session = unloader._write_session
+        caller = threading.current_thread()
+
+        @contextmanager
+        def interleaved_write():
+            with write_session():
+                yield
+            # Let the other caller run as soon as the first releases ownership.
+            if threading.current_thread() is caller:
+                self.within(lambda: unloader.set_enabled(True))
+
+        with mock.patch.object(unloader, "_write_session", interleaved_write):
+            disabled = unloader.set_enabled(False)
+        self.assertFalse(disabled["enabled"])
+        self.assertTrue(unloader.state()["enabled"])
 
     def test_set_enabled_persists_privately_and_keeps_other_fields(self):
         unloader = self.make()

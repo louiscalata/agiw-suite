@@ -254,6 +254,15 @@ struct Owner {
     file: Option<File>,
     closed: bool,
     active: Option<std::thread::ThreadId>,
+    active_writers: usize,
+}
+
+impl Owner {
+    fn release_if_closed(&mut self) {
+        if self.closed && self.active_writers == 0 {
+            self.file = None;
+        }
+    }
 }
 
 pub struct AutoUnloader {
@@ -263,13 +272,24 @@ pub struct AutoUnloader {
     options: Arc<Options>,
 }
 
-struct Session<'a>(&'a AutoUnloader);
+struct Session<'a> {
+    unloader: &'a AutoUnloader,
+    outermost: bool,
+    writes: bool,
+}
 
 impl Drop for Session<'_> {
     // auto_unload.py: def tick(self, snapshot)
     fn drop(&mut self) {
-        self.0.owner.lock().expect("owner").active = None;
-        self.0.available.notify_all();
+        let mut owner = self.unloader.owner.lock().expect("owner");
+        if self.writes {
+            owner.active_writers -= 1;
+            owner.release_if_closed();
+        }
+        if self.outermost {
+            owner.active = None;
+            self.unloader.available.notify_all();
+        }
     }
 }
 
@@ -346,33 +366,41 @@ impl AutoUnloader {
     }
 
     // auto_unload.py: def tick(self, snapshot)
-    fn enter(&self) -> Option<Session<'_>> {
+    fn enter(&self, writes: bool) -> Session<'_> {
         let thread = std::thread::current().id();
-        let owner = self.owner.lock().expect("owner");
-        if owner.active == Some(thread) {
-            return None;
+        let mut owner = self.owner.lock().expect("owner");
+        let outermost = owner.active != Some(thread);
+        if outermost {
+            owner = self
+                .available
+                .wait_while(owner, |owner| owner.active.is_some())
+                .expect("owner");
+            owner.active = Some(thread);
         }
-        let mut owner = self
-            .available
-            .wait_while(owner, |owner| owner.active.is_some())
-            .expect("owner");
-        owner.active = Some(thread);
-        Some(Session(self))
+        if writes {
+            owner.active_writers += 1;
+        }
+        Session {
+            unloader: self,
+            outermost,
+            writes,
+        }
     }
 
     // auto_unload.py: def tick(self, snapshot)
     pub fn tick(&self, snapshot: &Value) -> Value {
-        let _session = self.enter();
+        let session = self.enter(true);
         if let Err(error) = self.decide(snapshot) {
             self.engine.lock().expect("unloader").blocked =
                 Some(format!("internal error ({}); nothing was unloaded", error.class()).into());
         }
+        drop(session);
         self.state()
     }
 
     // auto_unload.py: def state(self)
     pub fn state(&self) -> Value {
-        let _session = self.enter();
+        let _session = self.enter(false);
         let wall = (self.options.now)();
         self.engine.lock().expect("unloader").state(wall)
     }
@@ -382,7 +410,7 @@ impl AutoUnloader {
         let Value::Bool(enabled) = enabled else {
             return Err(Error::invalid("enabled must be true or false"));
         };
-        let _session = self.enter();
+        let _session = self.enter(true);
         let mut engine = self.engine.lock().expect("unloader");
         engine.config_sig = None;
         engine.reload_config()?;
@@ -403,16 +431,15 @@ impl AutoUnloader {
     // auto_unload.py: def close(self)
     pub fn close(&self) {
         let thread = std::thread::current().id();
-        let (mut owner, _) = self
-            .available
-            .wait_timeout_while(
-                self.owner.lock().expect("owner"),
-                Duration::from_secs(1),
-                |owner| owner.active.is_some_and(|id| id != thread),
-            )
-            .expect("owner");
+        let mut owner = self.owner.lock().expect("owner");
         owner.closed = true;
-        owner.file = None;
+        owner.release_if_closed();
+        let _wait = self
+            .available
+            .wait_timeout_while(owner, Duration::from_secs(1), |owner| {
+                owner.active.is_some_and(|id| id != thread)
+            })
+            .expect("owner");
     }
 }
 
@@ -421,13 +448,14 @@ impl AutoUnloader {
     fn ensure_owner(&self, reseed: bool) -> Result<bool, Error> {
         {
             let lock = self.owner.lock().expect("owner");
-            if lock.file.is_some() {
-                return Ok(true);
-            }
             if lock.closed {
+                drop(lock);
                 self.engine.lock().expect("unloader").owner_problem =
                     Some("auto-unload is closed".into());
                 return Ok(false);
+            }
+            if lock.file.is_some() {
+                return Ok(true);
             }
         }
         let mono = (self.options.clock)()?;
@@ -765,6 +793,12 @@ impl AutoUnloader {
         ]);
         {
             let mut engine = self.engine.lock().expect("unloader");
+            // Reserve the dispatch before the call, even if the unload later fails.
+            let owner = self.owner.lock().expect("owner");
+            if owner.closed {
+                engine.blocked = Some("auto-unload is closed".into());
+                return Ok(());
+            }
             engine.attempts.push_back(mono);
             engine.cooldown.insert(target.instance.clone(), mono);
             engine

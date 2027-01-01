@@ -48,6 +48,7 @@ import re
 import stat
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -452,6 +453,8 @@ class AutoUnloader:
         self._route_check_fn = route_check_fn
         self._journal_cap = max(1024, int(journal_cap))
         self._lock = threading.RLock()
+        self._owner_lock = threading.Lock()
+        self._active_writers = 0
         self._lock_fd: Optional[int] = None
         self._lock_tried: Optional[float] = None
         self._closed = False
@@ -490,7 +493,7 @@ class AutoUnloader:
     def tick(self, snapshot: Any) -> dict:
         """One decision per full sample. Never raises; returns state()."""
         try:
-            with self._lock:
+            with self._write_session():
                 self._tick(snapshot)
         except Exception as error:
             try:
@@ -550,7 +553,7 @@ class AutoUnloader:
         field. Refuses (ValueError) to overwrite a config that is present but invalid."""
         if type(enabled) is not bool:
             raise ValueError("enabled must be true or false")
-        with self._lock:
+        with self._write_session():
             self._config_sig = ("unread",)
             self._reload_config()
             if self._config_error is not None:
@@ -559,20 +562,33 @@ class AutoUnloader:
             self._write_config(config)
             self._config_sig = ("unread",)
             self._reload_config()
-        return self.state()
+            return self.state()
 
     def close(self) -> None:
-        """Release the single-owner lock (monitor shutdown). This unloader never acts again.
-        Waits at most a second for a tick in progress, so a stuck tick cannot stall shutdown."""
-        locked = self._lock.acquire(timeout=1.0)
-        try:
+        """Stop admitting unloads and retain ownership until active writes finish."""
+        with self._owner_lock:
             self._closed = True
+            self._release_closed_owner()
+        # Give any active call a bounded chance to finish.
+        if self._lock.acquire(timeout=1.0):
+            self._lock.release()
+
+    @contextmanager
+    def _write_session(self):
+        with self._lock:
+            with self._owner_lock:
+                self._active_writers += 1
+            try:
+                yield
+            finally:
+                with self._owner_lock:
+                    self._active_writers -= 1
+                    self._release_closed_owner()
+
+    def _release_closed_owner(self) -> None:
+        """Called with _owner_lock held."""
+        if self._closed and not self._active_writers and self._lock_fd is not None:
             fd, self._lock_fd = self._lock_fd, None
-            self._owner_problem = "auto-unload is closed"
-        finally:
-            if locked:
-                self._lock.release()
-        if fd is not None:
             try:
                 os.close(fd)
             except OSError:
@@ -582,11 +598,12 @@ class AutoUnloader:
 
     def _ensure_owner(self, reseed: bool = True) -> bool:
         """True while this unloader holds the machine-wide lock; retries every few seconds."""
-        if self._lock_fd is not None:
-            return True
-        if self._closed:
-            self._owner_problem = "auto-unload is closed"
-            return False
+        with self._owner_lock:
+            if self._closed:
+                self._owner_problem = "auto-unload is closed"
+                return False
+            if self._lock_fd is not None:
+                return True
         mono = self._clock()
         if self._lock_tried is not None and 0 <= mono - self._lock_tried < LOCK_RETRY_SECONDS:
             return False
@@ -595,7 +612,12 @@ class AutoUnloader:
         if fd is None:
             self._owner_problem = problem
             return False
-        self._lock_fd, self._owner_problem = fd, None
+        with self._owner_lock:
+            if self._closed:
+                os.close(fd)
+                self._owner_problem = "auto-unload is closed"
+                return False
+            self._lock_fd, self._owner_problem = fd, None
         if reseed:
             # The previous owner spent budget and started cooldowns this unloader never saw.
             self._attempts.clear()
@@ -1065,10 +1087,15 @@ class AutoUnloader:
             "message": None,
             "operationId": None,
         }
-        # Counted before the call: a failing unload still spends the hourly budget and cooldown.
-        self._attempts.append(mono)
-        self._cooldown[target["instanceId"]] = mono
-        self._cooldown["key:" + target["model"]] = mono
+        # Reserve the dispatch before the call, even if the unload later fails.
+        with self._owner_lock:
+            if self._closed:
+                os.close(fd)
+                self._blocked = "auto-unload is closed"
+                return
+            self._attempts.append(mono)
+            self._cooldown[target["instanceId"]] = mono
+            self._cooldown["key:" + target["model"]] = mono
         try:
             try:
                 outcome = self._unload_fn(target["instanceId"])
