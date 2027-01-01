@@ -359,7 +359,8 @@ mod tests {
             "xoxb-",
             "-----BEGIN RSA PRIVATE KEY-----",
             "bEaReR \tabcdefghijklmnopqrstuvwxyz",
-            "AIzaabcdefghijklmnopqrstuvwxyz012345678",
+            // Split so the source holds no key-shaped string; the value is made up.
+            concat!("AIza", "abcdefghijklmnopqrstuvwxyz012345678"),
             "api_key = 'abcdefghijklmnop1'",
             "MY_TOKEN: abcdefghijklmnopq",
             "\u{17f}ecret=abcdefghijklmnopq",
