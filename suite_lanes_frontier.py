@@ -145,7 +145,7 @@ def _read_tail(path: Path, *, align: bool = False) -> bytes:
         if previous and previous not in (b"\r", b"\n"):
             # The bounded read began mid-record. Keep only complete lines.
             first_line = re.match(rb"[^\r\n]*(?:\r\n?|\n|$)", data)
-            return data[first_line.end():]
+            return data[first_line.end() :]
         if previous == b"\r" and data.startswith(b"\n"):
             return data[1:]
         return data

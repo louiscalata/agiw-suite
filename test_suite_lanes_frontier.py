@@ -86,14 +86,20 @@ class FrontierTests(unittest.TestCase):
         session = self.home / ".codex/sessions/current.jsonl"
         session.parent.mkdir(parents=True)
         for primary_used in (20, 100):
-            session.write_text(json.dumps({
-                "type": "event_msg",
-                "timestamp": self.now.isoformat(),
-                "payload": {"rate_limits": {
-                    "primary": {"used_percent": primary_used, "resets_at": "2026-11-30T20:01:00Z"},
-                    "secondary": {"used_percent": 100, "resets_in_seconds": 3600},
-                }},
-            }))
+            session.write_text(
+                json.dumps(
+                    {
+                        "type": "event_msg",
+                        "timestamp": self.now.isoformat(),
+                        "payload": {
+                            "rate_limits": {
+                                "primary": {"used_percent": primary_used, "resets_at": "2026-11-30T20:01:00Z"},
+                                "secondary": {"used_percent": 100, "resets_in_seconds": 3600},
+                            }
+                        },
+                    }
+                )
+            )
             for elapsed, expected in ((0, "rate_limited"), (90, "rate_limited"), (3600, "up")):
                 with self.subTest(primary_used=primary_used, elapsed=elapsed):
                     lane, _ = lanes._codex(self.config(), self.now + dt.timedelta(seconds=elapsed), [])
@@ -113,17 +119,19 @@ class FrontierTests(unittest.TestCase):
     def collect_codex_windows(self, primary, secondary, elapsed=0):
         session = self.home / ".codex/sessions/current.jsonl"
         session.parent.mkdir(parents=True)
-        session.write_text(json.dumps({
-            "type": "session_meta",
-            "timestamp": self.now.isoformat(),
-            "rate_limits": {"primary": primary, "secondary": secondary},
-        }))
+        session.write_text(
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "timestamp": self.now.isoformat(),
+                    "rate_limits": {"primary": primary, "secondary": secondary},
+                }
+            )
+        )
         return lanes.collect_frontier_lanes(self.now + dt.timedelta(seconds=elapsed), self.config())
 
     def test_codex_exhausted_window_with_unknown_reset(self):
-        rows, _, _ = self.collect_codex_windows(
-            {"used_percent": 100}, {"used_percent": 20, "resets_in_seconds": 3600}
-        )
+        rows, _, _ = self.collect_codex_windows({"used_percent": 100}, {"used_percent": 20, "resets_in_seconds": 3600})
         rate = rows[0]["rate_limit"]
         self.assertEqual(rows[0]["state"], "rate_limited")
         self.assertIs(rate["limited"], True)
