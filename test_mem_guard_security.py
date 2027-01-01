@@ -85,7 +85,7 @@ class RegistryFixture:
         self.registry.tree = mock.Mock(return_value=self.tree)
         self.registry.identities = mock.Mock(side_effect=self.identities)
         self.registry._has_entry = mock.Mock(return_value=True)
-        self.registry._read_paused = mock.Mock(side_effect=lambda: copy.deepcopy(self.records))
+        self.registry._read_paused = mock.Mock(side_effect=lambda **_: copy.deepcopy(self.records))
         self.registry._write_paused = mock.Mock(side_effect=self.write)
         self.registry._signal = mock.Mock(side_effect=self.send)
         self.registry._lock = mock.Mock(side_effect=lambda timeout=2: contextlib.nullcontext())

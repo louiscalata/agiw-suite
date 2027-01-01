@@ -59,18 +59,32 @@ def _ensure_private_dir(path: _guard.Path, uid: Optional[int] = None) -> None:
 
 
 def _read_small_json(
-    path: Any, limit: int, uid: int, *, dir_fd: Optional[int] = None, inode: Optional[list] = None
+    path: Any,
+    limit: int,
+    uid: int,
+    *,
+    dir_fd: Optional[int] = None,
+    inode: Optional[list] = None,
+    raise_io: bool = False,
 ) -> Any:
     """A small regular JSON file owned by `uid`, or None (missing, symlink, oversize, invalid).
+    With `raise_io`, propagate open errors other than ENOENT and errors from read.
     `inode`, when given, receives the file's inode number (to unlink exactly what was read)."""
     try:
         fd = _guard.os.open(
             path, _guard.os.O_RDONLY | _guard.os.O_NOFOLLOW | getattr(_guard.os, "O_NONBLOCK", 0), dir_fd=dir_fd
         )
+    except FileNotFoundError:
+        return None
     except OSError:
+        if raise_io:
+            raise
         return None
     try:
-        info = _guard.os.fstat(fd)
+        try:
+            info = _guard.os.fstat(fd)
+        except OSError:
+            return None
         if not _guard.stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_size > limit:
             return None
         if inode is not None:
@@ -79,7 +93,11 @@ def _read_small_json(
         if len(data) > limit:
             return None
         return _guard.json.loads(data.decode("utf-8"))
-    except (OSError, ValueError, RecursionError):
+    except OSError:
+        if raise_io:
+            raise
+        return None
+    except (ValueError, RecursionError):
         return None
     finally:
         _guard.os.close(fd)

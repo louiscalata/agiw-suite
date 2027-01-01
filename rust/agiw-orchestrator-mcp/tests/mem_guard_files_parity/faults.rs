@@ -49,9 +49,24 @@ fn one_short_read_matches_python() {
     let data = fs::read(home.0.join("state.json")).unwrap();
     let reader = data[..1].chain(&data[1..]);
     assert_eq!(
-        read_small_from(reader, 64, 0).unwrap_or(Value::Null),
+        read_small_from(reader, 64, 0)
+            .unwrap()
+            .unwrap_or(Value::Null),
         expected
     );
+}
+
+#[test]
+fn small_json_read_propagates_io_error() {
+    struct FailingReader;
+    impl Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(5)) // EIO
+        }
+    }
+
+    let error = read_small_from(FailingReader, 64, 0).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(5));
 }
 
 #[test]

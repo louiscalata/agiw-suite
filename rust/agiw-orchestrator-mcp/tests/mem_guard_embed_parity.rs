@@ -24,6 +24,7 @@ thread_local! {
     static SIGNALS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static CALLS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static GATE: RefCell<Option<Gate>> = const { RefCell::new(None) };
+    static UNREADABLE_RECORD: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
 }
 
 // mem_guard.py: def sample(self, gpu_alloc_bytes=None, models=None, *, route_pair=None, route_live=False)
@@ -457,6 +458,109 @@ fn close_fences_a_pause_while_tick_is_reading_the_tree() {
     let python = compare(steps, true, "");
     assert!(array(python.get("signals").expect("signals")).is_empty());
     assert_eq!(array(python.get("events").expect("events")).len(), 1);
+}
+
+fn paused_record_fixture() -> (suite_oracle::Cleanup, Registry) {
+    let root = suite_oracle::Cleanup(
+        agiw_orchestrator_mcp::urandom::mkdtemp("agiw-guard-record-").expect("fixture root"),
+    );
+    let registry = Registry::new(root.0.clone(), agiw_posix_sys::getuid(), 999998, clock)
+        .with_processes(
+            || {
+                if let Some(path) = UNREADABLE_RECORD.take() {
+                    // Make the locked open fail with O_NOFOLLOW after the unlocked read.
+                    let saved = path.with_file_name("saved.json");
+                    fs::rename(&path, &saved).expect("save paused record");
+                    std::os::unix::fs::symlink(&saved, &path).expect("unreadable paused path");
+                }
+                tree()
+            },
+            identities,
+            record_signal,
+        );
+    fs::create_dir(root.0.join("pausable")).expect("entries");
+    fs::write(
+        root.0.join("pausable/42.json"),
+        r#"{"schemaVersion":1,"pid":42,"label":"first","startTime":"fixture","comm":"worker"}"#,
+    )
+    .expect("first entry");
+    (root, registry)
+}
+
+fn add_second_entry(root: &Path) {
+    fs::write(
+        root.join("pausable/999999.json"),
+        r#"{"schemaVersion":1,"pid":999999,"label":"second","startTime":"fixture","comm":"worker"}"#,
+    )
+    .expect("second entry");
+}
+
+#[test]
+fn locked_open_failure_preserves_recovery_record() {
+    let (root, registry) = paused_record_fixture();
+    let path = root.0.join("paused.json");
+    let saved = root.0.join("saved.json");
+    assert_eq!(registry.pause_all(&[], None).expect("first pause").len(), 1);
+    let original = fs::read(&path).expect("first recovery record");
+    add_second_entry(&root.0);
+    UNREADABLE_RECORD.set(Some(path.clone()));
+    let added = registry.pause_all(&[], None).expect("retryable pause");
+    let preserved = fs::symlink_metadata(&path)
+        .expect("paused path")
+        .file_type()
+        .is_symlink();
+    if preserved {
+        fs::rename(&saved, &path).expect("restore readable paused record");
+    }
+    assert_eq!(
+        fs::read(&path).expect("preserved recovery record"),
+        original
+    );
+    let recorded = registry.paused().expect("recorded jobs");
+    registry.resume(None, 2.0).expect("resume all");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].get("pid"), Some(&Value::integer(42)));
+    assert!(preserved);
+    assert!(added.is_empty());
+    assert_eq!(
+        SIGNALS.take(),
+        vec![
+            parse(&format!("[42,{}]", agiw_posix_sys::SIGSTOP)),
+            parse(&format!("[42,{}]", agiw_posix_sys::SIGCONT)),
+        ]
+    );
+    assert!(registry.paused().expect("remaining jobs").is_empty());
+}
+
+#[test]
+fn corrupt_record_allows_pausing() {
+    let (root, registry) = paused_record_fixture();
+    fs::write(root.0.join("paused.json"), b"{").expect("corrupt record");
+    assert_eq!(registry.pause_all(&[], None).expect("pause").len(), 1);
+    assert_eq!(registry.paused().expect("recorded jobs").len(), 1);
+    assert_eq!(SIGNALS.take().len(), 1);
+}
+
+#[test]
+fn partly_invalid_record_keeps_valid_jobs_and_allows_pausing() {
+    let (root, registry) = paused_record_fixture();
+    let path = root.0.join("paused.json");
+    assert_eq!(registry.pause_all(&[], None).expect("first pause").len(), 1);
+    let mut mixed = parse(&fs::read_to_string(&path).expect("first recovery record"));
+    let mut jobs = array(mixed.get("jobs").expect("jobs")).to_vec();
+    jobs.push(Value::Null);
+    mixed.set("jobs", Value::Array(jobs));
+    fs::write(&path, json::dumps(&mixed, DUMPS_COMPACT_SORTED)).expect("mixed record");
+    add_second_entry(&root.0);
+    assert_eq!(
+        registry.pause_all(&[], None).expect("second pause").len(),
+        1
+    );
+    let jobs = registry.paused().expect("recorded jobs");
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].get("pid"), Some(&Value::integer(42)));
+    assert_eq!(jobs[1].get("pid"), Some(&Value::integer(999999)));
+    assert_eq!(SIGNALS.take().len(), 2);
 }
 
 #[test]

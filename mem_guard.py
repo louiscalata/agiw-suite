@@ -708,8 +708,8 @@ class Registry:
             except OSError:
                 return False
 
-    def _read_paused(self) -> list[dict]:
-        data = _read_small_json(self.paused_path, _PAUSED_MAX, self._uid)
+    def _read_paused(self, *, raise_io: bool = False) -> list[dict]:
+        data = _read_small_json(self.paused_path, _PAUSED_MAX, self._uid, raise_io=raise_io)
         if not isinstance(data, dict) or data.get("schemaVersion") != 1 or not isinstance(data.get("jobs"), list):
             return []
         jobs = []
@@ -931,7 +931,11 @@ class Registry:
         skip = set(exclude)
         now = self._clock()
         limit = max_pause_seconds if max_pause_seconds is not None else DEFAULTS["max_pause_seconds"]
-        already = {(job["pid"], job["startTime"]) for job in self._read_paused()}
+        try:
+            record = self._read_paused(raise_io=True)
+        except OSError:
+            return []
+        already = {(job["pid"], job["startTime"]) for job in record}
         todo = [
             e
             for e in self.list_pausable()
@@ -995,7 +999,10 @@ class Registry:
         with self._lock():
             if self._closing.is_set():
                 return []
-            record = self._read_paused()
+            try:
+                record = self._read_paused(raise_io=True)
+            except OSError:
+                return []
             keys = {(job["pid"], job["startTime"]) for job in record}
             added = []
             for job in jobs:

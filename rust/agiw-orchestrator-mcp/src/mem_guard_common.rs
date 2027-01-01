@@ -426,36 +426,55 @@ pub fn read_small_json_file(
     limit: usize,
     uid: u32,
 ) -> (Option<Value>, Option<u64>) {
+    let (data, inode) = try_read_small_json_file(path, limit, uid);
+    (data.unwrap_or_default(), inode)
+}
+
+pub(crate) fn try_read_small_json_file(
+    path: &std::path::Path,
+    limit: usize,
+    uid: u32,
+) -> (std::io::Result<Option<Value>>, Option<u64>) {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let Ok(file) = std::fs::File::options()
+    let file = match std::fs::File::options()
         .read(true)
         .custom_flags(agiw_posix_sys::O_NOFOLLOW | agiw_posix_sys::O_NONBLOCK)
         .open(path)
-    else {
-        return (None, None);
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (Ok(None), None),
+        Err(error) => return (Err(error), None),
     };
     let Ok(info) = file.metadata() else {
-        return (None, None);
+        return (Ok(None), None);
     };
     if !info.is_file() || info.uid() != uid || info.size() > limit as u64 {
-        return (None, None);
+        return (Ok(None), None);
     }
     (read_small_from(file, limit, uid), Some(info.ino()))
 }
 
 // mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
-fn read_small_from(mut file: impl std::io::Read, limit: usize, uid: u32) -> Option<Value> {
-    let length = limit.checked_add(1)?;
+fn read_small_from(
+    mut file: impl std::io::Read,
+    limit: usize,
+    uid: u32,
+) -> std::io::Result<Option<Value>> {
+    let Some(length) = limit.checked_add(1) else {
+        return Ok(None);
+    };
     let mut data = Vec::new();
-    data.try_reserve_exact(length).ok()?;
+    if data.try_reserve_exact(length).is_err() {
+        return Ok(None);
+    }
     data.resize(length, 0);
     let size = loop {
         match file.read(&mut data) {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            result => break result.ok()?,
+            result => break result?,
         }
     };
-    read_small_json(&data[..size], limit, true, uid, uid)
+    Ok(read_small_json(&data[..size], limit, true, uid, uid))
 }
 
 // mem_guard_common.py: def _write_file(directory, name, obj, *, exclusive)
