@@ -3,18 +3,46 @@ use scenarios::{drive, row, snapshot};
 
 #[test]
 fn close_during_router_check_defers_takeover_and_cancels_dispatch() {
+    close_during_tick(false);
+}
+
+#[test]
+fn close_during_unload_callback_defers_takeover_until_attempt_is_recorded() {
+    close_during_tick(true);
+}
+
+fn close_during_tick(pause_in_unload: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
 
     let home = Temp(urandom::mkdtemp("auto-close-").expect("mkdtemp"));
     let config = home.0.join("config");
     let journal = home.0.join("journal");
-    fs::write(&config, r#"{"enabled":true,"tightIdleMinutes":1,"maxPerHour":1}"#).unwrap();
+    fs::write(
+        &config,
+        r#"{"enabled":true,"tightIdleMinutes":1,"maxPerHour":1}"#,
+    )
+    .unwrap();
     let mono = Arc::new(AtomicUsize::new(0));
     let (calls, requests) = mpsc::channel();
+    let (entered, checking) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let paused = Mutex::new(paused);
+    let pause = Arc::new(move || {
+        entered.send(()).unwrap();
+        paused
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+    });
     let options = |name| {
         let calls = calls.clone();
+        let pause = Arc::clone(&pause);
         let mut options = Options::new(&home.0, move |id| {
+            if pause_in_unload && name == "owner" {
+                pause();
+            }
             calls.send((name, id.to_owned())).unwrap();
             Ok(json(r#"{"operationId":"fixture-op"}"#))
         });
@@ -34,19 +62,14 @@ fn close_during_router_check_defers_takeover_and_cancels_dispatch() {
         );
         sample
     };
-    let (entered, checking) = mpsc::channel();
-    let (resume, paused) = mpsc::channel();
-    let paused = Mutex::new(paused);
     let mut owner_options = options("owner");
-    owner_options.route_check_fn = Some(Box::new(move || {
-        entered.send(()).unwrap();
-        paused
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
-        Ok(snapshot(vec![row("x")]))
-    }));
+    if !pause_in_unload {
+        let pause = Arc::clone(&pause);
+        owner_options.route_check_fn = Some(Box::new(move || {
+            pause();
+            Ok(snapshot(vec![row("x")]))
+        }));
+    }
     let owner = AutoUnloader::new(owner_options);
     let successor = AutoUnloader::new(options("successor"));
     for _ in 0..6 {
@@ -65,17 +88,72 @@ fn close_during_router_check_defers_takeover_and_cancels_dispatch() {
         state
     });
     mono.fetch_add(10, Ordering::Relaxed);
-    successor.tick(&sample());
+    let after_close = successor.tick(&sample());
 
-    let rows = fs::read_to_string(journal).unwrap().lines().count();
-    assert_eq!(
-        (requests.try_iter().collect::<Vec<_>>(), rows),
-        (vec![("successor", "x".into())], 1)
-    );
     assert_eq!(
         during_close.get("blocked"),
         Some(&Value::string("another Monitor owns auto-unload"))
     );
+    let rows = fs::read_to_string(journal).unwrap();
+    assert_eq!(rows.lines().count(), 1);
+    let expected_caller = if pause_in_unload {
+        assert_eq!(
+            after_close.get("blocked"),
+            Some(&Value::string("hourly limit reached (1/1)"))
+        );
+        let row = json(rows.trim());
+        assert_eq!(row.get("instanceId"), Some(&Value::string("x")));
+        assert_eq!(row.get("result"), Some(&Value::string("requested")));
+        "owner"
+    } else {
+        "successor"
+    };
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        vec![(expected_caller, "x".into())]
+    );
+}
+
+#[test]
+fn close_allows_takeover_while_state_is_stalled() {
+    use std::sync::{mpsc, Mutex};
+
+    let home = Temp(urandom::mkdtemp("auto-state-close-").expect("mkdtemp"));
+    let options = || {
+        let mut options = Options::new(&home.0, |_| panic!("unexpected unload"));
+        options.config_path = home.0.join("config");
+        options.clock = Box::new(|| Ok(0.0));
+        options.now = Box::new(|| Ok(1000.0));
+        options
+    };
+    let (entered, reading) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let paused = Mutex::new(paused);
+    let mut owner_options = options();
+    fs::write(&owner_options.config_path, r#"{"enabled":true}"#).unwrap();
+    owner_options.now = Box::new(move || {
+        entered.send(()).unwrap();
+        paused
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        Ok(1000.0)
+    });
+    let owner = AutoUnloader::new(owner_options);
+    let mut sample = snapshot(vec![row("x")]);
+    sample.set("sampledAt", Value::Float(1000.0));
+    let during_read = std::thread::scope(|scope| {
+        let read = scope.spawn(|| owner.state());
+        reading.recv_timeout(Duration::from_secs(5)).unwrap();
+        owner.close();
+        let successor = AutoUnloader::new(options());
+        let state = successor.tick(&sample);
+        resume.send(()).unwrap();
+        read.join().unwrap();
+        state
+    });
+    assert_eq!(during_read.get("blocked"), Some(&Value::Null));
 }
 
 // test_auto_unload.py: def drive(self, unloader, seconds, make_snapshot, step=5.0)

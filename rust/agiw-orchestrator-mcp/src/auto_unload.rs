@@ -254,6 +254,15 @@ struct Owner {
     file: Option<File>,
     closed: bool,
     active: Option<std::thread::ThreadId>,
+    active_writers: usize,
+}
+
+impl Owner {
+    fn release_if_closed(&mut self) {
+        if self.closed && self.active_writers == 0 {
+            self.file = None;
+        }
+    }
 }
 
 pub struct AutoUnloader {
@@ -263,17 +272,24 @@ pub struct AutoUnloader {
     options: Arc<Options>,
 }
 
-struct Session<'a>(&'a AutoUnloader);
+struct Session<'a> {
+    unloader: &'a AutoUnloader,
+    outermost: bool,
+    writes: bool,
+}
 
 impl Drop for Session<'_> {
     // auto_unload.py: def tick(self, snapshot)
     fn drop(&mut self) {
-        let mut owner = self.0.owner.lock().expect("owner");
-        owner.active = None;
-        if owner.closed {
-            owner.file = None;
+        let mut owner = self.unloader.owner.lock().expect("owner");
+        if self.writes {
+            owner.active_writers -= 1;
+            owner.release_if_closed();
         }
-        self.0.available.notify_all();
+        if self.outermost {
+            owner.active = None;
+            self.unloader.available.notify_all();
+        }
     }
 }
 
@@ -350,33 +366,41 @@ impl AutoUnloader {
     }
 
     // auto_unload.py: def tick(self, snapshot)
-    fn enter(&self) -> Option<Session<'_>> {
+    fn enter(&self, writes: bool) -> Session<'_> {
         let thread = std::thread::current().id();
-        let owner = self.owner.lock().expect("owner");
-        if owner.active == Some(thread) {
-            return None;
+        let mut owner = self.owner.lock().expect("owner");
+        let outermost = owner.active != Some(thread);
+        if outermost {
+            owner = self
+                .available
+                .wait_while(owner, |owner| owner.active.is_some())
+                .expect("owner");
+            owner.active = Some(thread);
         }
-        let mut owner = self
-            .available
-            .wait_while(owner, |owner| owner.active.is_some())
-            .expect("owner");
-        owner.active = Some(thread);
-        Some(Session(self))
+        if writes {
+            owner.active_writers += 1;
+        }
+        Session {
+            unloader: self,
+            outermost,
+            writes,
+        }
     }
 
     // auto_unload.py: def tick(self, snapshot)
     pub fn tick(&self, snapshot: &Value) -> Value {
-        let _session = self.enter();
+        let session = self.enter(true);
         if let Err(error) = self.decide(snapshot) {
             self.engine.lock().expect("unloader").blocked =
                 Some(format!("internal error ({}); nothing was unloaded", error.class()).into());
         }
+        drop(session);
         self.state()
     }
 
     // auto_unload.py: def state(self)
     pub fn state(&self) -> Value {
-        let _session = self.enter();
+        let _session = self.enter(false);
         let wall = (self.options.now)();
         self.engine.lock().expect("unloader").state(wall)
     }
@@ -386,7 +410,7 @@ impl AutoUnloader {
         let Value::Bool(enabled) = enabled else {
             return Err(Error::invalid("enabled must be true or false"));
         };
-        let _session = self.enter();
+        let session = self.enter(true);
         let mut engine = self.engine.lock().expect("unloader");
         engine.config_sig = None;
         engine.reload_config()?;
@@ -401,6 +425,7 @@ impl AutoUnloader {
         engine.config_sig = None;
         engine.reload_config()?;
         drop(engine);
+        drop(session);
         Ok(self.state())
     }
 
@@ -409,17 +434,13 @@ impl AutoUnloader {
         let thread = std::thread::current().id();
         let mut owner = self.owner.lock().expect("owner");
         owner.closed = true;
-        let (mut owner, _) = self
+        owner.release_if_closed();
+        let _wait = self
             .available
-            .wait_timeout_while(
-                owner,
-                Duration::from_secs(1),
-                |owner| owner.active.is_some_and(|id| id != thread),
-            )
+            .wait_timeout_while(owner, Duration::from_secs(1), |owner| {
+                owner.active.is_some_and(|id| id != thread)
+            })
             .expect("owner");
-        if owner.active.is_none() {
-            owner.file = None;
-        }
     }
 }
 
