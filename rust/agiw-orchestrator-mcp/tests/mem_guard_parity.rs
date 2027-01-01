@@ -86,7 +86,8 @@ def run(kind, args):
         fixture({},owner=owner,regular=regular)
         data = text.encode()
         g.os.fstat(17).st_size = len(data)
-        g.os.read = lambda fd,size:data[:size]
+        stream = io.BytesIO(data)
+        g.os.read = lambda fd,size:stream.read(size)
         return g._read_small_json("fixture",limit,7)
     if kind == "policy":
         state, cfg, need, work, evidence = args

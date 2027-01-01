@@ -426,7 +426,7 @@ pub fn read_small_json_file(
     limit: usize,
     uid: u32,
 ) -> (Option<Value>, Option<u64>) {
-    let (data, inode) = try_read_small_json_file(path, limit, uid);
+    let (data, inode) = try_read_small_json_file(path, limit, uid, false);
     (data.unwrap_or_default(), inode)
 }
 
@@ -434,6 +434,7 @@ pub(crate) fn try_read_small_json_file(
     path: &std::path::Path,
     limit: usize,
     uid: u32,
+    require_complete: bool,
 ) -> (std::io::Result<Option<Value>>, Option<u64>) {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = match std::fs::File::options()
@@ -445,13 +446,20 @@ pub(crate) fn try_read_small_json_file(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (Ok(None), None),
         Err(error) => return (Err(error), None),
     };
-    let Ok(info) = file.metadata() else {
-        return (Ok(None), None);
+    #[cfg(test)]
+    let file = faults::ReadFaultFile::new(file, path);
+    let info = match file.metadata() {
+        Ok(info) => info,
+        Err(error) => return (Err(error), None),
     };
     if !info.is_file() || info.uid() != uid || info.size() > limit as u64 {
         return (Ok(None), None);
     }
-    (read_small_from(file, limit, uid), Some(info.ino()))
+    let expected_size = require_complete.then_some(info.size());
+    (
+        read_small_from(file, limit, uid, expected_size),
+        Some(info.ino()),
+    )
 }
 
 // mem_guard_common.py: def _read_small_json(path, limit, uid, *, dir_fd=None, inode=None)
@@ -459,21 +467,36 @@ fn read_small_from(
     mut file: impl std::io::Read,
     limit: usize,
     uid: u32,
+    expected_size: Option<u64>,
 ) -> std::io::Result<Option<Value>> {
-    let Some(length) = limit.checked_add(1) else {
-        return Ok(None);
-    };
+    use std::io::ErrorKind;
+    let length = limit.checked_add(1).ok_or(ErrorKind::OutOfMemory)?;
     let mut data = Vec::new();
-    if data.try_reserve_exact(length).is_err() {
-        return Ok(None);
-    }
+    #[cfg(test)]
+    let reserve = faults::reserve_read_buffer;
+    #[cfg(not(test))]
+    let reserve = Vec::try_reserve_exact;
+    reserve(&mut data, length).map_err(|_| ErrorKind::OutOfMemory)?;
     data.resize(length, 0);
-    let size = loop {
-        match file.read(&mut data) {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            result => break result?,
+    let mut size = 0;
+    while size < length {
+        match file.read(&mut data[size..]) {
+            Ok(0) => {
+                if expected_size.is_some_and(|expected| (size as u64) < expected) {
+                    return Err(ErrorKind::UnexpectedEof.into());
+                }
+                break;
+            }
+            Ok(count) => {
+                size += count;
+                if expected_size.is_none() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         }
-    };
+    }
     Ok(read_small_json(&data[..size], limit, true, uid, uid))
 }
 

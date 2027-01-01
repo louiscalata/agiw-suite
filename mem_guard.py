@@ -933,7 +933,7 @@ class Registry:
         limit = max_pause_seconds if max_pause_seconds is not None else DEFAULTS["max_pause_seconds"]
         try:
             record = self._read_paused(raise_io=True)
-        except OSError:
+        except (OSError, MemoryError):
             return []
         already = {(job["pid"], job["startTime"]) for job in record}
         todo = [
@@ -1001,7 +1001,7 @@ class Registry:
                 return []
             try:
                 record = self._read_paused(raise_io=True)
-            except OSError:
+            except (OSError, MemoryError):
                 return []
             keys = {(job["pid"], job["startTime"]) for job in record}
             added = []

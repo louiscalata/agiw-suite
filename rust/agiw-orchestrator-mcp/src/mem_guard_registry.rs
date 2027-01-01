@@ -1009,6 +1009,7 @@ impl Registry {
             &self.paused_path(),
             PAUSED_MAX,
             self.uid,
+            true,
         );
         match data {
             Ok(Some(data)) => read_paused(&data).map(Some),

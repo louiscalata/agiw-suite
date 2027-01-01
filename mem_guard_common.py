@@ -68,7 +68,7 @@ def _read_small_json(
     raise_io: bool = False,
 ) -> Any:
     """A small regular JSON file owned by `uid`, or None (missing, symlink, oversize, invalid).
-    With `raise_io`, propagate open errors other than ENOENT and errors from read.
+    With `raise_io`, read to EOF within the size limit and propagate I/O errors, including premature EOF.
     `inode`, when given, receives the file's inode number (to unlink exactly what was read)."""
     try:
         fd = _guard.os.open(
@@ -81,15 +81,22 @@ def _read_small_json(
             raise
         return None
     try:
-        try:
-            info = _guard.os.fstat(fd)
-        except OSError:
-            return None
+        info = _guard.os.fstat(fd)
         if not _guard.stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_size > limit:
             return None
         if inode is not None:
             inode.append(info.st_ino)
-        data = _guard.os.read(fd, limit + 1)
+        if raise_io:
+            data = bytearray()
+            while len(data) <= limit:
+                chunk = _guard.os.read(fd, limit + 1 - len(data))
+                if not chunk:
+                    if len(data) < info.st_size:
+                        raise OSError(_guard.errno.EIO, "file ended before its reported size")
+                    break
+                data.extend(chunk)
+        else:
+            data = _guard.os.read(fd, limit + 1)
         if len(data) > limit:
             return None
         return _guard.json.loads(data.decode("utf-8"))
