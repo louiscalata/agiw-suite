@@ -272,6 +272,17 @@ def _ollama(base, now):
         return _lane("mini-ollama", now, reason="probe failed or timed out")
 
 
+def _backend_stats(stats, backend):
+    data = stats.get(backend)
+    if (
+        isinstance(data, dict)
+        and any(key in data for key in ("up", "coherent", "gen_tok_s", "requests", "p95_latency_s"))
+        and all(key not in data or isinstance(data[key], bool) for key in ("up", "coherent"))
+    ):
+        return data
+    return None
+
+
 def collect_local_lanes(now, config):
     """Collect the five fixed lanes concurrently; config contains loopback bases."""
     bases = {}
@@ -286,15 +297,20 @@ def collect_local_lanes(now, config):
             work[lane_id] = pool.submit(_llama, lane_id, bases[lane_id], now, model)
         work["mini-ollama"] = pool.submit(_ollama, bases["mini-ollama"], now)
         try:
-            stats, _ = _get(bases["macpro-router"] + "/stats")
+            stats, status = _get(bases["macpro-router"] + "/stats")
+            if not (200 <= status < 300 and isinstance(stats, dict)):
+                raise ValueError("invalid router stats")
+            mac_data = _backend_stats(stats, "macpro")
+            win_data = _backend_stats(stats, "winpc")
+            if mac_data is None and win_data is None:
+                raise ValueError("invalid router stats")
             router_error = None
         except (OSError, TimeoutError, ValueError, urllib.error.URLError):
             stats, router_error = {}, "router probe failed or timed out"
-        stats = stats if isinstance(stats, dict) else {}
+            mac_data = win_data = None
 
-        def mapped(backend):
-            data = stats.get(backend)
-            if not isinstance(data, dict):
+        def mapped(data):
+            if data is None or data.get("up") is False or data.get("coherent") is False:
                 return None
             return {
                 "tok_s": _number(data.get("gen_tok_s")),
@@ -308,17 +324,18 @@ def collect_local_lanes(now, config):
                 "latency_ms": None,
             }
 
-        mac = mapped("macpro")
-        win = mapped("winpc")
+        mac = mapped(mac_data)
+        win = mapped(win_data)
+        mac_error = router_error
+        if "macpro" in stats and mac is None:
+            mac_error = "router backend unavailable"
         work["macpro-router"] = concurrent.futures.Future()
         work["macpro-router"].set_result(
             _lane(
                 "macpro-router",
                 now,
-                "up" if mac or not router_error else "unknown",
-                "router active; macpro backend observed"
-                if mac
-                else ("router active; no macpro backend" if not router_error else router_error),
+                "unknown" if mac_error else "up",
+                "router active; macpro backend observed" if mac else mac_error or "router active; no macpro backend",
                 metrics=mac,
             )
         )
