@@ -5,6 +5,13 @@ const numeric = value => typeof value === 'number' && Number.isFinite(value);
 const stamp = value => typeof value === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) / 1000 : null;
 const list = value => Array.isArray(value) ? value : [];
 
+// Peer slots last five seconds plus one ten-second publication interval.
+export function slotCurrent(row, now) {
+  if (!row || !Object.hasOwn(row, 'slotObservedUnix')) return true;
+  const at = row.slotObservedUnix;
+  return numeric(at) && at >= 0 && numeric(now) && at - 2 <= now && now <= at + 15;
+}
+
 // A local Windows machine report can outlive its slot observations.
 export function localBusyCount(snapshot, machine, now = Date.now() / 1000) {
   if (snapshot?.host !== 'windows') return machine?.busyCount;
@@ -13,12 +20,14 @@ export function localBusyCount(snapshot, machine, now = Date.now() / 1000) {
   const inventory = snapshot.laneFreshSeconds, activity = snapshot.laneActivityFreshSeconds;
   const limit = Math.min(numeric(inventory) && inventory > 0 && inventory <= 60 ? inventory : 3,
     numeric(activity) && activity > 0 ? Math.min(5, activity) : 5);
+  if (snapshot.inventoryComplete === false || snapshot.models.some(row => typeof row?.host !== 'string' || !row.host.trim() ||
+      (row.host === snapshot.host && row.inventoryComplete === false))) return null;
   const rows = snapshot.models.filter(row => row?.host === snapshot.host && row.representedByInstances !== true);
   const loaded = rows.filter(row => row.loaded === true);
   if (loaded.length !== machine?.loadedCount || rows.some(row => typeof row.loaded !== 'boolean') ||
       !loaded.every(row => numeric(row.ageSeconds) && row.ageSeconds >= 0 && row.ageSeconds + elapsed <= limit &&
         ['idle', 'busy', 'generating'].includes(row.state))) return null;
-  return machine.busyCount;
+  return loaded.filter(row => row.state !== 'idle').length === machine.busyCount ? machine.busyCount : null;
 }
 
 export function fleetState(input, {now = Date.now() / 1000, fresh = true} = {}) {
@@ -36,8 +45,9 @@ export function fleetState(input, {now = Date.now() / 1000, fresh = true} = {}) 
     const stale = !unavailable && (now > expiry || (!fresh && (endpoint || laneReport)));
     const historical = !fresh && !unavailable && !stale && fact.scope === 'machine' && fact.state === 'reported';
     const evidence = fact.evidence && typeof fact.evidence === 'object' ? {...fact.evidence} : {};
-    if (fact.scope === 'machine' && (evidence.trust === 'local' || fact.id === input.host) && evidence.busyCount != null) {
-      evidence.busyCount = localBusyCount(input, evidence, now);
+    if (fact.scope === 'machine' && evidence.busyCount != null) {
+      if (!slotCurrent(evidence, now)) evidence.busyCount = null;
+      else if (evidence.trust === 'local' || fact.id === input.host) evidence.busyCount = localBusyCount(input, evidence, now);
       if (evidence.busyCount === null) busyExpired = true;
     }
     if (!fresh || stale || unavailable) delete evidence.endpointAnswered;

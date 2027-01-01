@@ -211,6 +211,32 @@ class RouterTimeoutTests(unittest.TestCase):
         with self.assertRaises(rc.Refused):
             rc.job_timeout("dual-gpu-pc", 0)
 
+    def test_worker_startup_timeout(self):
+        name = "dual-gpu-pc"
+        worker = ww.Worker(
+            name, "m", ENDPOINT, ".", model_timeout_s=300, commit=lambda: None, probe=lambda: (["m"], None)
+        )
+        row = dict(url="http://127.0.0.1:9", token=b"fixture")
+        opener = mock.Mock()
+        client = rc.FleetRouterClient({name: row}, opener=opener, jev_preanalysis="off")
+        response = mock.MagicMock(status=200)
+        response.__enter__.return_value = response
+        for program, options, expected in (
+            ("tiny-arithmetic.mjs", {}, 360),
+            ("repo-patch", {}, 360),
+            ("repo-patch", {"model_timeout_s": 120}, 180),
+            ("nisi-smoke.mjs", {"job_timeout_s": 80}, 80),
+            ("nisi-smoke.mjs", {}, 90),
+        ):
+            client.workers[name] = dict(row, **options)
+            ready = worker.ready()
+            if expected == 90:
+                ready.pop("model_timeout_s", None)
+            response.read.return_value = json.dumps(ready).encode()
+            opener.open.side_effect = [response, TimeoutError]
+            client.run("job", program, payload={"timeout_seconds": 1})
+            self.assertEqual(opener.open.call_args.kwargs["timeout"], expected)
+
     def test_post_wait_covers_worker_deadline(self):
         name = "dual-gpu-pc"
         patch = ww.fleet_repo_patch.PROGRAM

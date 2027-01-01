@@ -250,6 +250,24 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(neon["reason"], "no valid ledger rows")
         self.assertEqual(len(errors), 3)
 
+    def test_conflicting_rate_status(self):
+        for key in ("status", "http_status", "status_code", "outcome"):
+            row = dict(at=self.now.isoformat(), status="error", http_status=500, outcome="ok")
+            row[key] = "429" if key == "outcome" else 429
+            self.assertEqual(lanes._shared_ledger_state([row], self.now)[0], "rate_limited")
+            self.assertTrue(lanes._rate_fields(row, self.now)[0])
+
+    def test_pool_status_aliases(self):
+        path = self.home / "pool.jsonl"
+        for key in ("status", "http_status", "status_code", "outcome"):
+            row = {"at": self.now.isoformat(), key: "429" if key == "outcome" else 429}
+            path.write_text(json.dumps(row))
+            config = dict(self.config(), ledgers={"codex-free-pool": str(path)})
+            found, routes, _ = lanes.collect_frontier_lanes(self.now, config)
+            pool = next(lane for lane in found if lane["id"] == "codex-free-pool")
+            self.assertEqual(pool["usage"]["calls_24h"], 1)
+            self.assertEqual(next(r for r in routes if r["lane"] == pool["id"])["outcome"], "429")
+
     def test_shared_ledger_uses_all_rate_status_fields(self):
         for field in ("status", "status_code", "http_status"):
             row = {"at": self.now.isoformat(), field: 429, "retry_after_s": 60}

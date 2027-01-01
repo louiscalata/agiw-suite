@@ -13,6 +13,7 @@ import math
 import time
 
 from machine_state import finite_number as _number
+from machine_state import slot_current
 from machine_state import utc_iso as _iso
 
 # Only explicit probe failures establish unavailable endpoint evidence. New or
@@ -70,6 +71,9 @@ def _clock(row, now, default):
 
 def _fact(identity, scope, label, source, row, now, default, parent=None):
     clock, freshness = _clock(row, now, default)
+    evidence = copy.deepcopy(row)
+    if scope == "machine" and "busyCount" in evidence and not slot_current(evidence, now):
+        evidence["busyCount"] = None
     return {
         "id": identity,
         "scope": scope,
@@ -80,7 +84,7 @@ def _fact(identity, scope, label, source, row, now, default, parent=None):
         "completeness": "unknown",
         "reason": row.get("reason") or row.get("reasonCode"),
         "state": "unknown",
-        "evidence": copy.deepcopy(row),
+        "evidence": evidence,
     }, freshness
 
 

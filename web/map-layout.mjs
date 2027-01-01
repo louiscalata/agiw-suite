@@ -1,3 +1,5 @@
+import {slotCurrent} from './fleet-state.mjs';
+
 /** Stable, responsive coordinates for the monitor's constellation map. */
 const ACTIVE_STATES = new Set(['busy', 'generating']);
 
@@ -623,13 +625,14 @@ const REPORT_BUSY = new Set(['generating', 'busy', 'processing']);
  * the node names its subject ("PC REPORTS DOWN"), so after "LINKED VIA LAN" it never reads as the link's state.
  * `health` is the PC's word (ok, degraded or down; anything else is null), for the chip's tone.
  */
-export function pcReportView(live, { feedFresh = false, snapshotAge = 0, maxModels = 8, subject = 'PC' } = {}) {
+export function pcReportView(live, { feedFresh = false, snapshotAge = 0, maxModels = 8, subject = 'PC', now = Date.now() / 1000 } = {}) {
   if (!feedFresh || !live || typeof live !== 'object' || !Array.isArray(live.models) || !Number.isFinite(live.ageSeconds) || live.ageSeconds < 0
     || !Number.isFinite(snapshotAge) || snapshotAge < 0 || !['lan', 'share'].includes(live.via)) return { known: false };
   const ageSeconds = live.ageSeconds + snapshotAge;
   if (ageSeconds > 30) return { known: false };
   const models = live.models.slice(0, Number.isSafeInteger(maxModels) && maxModels > 0 ? maxModels : 8);
-  const loaded = models.filter(m => m?.loadedState === 'loaded');
+  const loaded = models.filter(m => m?.loadedState === 'loaded')
+    .map(m => slotCurrent(m, now) ? m : {...m, activity: 'unknown', slotsBusy: null});
   const busy = loaded.filter(m => REPORT_BUSY.has(m.activity) || (Number.isInteger(m.slotsBusy) && m.slotsBusy > 0));
   // A reader that flags its list incomplete (modelsComplete false: rows dropped or cut) gives only a lower bound.
   const partial = (live.modelsComplete !== true && live.loadedListComplete !== true) || live.models.length > models.length || models.some(m => !['loaded', 'inactive'].includes(m?.loadedState));
@@ -641,7 +644,7 @@ export function pcReportView(live, { feedFresh = false, snapshotAge = 0, maxMode
     : partial ? `${loaded.length ? `at least ${loaded.length} loaded` : 'loaded unknown'} · ${activity}` : `${loaded.length} loaded · ${activity}`;
   const state = health === 'down' ? 'down' : health === 'degraded' ? `degraded · ${detail}` : detail;
   const bad = health === 'down' || health === 'degraded';
-  return { known: true, via: live.via, ageSeconds, loaded: loaded.length, busy: busy.length, health,
+  return { known: true, via: live.via, ageSeconds, loaded: loaded.length, busy: busyPartial && !busy.length ? null : busy.length, health,
     words: `Reports ${state}`, tiny: bad ? `Reports ${health}` : `Reports ${activity}`, node: `${bad ? `${subject === 'Mac' ? 'MAC' : 'PC'} REPORTS ` : ''}${state.toUpperCase()}` };
 }
 
@@ -1009,7 +1012,7 @@ export function machineStatusView(machine, {snapshotAge = 0, fresh = true, now =
   const count = value => Number.isSafeInteger(value) && value >= 0;
   const complete = machine.modelsComplete === true;
   const loaded = complete && count(machine.loadedCount) ? `${machine.loadedCount} loaded` : 'loaded unknown';
-  const busy = complete && count(machine.busyCount) ? `${machine.busyCount} busy` : 'activity unknown';
+  const busy = complete && slotCurrent(machine, now) && count(machine.busyCount) ? `${machine.busyCount} busy` : 'activity unknown';
   const handsOff = machine.handsOff === true ? ' · hands off' : '';
   // Keep the caution ahead of optional counts when narrow chips step down through their forms.
   return {tone: 'ok', detail: `● Up · ${loaded} · ${busy}${handsOff}`,

@@ -362,7 +362,10 @@ fn compare_request(oracle: &mut Oracle, method: &str, body: Value, response: Opt
         ("body", body.clone()),
     ]));
     let (workers, _) = load_workers(&oracle.home, &oracle.home.join("config.json")).unwrap();
-    let mut transport = LiveTransport { workers: &workers };
+    let mut transport = LiveTransport {
+        workers: &workers,
+        worker_timeouts: Default::default(),
+    };
     let actual =
         match transport.request(WORKER, method, path, (body != Value::Null).then_some(&body)) {
             Ok((status, value)) => Value::Array(vec![Value::integer(status.into()), value]),

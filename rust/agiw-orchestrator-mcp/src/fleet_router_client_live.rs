@@ -232,6 +232,7 @@ pub fn load_workers(root: &Path, path: &Path) -> Result<(Workers, Value), FleetE
 
 pub struct LiveTransport<'a> {
     pub workers: &'a Workers,
+    pub worker_timeouts: HashMap<String, Value>,
 }
 
 // agiw/fleet_router_client.py: def request(self, name, method, path, body=None)
@@ -409,7 +410,7 @@ fn response(mut reader: impl BufRead, method: &str) -> Result<(i64, Value), Flee
     Ok((i64::from(status), value))
 }
 
-fn post_timeout(row: &Value, body: Option<&Value>) -> f64 {
+fn post_timeout(row: &Value, body: Option<&Value>, advertised: Option<&Value>) -> f64 {
     use crate::mem_guard_common::number;
     let wait = number(row.get("job_timeout_s")).unwrap_or(45.);
     let (Some(lane), Some(job @ Value::Object(_))) = (row.get("lane_model_timeout_s"), body) else {
@@ -418,6 +419,13 @@ fn post_timeout(row: &Value, body: Option<&Value>) -> f64 {
     let timeout = job
         .get("model_timeout_s")
         .filter(|v| **v != Value::Null)
+        .or_else(|| {
+            advertised.filter(|v| {
+                matches!(v, Value::Integer(_))
+                    && number(Some(v))
+                        .is_some_and(|n| (1.0..=pilot::MAX_MODEL_TIMEOUT_S as f64).contains(&n))
+            })
+        })
         .unwrap_or(lane);
     let seconds = if timeout != &Value::Null {
         number(Some(timeout))
@@ -466,7 +474,7 @@ impl Transport for LiveTransport<'_> {
         let raw =
             request_bytes(&parts.netloc, token, method, path, body).ok_or(RequestError::Probe)?;
         let timeout = if method == "POST" {
-            let seconds = post_timeout(row, body);
+            let seconds = post_timeout(row, body, self.worker_timeouts.get(name));
             Duration::try_from_secs_f64(seconds).map_err(|_| RequestError::Probe)?
         } else {
             fleet::TIMEOUT
@@ -480,11 +488,24 @@ impl Transport for LiveTransport<'_> {
         stream.set_read_timeout(Some(timeout)).map_err(network)?;
         stream.set_write_timeout(Some(timeout)).map_err(network)?;
         stream.write_all(&raw).map_err(network)?;
-        response(BufReader::new(stream), method).map_err(|error| match error.code {
-            "HTTPERROR" => RequestError::Http,
-            "RECEIPT_INCOMPLETE" | "RECEIPT_TOO_LARGE" => RequestError::ReceiptUnread(error.code),
-            _ => RequestError::Probe,
-        })
+        let result =
+            response(BufReader::new(stream), method).map_err(|error| match error.code {
+                "HTTPERROR" => RequestError::Http,
+                "RECEIPT_INCOMPLETE" | "RECEIPT_TOO_LARGE" => {
+                    RequestError::ReceiptUnread(error.code)
+                }
+                _ => RequestError::Probe,
+            })?;
+        if method == "GET" && path == "/v1/ready" {
+            self.worker_timeouts.remove(name);
+            if result.0 == 200 && result.1.get("worker_id").and_then(Value::as_str) == Some(name) {
+                if let Some(timeout) = result.1.get("model_timeout_s") {
+                    self.worker_timeouts
+                        .insert(name.to_owned(), timeout.clone());
+                }
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -531,7 +552,10 @@ pub fn main<N: std::fmt::Display>(
         };
         let mut client = FleetRouterClient {
             workers: workers.rows(),
-            transport: LiveTransport { workers: &workers },
+            transport: LiveTransport {
+                workers: &workers,
+                worker_timeouts: HashMap::new(),
+            },
             now_fn,
             judge: judge.as_mut().map(|f| f as &mut Judge<'_>),
             jev_preanalysis: jev_mode(&config)?.into(),
@@ -581,6 +605,28 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     #[test]
+    fn startup_timeout_only_affects_automatic_waits() {
+        let mut row = Value::object(vec![("job_timeout_s", Value::integer(90))]);
+        let mut job = Value::object(vec![("program", Value::string("tiny-arithmetic.mjs"))]);
+        let advertised = Value::integer(300);
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 90.);
+        row.set("lane_model_timeout_s", Value::Null);
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 360.);
+        assert_eq!(
+            post_timeout(&row, Some(&job), Some(&Value::integer(901))),
+            90.
+        );
+        job.set("program", Value::string("repo-patch"));
+        job.set(
+            "payload",
+            Value::object(vec![("timeout_seconds", Value::integer(1))]),
+        );
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 360.);
+        job.set("model_timeout_s", Value::integer(120));
+        assert_eq!(post_timeout(&row, Some(&job), Some(&advertised)), 180.);
+    }
+
+    #[test]
     fn post_wait_matches_worker_deadline() {
         let mut oracle = Oracle::new(include_str!("../tests/fleet_router_client_live.pyfragment"));
         for (wait, lane, model, payload, expected) in [
@@ -612,7 +658,7 @@ mod tests {
                         lane.map_or(Value::Null, Value::integer),
                     );
                 }
-                let seconds = post_timeout(&row, Some(&job));
+                let seconds = post_timeout(&row, Some(&job), None);
                 assert_eq!(seconds, if explicit { wait } else { expected } as f64);
                 assert_eq!(
                     oracle.ask(&Value::object(vec![

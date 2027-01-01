@@ -1723,6 +1723,17 @@ test('pcReportView: a fresh report says what the PC reports, through the inspect
     assert.deepEqual(pcReportView(live, options), { known: false }, JSON.stringify([live, options]));
 });
 
+test('pcReportView expires slot evidence independently of the report', () => {
+  const model = REPORT_MODEL({slotObservedUnix: 996});
+  const live = REPORT({observedAt: new Date(1000000).toISOString(), ageSeconds: 10, models: [model]});
+  const view = now => pcReportView(live, {feedFresh: true, snapshotAge: now-1010, now});
+  assert.equal(view(1011).words, 'Reports 1 loaded · idle');
+  assert.equal(view(1012).words, 'Reports 1 loaded · activity unknown');
+  assert.equal(view(1012).busy, null);
+  model.slotsBusy = 1;
+  assert.equal(view(1012).tiny, 'Reports activity unknown');
+});
+
 test('pcReportView: busy, unknown, down, degraded and empty reports, never live', () => {
   const words = models => pcReportView(REPORT({ models }), REPORT_FRESH);
   const generating = words([REPORT_MODEL({ activity: 'generating', slotsBusy: 1 })]);

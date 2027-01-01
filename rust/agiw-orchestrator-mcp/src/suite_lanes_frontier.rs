@@ -800,14 +800,10 @@ pub fn codex_from_files(
             if matches!(rl, Object(_)) && latest.as_ref().is_none_or(|(old, _)| t > *old) {
                 latest = Some((t, rl.clone()));
             }
-            let status = is_429(get(&obj, "status")) || is_429(get(payload, "status"));
+            let status = rate_limited(&obj) || rate_limited(payload);
             let result = if status {
                 "429"
-            } else if kind.contains("error")
-                || is_429(get(payload, "status_code"))
-                || event.contains("fail")
-                || event.contains("error")
-            {
+            } else if kind.contains("error") || event.contains("fail") || event.contains("error") {
                 "error"
             } else if kind.contains("completed") || kind.ends_with("success") {
                 "ok"
@@ -891,7 +887,11 @@ fn calls_24h(path: &Path, rows: &[Value], now: i64, require_status: bool) -> Val
     for row in rows {
         if let Some(at) = iso(get(row, "at")) {
             times.push(at);
-            if at >= cutoff && (!require_status || first(row, &["status", "outcome"]).truthy()) {
+            if at >= cutoff
+                && (!require_status
+                    || get(row, "outcome").truthy()
+                    || first(row, &STATUS_FIELDS).truthy())
+            {
                 calls += 1;
             }
         }
@@ -903,9 +903,10 @@ fn calls_24h(path: &Path, rows: &[Value], now: i64, require_status: bool) -> Val
     }
 }
 
+const STATUS_FIELDS: [&str; 3] = ["status", "http_status", "status_code"];
+
 fn rate_limited(row: &Value) -> bool {
-    is_429(first(row, &["status", "http_status", "status_code"]))
-        || get(row, "outcome") == &s("429")
+    STATUS_FIELDS.iter().any(|key| is_429(get(row, key))) || get(row, "outcome") == &s("429")
 }
 
 // suite_lanes_frontier.py: def _rate_fields(row, now)
@@ -959,7 +960,9 @@ pub fn shared_ledger_state(rows: &[Value], now: i64) -> Result<Option<LedgerStat
     if let Some(&(at, row)) = ordered.iter().rev().find(|(_, row)| rate_limited(row)) {
         let (_, retry, reset) = rate_fields(row, now)?;
         let success = ordered.iter().rev().find(|(time, record)| {
-            get(record, "outcome") == &s("ok") && *time >= reset.unwrap_or(at)
+            get(record, "outcome") == &s("ok")
+                && !rate_limited(record)
+                && *time >= reset.unwrap_or(at)
         });
         if let Some((_, recovered)) = success.filter(|_| reset.is_none_or(|t| t <= now)) {
             latest = recovered;
@@ -986,16 +989,19 @@ pub fn shared_ledger_state(rows: &[Value], now: i64) -> Result<Option<LedgerStat
 }
 
 // suite_lanes_frontier.py: def collect_frontier_lanes(now, config)
-fn ledger_outcome(row: &Value, default: &str, pool: bool) -> Value {
+fn ledger_outcome(row: &Value, default: &str) -> Value {
+    if rate_limited(row) {
+        return s("429");
+    }
     let outcome = get(row, "outcome");
     if outcome.truthy() {
         return safe(outcome, 160);
     }
-    let status = get(row, "status");
+    let status = first(row, &STATUS_FIELDS);
     if !status.truthy() {
         return s(default);
     }
-    if pool && !matches!(status, Text(_)) {
+    if !matches!(status, Text(_)) {
         safe(&Value::string(py_str(Some(status))), 160)
     } else {
         safe(status, 160)
@@ -1014,7 +1020,7 @@ pub fn ledger_recent(rows: &[Value]) -> Value {
                 recent(
                     stamp(iso(get(row, "at"))),
                     label(get(row, "task"), "run"),
-                    ledger_outcome(row, "unknown", false),
+                    ledger_outcome(row, "unknown"),
                     Null,
                 )
             })
@@ -1095,7 +1101,7 @@ pub fn collect_frontier_lanes_with(
                 task,
                 s(id),
                 tier,
-                ledger_outcome(row, "observed", pool),
+                ledger_outcome(row, "observed"),
             ));
         }
         let limited = state.state == "rate_limited";
@@ -1420,7 +1426,7 @@ pub fn nisi(config: &Value, _now: i64, errors: &mut Vec<Value>) -> Value {
                 Ok(Some(at)) => activity.push(recent(
                     stamp(Some(at)),
                     s("Nisi run"),
-                    ledger_outcome(&row, "unknown", false),
+                    ledger_outcome(&row, "unknown"),
                     Null,
                 )),
                 Ok(None) => {}

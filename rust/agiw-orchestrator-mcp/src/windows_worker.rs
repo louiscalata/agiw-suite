@@ -378,7 +378,7 @@ impl Worker {
             _ => vec![],
         };
         let busy = self.busy.load(Ordering::Acquire);
-        Value::object(vec![
+        let mut ready = Value::object(vec![
             ("worker_id", Value::string(&self.worker_id)),
             ("commit", self.commit.clone()),
             (
@@ -397,7 +397,11 @@ impl Worker {
             ("models", Value::Array(models)),
             ("busy", Value::Bool(busy)),
             ("observed_at", Value::Float(self.services.time())),
-        ])
+        ]);
+        if !self.use_patch_timeout {
+            ready.set("model_timeout_s", self.timeout.clone());
+        }
+        ready
     }
 
     // windows_worker.py: def _validate_repo_patch_job(self, job)

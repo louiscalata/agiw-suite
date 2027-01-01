@@ -817,7 +817,14 @@ fn incomplete_counts_preserve_rate_limits() {
         ("rate_limits", rate),
     ]);
     check_shared_tail(&mut oracle, &[row], &cut_prefix(), 0);
-    for key in ["status", "status_code"] {
+    let conflict = Value::object(vec![
+        ("at", Float(NOW)),
+        ("status", s("error")),
+        ("http_status", num(429)),
+        ("outcome", s("ok")),
+    ]);
+    check_shared_tail(&mut oracle, &[conflict], b"", 0);
+    for key in ["status", "http_status", "status_code"] {
         let row = Value::object(vec![
             ("at", Float(NOW)),
             (key, num(429)),

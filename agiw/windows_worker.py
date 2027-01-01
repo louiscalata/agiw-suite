@@ -251,6 +251,7 @@ class Worker:
             "models": models,
             "busy": self.busy,
             "observed_at": time.time(),
+            **({} if self._use_patch_timeout else {"model_timeout_s": self.model_timeout_s}),
         }
 
     def _validate_repo_patch_job(self, job):

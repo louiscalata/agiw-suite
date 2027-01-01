@@ -9,6 +9,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
+use std::time::Instant;
 
 const ORACLE: &str = include_str!("fleet_repo_patch.pyfragment");
 
@@ -670,7 +671,7 @@ fn chat_reply_depth() {
         let content = format!(r#"{{"files":{{"a":"new"}},"extra":{nested}}}"#);
         let reply = json::dumps(&choice(content, "stop"), json::DUMPS_COMPACT);
         let raw = format!(r#"{{"choices":[{reply}],"extra":{nested}}}"#);
-        let mut opener = |_: &str, _: &[u8], _: usize| Ok(raw.as_bytes().to_vec());
+        let mut opener = |_: &str, _: &[u8], _: Instant| Ok(raw.as_bytes().to_vec());
         let mut chat = patch::chat_patcher(patch::Chat {
             endpoint: "http://127.0.0.1:1/v1/chat/completions",
             model: "fixture",
@@ -843,7 +844,13 @@ fn stored_reports_and_callbacks() {
                 &mut staged,
             )
         };
-        let mut opener = |url: &str, body: &[u8], timeout: usize| {
+        let mut first_deadline = None;
+        let mut opener = |url: &str, body: &[u8], deadline: Instant| {
+            assert_eq!(*first_deadline.get_or_insert(deadline), deadline);
+            let timeout = deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                .ceil() as usize;
             requests.push(V::Array(vec![
                 V::string(url),
                 V::string(std::str::from_utf8(body).unwrap()),
@@ -1068,7 +1075,7 @@ fn raw_files_and_patcher_failures() {
             }
         };
         let result = if matches!(mode, "edit" | "escape") {
-            let mut opener = |_: &str, _: &[u8], _: usize| {
+            let mut opener = |_: &str, _: &[u8], _: Instant| {
                 let escaped = PyStr::from(r#"{"files":{"a":""#) + &surrogate() + r#"new"}}"#;
                 let reply = choice(
                     if mode == "escape" {
@@ -1150,7 +1157,7 @@ fn byte_checkout(
         ("finish_reason", V::string("stop")),
     ]);
     let mut bodies = vec![];
-    let mut opener = |_: &str, body: &[u8], _: usize| {
+    let mut opener = |_: &str, body: &[u8], _: Instant| {
         bodies.push(V::string(std::str::from_utf8(body).unwrap()));
         Ok(json::dumps(
             &V::object(vec![("choices", V::Array(vec![reply.clone()]))]),
