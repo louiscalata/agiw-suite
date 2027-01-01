@@ -990,6 +990,12 @@ fn mapped(stats: &Value, backend: &str) -> Result<Option<Value>, ProbeError> {
     let Some(data @ Value::Object(_)) = stats.get(backend) else {
         return Ok(None);
     };
+    if ["up", "coherent"]
+        .iter()
+        .any(|key| matches!(data.get(key), Some(Value::Bool(false))))
+    {
+        return Ok(None);
+    }
     let mut metrics = empty_metrics();
     metrics.set("tok_s", metric(data, "gen_tok_s")?);
     metrics.set("requests", metric(data, "requests")?);
@@ -1082,19 +1088,28 @@ fn collect_with_workers(
             return Err(e.clone());
         }
     }
-    let failed = router.is_err();
-    let (stats, _) = router.unwrap_or((Value::Null, 0));
+    let (stats, failed) = match router {
+        Ok((stats @ Value::Object(_), 200..=299)) => (stats, false),
+        _ => (Value::Null, true),
+    };
     let mac = mapped(&stats, "macpro")?;
     let win = mapped(&stats, "winpc")?;
+    let mac_unavailable = stats.get("macpro").is_some() && mac.is_none();
     let error = "router probe failed or timed out";
     let mac_lane = lane(
         "macpro-router",
         now,
-        if failed { "unknown" } else { "up" },
+        if failed || mac_unavailable {
+            "unknown"
+        } else {
+            "up"
+        },
         if mac.is_some() {
             "router active; macpro backend observed"
         } else if failed {
             error
+        } else if mac_unavailable {
+            "router backend unavailable"
         } else {
             "router active; no macpro backend"
         },

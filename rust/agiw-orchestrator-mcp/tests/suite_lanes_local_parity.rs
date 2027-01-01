@@ -527,6 +527,43 @@ fn response(value: Value) -> Value {
 }
 
 #[test]
+fn regression_router_unusable_stats_are_unknown() {
+    for (body, status, mac_state) in [
+        (
+            r#"{"winpc":{"up":false,"coherent":false,"gen_tok_s":42}}"#,
+            200,
+            "up",
+        ),
+        (
+            r#"{"winpc":{"up":true,"coherent":false,"gen_tok_s":42}}"#,
+            200,
+            "up",
+        ),
+        (r#"{"macpro":{"up":false,"gen_tok_s":42}}"#, 200, "unknown"),
+        ("null", 501, "unknown"),
+        ("[]", 200, "unknown"),
+    ] {
+        let stats = json::loads_with_message(body).unwrap();
+        let rows = local::collect_local_lanes_with(
+            "now",
+            &Null,
+            Arc::new(move |url| {
+                Ok(if url.ends_with("/stats") {
+                    (stats.clone(), status)
+                } else {
+                    (Null, 501)
+                })
+            }),
+        )
+        .unwrap();
+        for (row, expected) in [(&rows[3], mac_state), (&rows[4], "unknown")] {
+            assert_eq!(row.get("state"), Some(&s(expected)), "{body} ({status})");
+            assert_eq!(row.get("metrics").and_then(|m| m.get("tok_s")), Some(&Null));
+        }
+    }
+}
+
+#[test]
 // suite_lanes_local.py: def collect_local_lanes(now, config)
 fn observations() {
     let mut oracle = Oracle::new(SCRIPT);

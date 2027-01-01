@@ -176,6 +176,24 @@ class LocalLaneTests(unittest.TestCase):
         self.assertEqual(lanes["winpc-gptoss"]["metrics"]["tok_s"], 210.2)
         self.assertEqual(lanes["macpro-router"]["reason"], "router active; no macpro backend")
 
+    def test_router_unusable_stats_are_unknown(self):
+        for payload, status, mac_state in (
+            ({"winpc": {"up": False, "coherent": False, "gen_tok_s": 42}}, 200, "up"),
+            ({"winpc": {"up": True, "coherent": False, "gen_tok_s": 42}}, 200, "up"),
+            ({"macpro": {"up": False, "gen_tok_s": 42}}, 200, "unknown"),
+            (None, 501, "unknown"),
+            ([], 200, "unknown"),
+        ):
+            with self.subTest(payload=payload, status=status):
+                def fetch(url):
+                    return (payload, status) if url.endswith("/stats") else (None, 501)
+
+                with mock.patch.object(local, "_get", side_effect=fetch):
+                    lanes = {row["id"]: row for row in local.collect_local_lanes("2026-11-30T20:00:00Z", {})}
+                for lane_id, expected in (("macpro-router", mac_state), ("winpc-gptoss", "unknown")):
+                    self.assertEqual(lanes[lane_id]["state"], expected)
+                    self.assertTrue(all(value is None for value in lanes[lane_id]["metrics"].values()))
+
     def test_timeout_is_unknown_with_reason(self):
         def fail(*_args, **_kwargs):
             raise TimeoutError()
