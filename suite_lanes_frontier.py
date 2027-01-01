@@ -358,7 +358,7 @@ def _codex(config: dict, now: dt.datetime, errors: list) -> dict:
             resets_at = _stamp(reset_dt)
             # Keep the reported delay for relative-only snapshots.
             retry = (
-                max(0, int((reset_dt - now).total_seconds()))
+                max(0, (reset_dt - now) // dt.timedelta(seconds=1))
                 if any(delay is None for _, delay in resets)
                 else delay
             )

@@ -150,6 +150,15 @@ class FrontierTests(unittest.TestCase):
         self.assertEqual(rows[0]["state"], "rate_limited")
         self.assertEqual(rows[0]["rate_limit"]["retry_after_s"], 1800)
 
+    def test_codex_large_mixed_reset_counts_only_whole_seconds(self):
+        self.now = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
+        rows, _, _ = self.collect_codex_windows(
+            {"used_percent": 100, "resets_in_seconds": 34_560_001_800},
+            {"used_percent": 20, "resets_at": "2025-01-01T01:00:00Z"},
+            elapsed=1800.000001,
+        )
+        self.assertEqual(rows[0]["rate_limit"]["retry_after_s"], 34_559_999_999)
+
     def test_429_without_retry_after_recovers_after_later_ok(self):
         now = dt.datetime(2026, 12, 1, 2, tzinfo=dt.timezone.utc)
         rows = [

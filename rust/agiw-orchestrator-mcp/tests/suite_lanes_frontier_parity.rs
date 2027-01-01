@@ -694,6 +694,21 @@ fn codex_mixed_resets_report_time_remaining() {
     );
 }
 
+#[test]
+fn codex_large_mixed_reset_counts_only_whole_seconds() {
+    // The oracle clock is fixed at midnight, 1800.000001 seconds after this sample.
+    let data = concat!(
+        r#"{"type":"session_meta","timestamp":"2024-12-31T23:29:59.999999Z","rate_limits":{"#,
+        r#""primary":{"used_percent":100,"resets_in_seconds":34560001800},"#,
+        r#""secondary":{"used_percent":20,"resets_at":"2025-01-01T00:30:00Z"}}}"#,
+    );
+    check_frontier(
+        &mut Oracle::new(SCRIPT),
+        ".codex/sessions/current.jsonl",
+        data,
+    );
+}
+
 fn collect_codex_windows(
     primary: &str,
     secondary: &str,
