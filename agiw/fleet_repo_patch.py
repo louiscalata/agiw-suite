@@ -744,6 +744,12 @@ def _sole_allowlisted(allowlist):
     return paths[0] if len(paths) == 1 else None
 
 
+class _ParsedEdit(tuple):
+    """Keep parser metadata out of the three values callers unpack and compare."""
+
+    ambiguous: bool
+
+
 def parse_edits(text, allowlist=None):
     """Parse SEARCH/REPLACE blocks into (path, search, replace) triples."""
     lines = _clean_edit_text(text).split("\n")
@@ -757,20 +763,19 @@ def parse_edits(text, allowlist=None):
         end = None if divider is None else _next_mark(lines, divider + 1, _REPLACE_MARK)
         if divider is None or end is None:
             _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
+        path = _path_before(lines, position) or _sole_allowlisted(allowlist)
+        if path is None:
+            _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
         search = "\n".join(lines[position + 1 : divider])
         replace = "\n".join(lines[divider + 1 : end])
-        edits.append((_path_before(lines, position), search, replace))
+        edit = _ParsedEdit((path, search, replace))
+        # A quoted REPLACE can hide the real divider, so look through to the next SEARCH.
+        edit.ambiguous = _next_mark(lines, divider + 1, _DIVIDER_MARK) is not None
+        edits.append(edit)
         position = end + 1
     if not edits:
         _refused("PATCH_OUTPUT_INVALID", "NO_EDITS")
-    resolved = []
-    for path, search, replace in edits:
-        if path is None:
-            path = _sole_allowlisted(allowlist)
-            if path is None:
-                _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
-        resolved.append((path, search, replace))
-    return resolved
+    return edits
 
 
 def _trimmed_lines(lines):
@@ -822,6 +827,25 @@ def _replace_once(content, search, replace):
     return None
 
 
+def _holds_quoted_block_end(content):
+    """Whether an underline is followed by a line that could pass for a block's end.
+
+    Splitting and stripping cover every line break and indent that a file excerpt or a match can drop.
+    """
+    lines = (line.lstrip() for line in content.splitlines())
+    return any(line.startswith("=====") for line in lines) and any(line.startswith(">>>>>") for line in lines)
+
+
+def _check_edit_markers(edit, content, divider_paths):
+    path = edit[0]
+    # Membership remembers any underline. The value remembers a possible quoted block end.
+    if content and "=====" in content and not divider_paths.get(path):
+        divider_paths[path] = ">>>>>" in content and _holds_quoted_block_end(content)
+    # Deliberately refuse some valid edits rather than apply a truncated SEARCH or a cut-off quoted block.
+    if isinstance(edit, _ParsedEdit) and path in divider_paths and (edit.ambiguous or divider_paths[path]):
+        _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
+
+
 def apply_edits(files, edits, allowlist):
     """Apply edits in order; return the full new content of each edited path."""
     if not isinstance(edits, list) or not edits:
@@ -835,6 +859,7 @@ def apply_edits(files, edits, allowlist):
         current[path] = _lf(content)
         crlf[path] = "\r\n" in content
     out = {}
+    divider_paths = {}
     for edit in edits:
         if not isinstance(edit, (list, tuple)) or len(edit) != 3:
             _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
@@ -844,6 +869,7 @@ def apply_edits(files, edits, allowlist):
         if not isinstance(search, str) or not isinstance(replace, str):
             _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
         existing = current.get(path)
+        _check_edit_markers(edit, existing, divider_paths)
         if search:
             if existing is None:
                 _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_FOUND")

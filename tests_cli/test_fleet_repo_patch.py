@@ -207,6 +207,80 @@ class EditFormatTests(unittest.TestCase):
             ("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK"),
         )
 
+    def test_divider_in_search_cannot_truncate_a_unique_match(self):
+        for content, search in (
+            ("alpha\n=======\nbeta", "alpha\n=======\nbeta"),
+            ("  alpha \n  =====\nbeta", "alpha\n=====  \nbeta"),
+            ("prefix alpha\n=========\nbeta", "alpha\n=========\nbeta"),
+            ("alpha\n======", "alpha\n======"),
+            ("alpha\f=======\nbeta", "alpha\n=======\nbeta"),
+            ("alpha\nx=====y", "alpha\n=======\nbeta"),
+            ("alpha\n=======", "alpha\n=======\nbeta\n>>>>>>> REPLACE"),
+        ):
+            with self.subTest(content=content, search=search):
+                text = f"notes.md\n<<<<<<< SEARCH\n{search}\n=======\nalpha\n=======\nbeta!\n>>>>>>> REPLACE\n"
+                self.assertEqual(
+                    self.reason({"notes.md": content + "\n"}, text, ["notes.md"]),
+                    ("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK"),
+                )
+
+    def test_cut_off_search_with_quoted_end(self):
+        text = "notes.md\n<<<<<<< SEARCH\nalpha\n=======\nbeta\n>>>>>>> REPLACE\n"
+        for content in (
+            "alpha\n=======\nbeta\n>>>>>>> REPLACE\n",
+            "alpha\n  ======\nbeta\n  >>>>> end\n",
+            "alpha\f=======\nbeta\f>>>>>>> REPLACE\n",
+            "alpha\n\xa0=======\nbeta\n>>>>>>> REPLACE\n",
+            "alpha\n=======\nbeta\n\u3000>>>>>>> REPLACE\n",
+            "alpha\n\x1f=======\nbeta\n>>>>>>> REPLACE\n",
+            text,
+        ):
+            with self.subTest(content=content):
+                self.assertEqual(
+                    self.reason({"notes.md": content}, text, ["notes.md"]),
+                    ("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK"),
+                )
+
+    def test_divider_in_an_earlier_version_of_the_same_path(self):
+        add = "notes.md\n<<<<<<< SEARCH\nold\n=======\nalpha\n=======\n>>>>>>> REPLACE\n"
+        remove = "notes.md\n<<<<<<< SEARCH\n====\n=======\nx\n>>>>>>> REPLACE\n"
+        ambiguous = "notes.md\n<<<<<<< SEARCH\nalpha\n=======\nnew\n=======\n>>>>>>> REPLACE\n"
+        for prefix in (add, add + remove):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    self.reason({"notes.md": "old\n"}, prefix + ambiguous, ["notes.md"]),
+                    ("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK"),
+                )
+
+    def test_plain_triples_can_replace_literal_markers(self):
+        body = "alpha\n=======\nbeta\n>>>>>>> REPLACE"
+        self.assertEqual(
+            rp.apply_edits({"notes.md": body}, [("notes.md", body, "new")], ["notes.md"]),
+            {"notes.md": "new"},
+        )
+
+    def test_heading_can_be_added_to_a_path_without_an_underline(self):
+        files = {"a.md": ">>>>> start\nalpha\n=======\n", "b.md": "old\n"}
+        text = (
+            "a.md\n<<<<<<< SEARCH\nalpha\n=======\nbeta\n>>>>>>> REPLACE\n"
+            "b.md\n<<<<<<< SEARCH\nold\n=======\nnew\n=======\n>>>>>>> REPLACE\n"
+        )
+        edits = rp.parse_edits(text)
+        self.assertEqual(edits, [("a.md", "alpha", "beta"), ("b.md", "old", "new\n=======")])
+        expected = {"a.md": ">>>>> start\nbeta\n=======\n", "b.md": "new\n=======\n"}
+        self.assertEqual(rp.apply_edits(files, edits, list(files)), expected)
+
+    def test_many_edits_to_one_path(self):
+        count = 5000
+        # A trailing divider makes every block ambiguous without adding an underline to the file.
+        text = "".join(
+            f"notes.md\n<<<<<<< SEARCH\n{i}\n=======\n{i + 1}\n>>>>>>> REPLACE\n=======\n" for i in range(count)
+        )
+        started = time.process_time()
+        out = rp.apply_edits({"notes.md": "0\n"}, rp.parse_edits(text), ["notes.md"])
+        self.assertEqual(out, {"notes.md": f"{count}\n"})
+        self.assertLess(time.process_time() - started, 2.0)
+
     def test_search_must_be_unique(self):
         files = {"README.md": "same\nother\nsame\n"}
         self.assertEqual(
