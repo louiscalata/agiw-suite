@@ -671,6 +671,35 @@ fn jev_route() -> J {
 }
 
 #[test]
+fn every_worker_accepts_a_chat_job_over_its_startup_mode() {
+    let temp = l18::Temp(urandom::mkdtemp("worker-mode-").unwrap());
+    for id in fleet::WORKERS {
+        let worker = Worker::new(
+            &J::string(id),
+            "m",
+            ENDPOINT,
+            worker::WorkerPaths {
+                root: checkout::root(),
+                receipt_dir: &temp.0,
+            },
+            &J::object(vec![("request_mode", J::string("completion-grammar"))]),
+            &J::Null,
+            Arc::new(Fake::new(&fixture(&temp.0))),
+        )
+        .unwrap();
+        let mut request = sample_job();
+        let mut route = request.get("route").unwrap().clone();
+        route.set("worker", J::string(id));
+        request.set("route", route);
+        request.set("program", J::string("tiny-arithmetic.mjs"));
+        request.set("request_mode", J::string("chat"));
+        let receipt = worker.run_job(&request).unwrap();
+        assert_eq!(text(&receipt, "outcome"), "COMPLETED", "{id}");
+        assert_eq!(text(&receipt, "requestMode"), "chat", "{id}");
+    }
+}
+
+#[test]
 fn repo_patch_timeout_precedence() {
     let temp = l18::Temp(urandom::mkdtemp("worker-timeout-").unwrap());
     let lane = "monterey-mac-pro";

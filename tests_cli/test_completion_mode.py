@@ -1,9 +1,11 @@
 """completion-grammar request mode end to end with synthetic llama-server routes; never invokes a model."""
 
 import json
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from unittest import mock
 
 from support import NISI_AVAILABLE
@@ -169,6 +171,53 @@ class CompletionConfigTests(unittest.TestCase):
                 pilot.completion_settings("m5-macbook-pro")
             self.assertEqual(str(cm.exception), code)
 
+    def dispatch_mode(self, name, configured, lose_lane_config=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lane_config = root / "fleet-workers.json"
+            lane_config.write_bytes(Path(pilot.ROUTER_CONFIG).read_bytes())
+            config = root / "router.json"
+            row = {"url": "http://127.0.0.1:9", "token_file": "fixture"}
+            if configured is not None:
+                row["request_mode"] = configured
+            config.write_text(json.dumps({"workers": {name: row}}))
+            with mock.patch.object(pilot, "ROUTER_CONFIG", lane_config):
+                with mock.patch.object(ww, "load_token", return_value=b"fixture"):
+                    workers, _ = rc.load_workers(config)
+                if lose_lane_config:
+                    lane_config.unlink()
+                now = 1000.0
+                client = rc.FleetRouterClient(workers, jev_preanalysis="off", now_fn=lambda: now)
+                evidence = {name: rc.routing.WorkerEvidence(now, True, True, True, False)}
+                client.probe = lambda: (evidence, now)
+                client.request = mock.Mock(return_value=(409, {}))
+                client.run("job-1", "tiny-arithmetic.mjs")
+            body = client.request.call_args.args[3]
+            execute = mock.Mock(side_effect=RuntimeError("fixture"))
+            worker = ww.Worker(
+                name,
+                "m",
+                "http://127.0.0.1:9/v1/chat/completions",
+                directory,
+                request_mode="completion-grammar",
+                execute=execute,
+                commit=lambda: "a" * 40,
+            )
+            worker.run_job(body)
+            return body, execute.call_args.kwargs["request_mode_value"]
+
+    def test_explicit_chat_overrides_worker_startup_mode(self):
+        for name in rc.routing.WORKERS:
+            with self.subTest(worker=name):
+                body, effective_mode = self.dispatch_mode(name, "chat")
+                self.assertEqual(effective_mode, "chat")
+                self.assertEqual(body["request_mode"], "chat")
+
+    def test_omitted_chat_preserves_worker_startup_mode_when_lane_config_disappears(self):
+        body, effective_mode = self.dispatch_mode("m5-macbook-pro", None, lose_lane_config=True)
+        self.assertEqual(effective_mode, "completion-grammar")
+        self.assertNotIn("request_mode", body)
+
     def test_worker_job_and_router_forwarding(self):
         import os
         import tempfile
@@ -209,16 +258,31 @@ class CompletionConfigTests(unittest.TestCase):
             self.assertEqual(workers["monterey-mac-pro"]["request_mode"], "completion-grammar")
             self.assertEqual(workers["m5-macbook-pro"]["request_mode"], "chat")
             now = 1000.0
-            client = rc.FleetRouterClient(
-                {"monterey-mac-pro": workers["monterey-mac-pro"]}, jev_preanalysis="off", now_fn=lambda: now
-            )
-            evidence = {"monterey-mac-pro": rc.routing.WorkerEvidence(now, True, True, True, False)}
-            bodies = []
-            client.probe = lambda: (evidence, now)
-            client.request = lambda name, method, path, body=None: bodies.append(body) or (409, {})
-            client.run("job-1", "tiny-arithmetic.mjs")
-            self.assertEqual(bodies[0]["request_mode"], "completion-grammar")
-            self.assertEqual(bodies[0]["route"]["worker"], "monterey-mac-pro")
+            for name, configured, sent in (
+                ("monterey-mac-pro", "chat", "chat"),
+                ("monterey-mac-pro", None, "completion-grammar"),
+                ("monterey-mac-pro", "completion-grammar", "completion-grammar"),
+                ("m5-macbook-pro", "chat", "chat"),
+                ("m5-macbook-pro", None, None),
+                ("m5-macbook-pro", "completion-grammar", "completion-grammar"),
+            ):
+                with self.subTest(worker=name, configured=configured):
+                    row = rows[name].copy()
+                    if configured is not None:
+                        row["request_mode"] = configured
+                    cfg.write_text(json.dumps({"workers": {name: row}}))
+                    workers = rc.load_workers(str(cfg))[0]
+                    client = rc.FleetRouterClient({name: workers[name]}, jev_preanalysis="off", now_fn=lambda: now)
+                    evidence = {name: rc.routing.WorkerEvidence(now, True, True, True, False)}
+                    client.probe = lambda evidence=evidence: (evidence, now)
+                    client.request = mock.Mock(return_value=(409, {}))
+                    client.run("job-1", "tiny-arithmetic.mjs")
+                    body = client.request.call_args.args[3]
+                    self.assertEqual(body["route"]["worker"], name)
+                    if sent is None:
+                        self.assertNotIn("request_mode", body)
+                    else:
+                        self.assertEqual(body.get("request_mode"), sent)
             rows["m5-macbook-pro"]["request_mode"] = "raw"
             cfg.write_text(json.dumps({"workers": rows}))
             with self.assertRaises(rc.Refused):

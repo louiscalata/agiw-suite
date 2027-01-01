@@ -355,7 +355,9 @@ impl<'a, T: Transport> FleetRouterClient<'a, T> {
             .get("request_mode")
             .filter(|value| !matches!(value, Value::Null))
         {
-            if value.as_str() != Some("chat") {
+            if value.as_str() != Some("chat")
+                || row.get("request_mode_explicit") != Some(&Value::Bool(false))
+            {
                 body.set("request_mode", value.clone());
             }
         }
