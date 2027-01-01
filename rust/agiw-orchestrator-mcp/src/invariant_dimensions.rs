@@ -646,7 +646,7 @@ pub(crate) fn codemode_jobs(root: &Path, mode: &str, fast: bool, now: f64) -> (V
         if metrics.len() > 8 {
             truncated += 1
         }
-        for (index, metric) in metrics.iter().take(8).enumerate() {
+        for (index, metric) in metrics.iter().enumerate().rev().take(8) {
             if get(metric, "kind") != &s("local") {
                 continue;
             }

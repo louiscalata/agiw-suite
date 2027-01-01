@@ -282,8 +282,10 @@ function verifyTwoSided(row, ui) {
   if(d==='manifest-schema') {
     check('F2-manifest-completeness',s.windowsJobs.complete===e.complete,s.windowsJobs);
     check('F2-valid-neighbors-only',s.windowsJobs.recent.length===e.retained,s.windowsJobs.recent);
-    if(input.mode==='zero-time')check('P2-zero-duration',s.windowsJobs.recent[0]?.elapsedSeconds===0&&s.windowsJobs.lastSuccess?.elapsedSeconds===0,s.windowsJobs);
-    if(input.mode==='zero-tokens')check('P2-zero-rate',s.windowsJobs.recent[0]?.completionTokens===0&&s.windowsJobs.recent[0]?.approxPerSecond===0,s.windowsJobs);
+    const draft=s.windowsJobs.recent.find(stage=>stage.stage==='draft');
+    const latest=s.windowsJobs.recent.find(stage=>stage.stage===(input.neighbor?'review':'draft'));
+    if(input.mode==='zero-time')check('P2-zero-duration',draft?.elapsedSeconds===0&&s.windowsJobs.lastSuccess?.id===latest?.id&&s.windowsJobs.lastSuccess?.elapsedSeconds===latest?.elapsedSeconds,s.windowsJobs);
+    if(input.mode==='zero-tokens')check('P2-zero-rate',draft?.completionTokens===0&&draft?.approxPerSecond===0,s.windowsJobs);
     if(!e.complete)check('F2-no-exact-totals',!/Nothing recorded|Nothing running|In flight0|Answered0|Failed0|Routes0/.test(activityText),activityText);
     else check('P2-manifest-exact',tiles.startsWith('In flightUnknown')&&!/(Unknown|At least)/.test(tiles.slice('In flightUnknown'.length)),tiles);
   }

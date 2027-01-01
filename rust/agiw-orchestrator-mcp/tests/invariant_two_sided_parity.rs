@@ -38,6 +38,80 @@ fn manifest_missing_root() {
 }
 
 #[test]
+fn codemode_stages_newest_first() {
+    for (finish, state, latest_success) in [("stop", "success", "g"), ("error", "error", "q")] {
+        let root = l15::Temp::new();
+        let metrics = [("draft", "q", "stop"), ("verify", "g", finish)]
+            .into_iter()
+            .map(|(stage, model, outcome)| {
+                Value::object(vec![
+                    ("stage", s(stage)),
+                    ("kind", s("local")),
+                    ("served", s(model)),
+                    ("finish", s(outcome)),
+                    ("tok", num(10)),
+                    ("sec", num(1)),
+                ])
+            })
+            .collect();
+        let doc = Value::object(vec![("run_id", s("run")), ("metrics", Array(metrics))]);
+        let (jobs, _) = t::manifest(&root.0, &doc, 1.);
+        assert_eq!(
+            jobs.get("lastSuccess").unwrap().get("model"),
+            Some(&s(latest_success))
+        );
+        let Some(Array(recent)) = jobs.get("recent") else {
+            panic!("missing recent rows");
+        };
+        let rows: Vec<_> = recent
+            .iter()
+            .map(|row| (row.get("id").unwrap(), row.get("state").unwrap()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (&s("20261018-120000:run:verify:1"), &s(state)),
+                (&s("20261018-120000:run:draft:0"), &s("success")),
+            ]
+        );
+    }
+}
+
+#[test]
+fn codemode_stage_limit_keeps_newest_indices() {
+    let root = l15::Temp::new();
+    let metrics = (0..9)
+        .map(|index| {
+            Value::object(vec![
+                ("stage", s("verify")),
+                ("kind", s("local")),
+                ("served", s(format!("model-{index}"))),
+                ("finish", s("stop")),
+                ("tok", num(10)),
+                ("sec", num(1)),
+            ])
+        })
+        .collect();
+    let doc = Value::object(vec![("run_id", s("run")), ("metrics", Array(metrics))]);
+    let (jobs, _) = t::manifest(&root.0, &doc, 1.);
+
+    let Some(Array(recent)) = jobs.get("recent") else {
+        panic!("missing recent rows");
+    };
+    let ids: Vec<_> = recent.iter().map(|row| row.get("id").unwrap()).collect();
+    let expected: Vec<_> = (1..=8)
+        .rev()
+        .map(|index| s(format!("20261018-120000:run:verify:{index}")))
+        .collect();
+    assert_eq!(ids, expected.iter().collect::<Vec<_>>());
+    assert_eq!(
+        jobs.get("lastSuccess").unwrap().get("model"),
+        Some(&s("model-8"))
+    );
+    assert_eq!(jobs.get("truncated"), Some(&Bool(true)));
+}
+
+#[test]
 #[should_panic(expected = "FILENOTFOUNDERROR: [Errno 2] No such file or directory")]
 // invariant_two_sided.py: def archive(root, age=1)
 fn archive_missing_root() {

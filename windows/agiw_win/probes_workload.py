@@ -333,13 +333,15 @@ def codemode_jobs(runs_root: Path, specs: list[dict[str, Any]], now: float) -> t
         if not isinstance(data, dict) or not isinstance(data.get("metrics"), list):
             malformed += 1
             continue
-        if any(not isinstance(metric, dict) for metric in data["metrics"]):
+        metrics = data["metrics"]
+        if any(not isinstance(metric, dict) for metric in metrics):
             malformed += 1
-        if len(data["metrics"]) > 8:
+        first_stage = max(0, len(metrics) - 8)
+        if first_stage:
             truncated += 1
         run_id = _string(data.get("run_id"), 40) or manifest.parent.name
         certified = data.get("verification") == "CERTIFIED"
-        for index, metric in enumerate((data.get("metrics") or [])[:8]):
+        for index, metric in reversed(list(enumerate(metrics[first_stage:], start=first_stage))):
             if not isinstance(metric, dict) or metric.get("kind") != "local":
                 continue
             endpoint = _string(metric.get("endpoint"), 80) or ""
