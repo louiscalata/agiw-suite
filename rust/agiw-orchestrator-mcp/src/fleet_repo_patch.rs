@@ -424,6 +424,15 @@ impl EditRefused {
             reason: Some(reason),
         }
     }
+
+    // Only the retry prompt distinguishes the limit from a matching longer SEARCH.
+    fn reported(self) -> Self {
+        if self.reason == Some("DIVIDER_LIMIT") {
+            Self::invalid("AMBIGUOUS_DIVIDER")
+        } else {
+            self
+        }
+    }
 }
 
 // fleet_repo_patch.py: def parse_edits(text, allowlist=None)
@@ -577,7 +586,31 @@ fn next_mark(lines: &[PyStr], start: usize, pattern: char) -> Result<usize, Edit
     Err(EditRefused::invalid("MALFORMED_BLOCK"))
 }
 
-pub type Edit = (PyStr, PyStr, PyStr);
+#[derive(Clone, Debug, Eq)]
+pub struct Edit {
+    pub path: PyStr,
+    pub search: PyStr,
+    pub replace: PyStr,
+    divider: Option<PyStr>,
+}
+
+// Like Python's parsed tuple, the divider is only metadata for matching.
+impl PartialEq for Edit {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.search == other.search && self.replace == other.replace
+    }
+}
+
+impl Edit {
+    pub fn new(path: PyStr, search: PyStr, replace: PyStr) -> Self {
+        Self {
+            path,
+            search,
+            replace,
+            divider: None,
+        }
+    }
+}
 
 // fleet_repo_patch.py: def parse_edits(text, allowlist=None)
 pub fn parse_edits(input: &V, allowlist: &[PyStr]) -> Result<Vec<Edit>, EditRefused> {
@@ -597,11 +630,12 @@ pub fn parse_edits(input: &V, allowlist: &[PyStr]) -> Result<Vec<Edit>, EditRefu
         let path = path_before(&lines[..position])
             .or_else(|| sole.cloned())
             .ok_or(EditRefused::invalid("MALFORMED_BLOCK"))?;
-        edits.push((
+        edits.push(Edit {
             path,
-            PyStr::join(&lines[position + 1..divider], "\n"),
-            PyStr::join(&lines[divider + 1..end], "\n"),
-        ));
+            search: PyStr::join(&lines[position + 1..divider], "\n"),
+            replace: PyStr::join(&lines[divider + 1..end], "\n"),
+            divider: Some(lines[divider].clone()),
+        });
         position = end + 1;
     }
     if edits.is_empty() {
@@ -675,10 +709,7 @@ pub fn replace_once_unicode(
         let mut hits = body.windows(target.len());
         if let Some(first) = hits.position(|window| window == target) {
             let end = first + target.len();
-            if body[end..]
-                .windows(target.len())
-                .any(|window| window == target)
-            {
+            if hits.any(|window| window == target) {
                 return Err(EditRefused::invalid("SEARCH_NOT_UNIQUE"));
             }
             return Ok(body[..first]
@@ -692,8 +723,44 @@ pub fn replace_once_unicode(
     Err(EditRefused::invalid("SEARCH_NOT_FOUND"))
 }
 
+// fleet_repo_patch.py: def _check_divider(content, search, replace, divider)
+fn check_divider(
+    content: &PyStr,
+    search: &PyStr,
+    replace: &PyStr,
+    divider: &PyStr,
+) -> Result<(), EditRefused> {
+    const MAX_CHECKS: usize = 16;
+    let mut lines = vec![search.clone(), divider.clone()];
+    lines.extend(replace.split('\n'));
+    let mut candidates = Vec::new();
+    for (index, line) in lines.iter().enumerate().skip(2) {
+        if mark(line) == Some('=') {
+            if candidates.len() == MAX_CHECKS {
+                return Err(EditRefused::invalid("DIVIDER_LIMIT"));
+            }
+            candidates.push(index);
+        }
+    }
+
+    for index in candidates {
+        let longer_search = PyStr::join(&lines[..index], "\n");
+        if !matches!(
+            replace_once_unicode(content, &longer_search, &PyStr::default()),
+            Err(error) if error.reason == Some("SEARCH_NOT_FOUND")
+        ) {
+            return Err(EditRefused::invalid("AMBIGUOUS_DIVIDER"));
+        }
+    }
+    Ok(())
+}
+
 // fleet_repo_patch.py: def apply_edits(files, edits, allowlist)
 pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[PyStr]) -> Result<V, EditRefused> {
+    apply_edits_detailed(files, edits, allowlist).map_err(EditRefused::reported)
+}
+
+fn apply_edits_detailed(files: &V, edits: &[Edit], allowlist: &[PyStr]) -> Result<V, EditRefused> {
     if edits.is_empty() {
         return Err(EditRefused::invalid("NO_EDITS"));
     }
@@ -712,7 +779,13 @@ pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[PyStr]) -> Result<V, 
         }
     }
     let mut out = V::Object(vec![]);
-    for (path, search, replace) in edits {
+    for Edit {
+        path,
+        search,
+        replace,
+        divider,
+    } in edits
+    {
         if !allowlist.contains(path) {
             return Err(EditRefused {
                 code: "ALLOWLIST_VIOLATION",
@@ -720,17 +793,19 @@ pub fn apply_edits(files: &V, edits: &[Edit], allowlist: &[PyStr]) -> Result<V, 
             });
         }
         let existing = current.get(path).and_then(V::as_pystr);
+        let replace = replace.universal_newlines();
         let updated = if search.is_empty() {
             if existing.is_some() {
                 return Err(EditRefused::invalid("EMPTY_SEARCH_EXISTING_FILE"));
             }
-            replace.universal_newlines()
+            replace
         } else {
-            replace_once_unicode(
-                existing.ok_or(EditRefused::invalid("SEARCH_NOT_FOUND"))?,
-                &search.universal_newlines(),
-                &replace.universal_newlines(),
-            )?
+            let existing = existing.ok_or(EditRefused::invalid("SEARCH_NOT_FOUND"))?;
+            let search = search.universal_newlines();
+            if let Some(divider) = divider {
+                check_divider(existing, &search, &replace, divider)?;
+            }
+            replace_once_unicode(existing, &search, &replace)?
         };
         current.set(path, V::string(&updated));
         out.set(
@@ -782,7 +857,7 @@ pub fn noop_edit_count(files: &V, edits: &[Edit], out: &V) -> usize {
     }
     edits
         .iter()
-        .filter(|(_, a, b)| normalize_edit_text(a) == normalize_edit_text(b))
+        .filter(|edit| normalize_edit_text(&edit.search) == normalize_edit_text(&edit.replace))
         .count()
 }
 
@@ -851,6 +926,8 @@ pub fn retry_note(reason: &str, paths: &[PyStr], noop: &[PyStr]) -> PyStr {
         }
         "EXAMPLE_COPY" => "Your previous reply copied the format example instead of editing the files. Never output the example itself.".into(),
         "OFF_ALLOWLIST" => "Your previous reply edited paths that are not allowed.".into(),
+        "AMBIGUOUS_DIVIDER" => "Use a narrower SEARCH that excludes the line of equals signs.".into(),
+        "DIVIDER_LIMIT" => "Split the replacement into smaller edits with fewer lines of equals signs per edit.".into(),
         _ => "Your previous reply contained no SEARCH/REPLACE blocks.".into()
     };
     let paths = PyStr::join(paths, ", ");
@@ -875,11 +952,11 @@ fn placeholder(value: &PyStr) -> bool {
 
 // fleet_repo_patch.py: def _misdirected(edits, allowlist)
 pub fn misdirected(edits: &[Edit], allowlist: &[PyStr]) -> Option<&'static str> {
-    if edits.is_empty() || edits.iter().any(|(path, _, _)| allowlist.contains(path)) {
+    if edits.is_empty() || edits.iter().any(|edit| allowlist.contains(&edit.path)) {
         return None;
     }
-    let copied = edits.iter().any(|(path, a, b)| {
-        let lower = path.to_lowercase();
+    let copied = edits.iter().any(|edit| {
+        let lower = edit.path.to_lowercase();
         [
             "path/to/file.md",
             "greeting.txt",
@@ -888,9 +965,9 @@ pub fn misdirected(edits: &[Edit], allowlist: &[PyStr]) -> Option<&'static str> 
         ]
         .iter()
         .any(|sample| lower == *sample)
-            || placeholder(path)
-            || placeholder(a)
-            || placeholder(b)
+            || placeholder(&edit.path)
+            || placeholder(&edit.search)
+            || placeholder(&edit.replace)
     });
     Some(if copied {
         "EXAMPLE_COPY"
@@ -1375,15 +1452,18 @@ fn attempt(
         }
         .into());
     }
-    let out = apply_edits(files, &edits, allowlist)?;
+    let out = apply_edits_detailed(files, &edits, allowlist)?;
     let count = noop_edit_count(files, &edits, &out);
-    for (_, search, replace) in &edits {
+    for Edit {
+        search, replace, ..
+    } in &edits
+    {
         if normalize_edit_text(search) == normalize_edit_text(replace) {
             noop.push(search.clone());
         }
     }
     if noop.is_empty() && count != 0 {
-        noop.extend(edits.iter().map(|(_, s, _)| s.clone()));
+        noop.extend(edits.iter().map(|edit| edit.search.clone()));
     }
     last.set("edits", number(edits.len()));
     last.set("noopEdits", number(count));
@@ -1508,11 +1588,15 @@ fn patch_chat(
         let excerpt = excerpt.map_or(V::Null, V::String);
         let waste = match &result {
             Err(error) => {
+                let error = error.reported();
                 last.set("error", error.reason.map_or(V::Null, V::string));
                 last.set("outputExcerpt", excerpt.clone());
-                error
-                    .reason
-                    .filter(|r| matches!(*r, "NO_EDITS" | "EXAMPLE_COPY" | "OFF_ALLOWLIST"))
+                error.reason.filter(|r| {
+                    matches!(
+                        *r,
+                        "NO_EDITS" | "EXAMPLE_COPY" | "OFF_ALLOWLIST" | "AMBIGUOUS_DIVIDER"
+                    )
+                })
             }
             Ok(_) => {
                 last.set("error", V::Null);
@@ -1537,7 +1621,12 @@ fn patch_chat(
             if paths.is_empty() {
                 paths.extend(request.files.iter().map(|(p, _)| p.clone()));
             }
-            messages.push(message("user", &retry_note(waste, &paths, &noop)));
+            let retry_reason = result
+                .as_ref()
+                .err()
+                .and_then(|e| e.reason)
+                .unwrap_or(waste);
+            messages.push(message("user", &retry_note(retry_reason, &paths, &noop)));
             continue;
         }
         let V::Object(items) = &mut result.map_err(|e| PatchError::Refused(e.code))? else {

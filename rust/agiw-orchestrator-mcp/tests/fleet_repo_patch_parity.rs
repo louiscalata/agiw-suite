@@ -95,6 +95,105 @@ fn compare(cases: &[V], actual: Vec<Vec<V>>) {
 }
 
 #[test]
+fn patch_regression_overlapping_substring_search_is_ambiguous() {
+    let error = patch::replace_once("x = grid[0][0][0]\n", "[0][0]", "[1][2]").unwrap_err();
+    assert_eq!(error.reason, Some("SEARCH_NOT_UNIQUE"));
+}
+
+#[test]
+fn patch_regression_markdown_divider_is_ambiguous_when_longer_search_matches() {
+    let allow = ["README.md".into()];
+    let files = V::object(vec![(
+        "README.md",
+        V::string("Install\n=======\nUse v1.\n"),
+    )]);
+    let text = V::string(concat!(
+        "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n",
+        "=======\nSetup\n=====\nUse v2.\n>>>>>>> REPLACE"
+    ));
+    let edits = patch::parse_edits(&text, &allow).unwrap();
+    let error = patch::apply_edits(&files, &edits, &allow).unwrap_err();
+    assert_eq!(error.reason, Some("AMBIGUOUS_DIVIDER"));
+}
+
+#[test]
+fn patch_regression_replacement_can_add_markdown_heading() {
+    let allow = ["README.md".into()];
+    let files = V::object(vec![("README.md", V::string("Install\n=====\nUse v1.\n"))]);
+    let text = V::string(
+        "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n=======\nMore\n>>>>>>> REPLACE",
+    );
+    let edits = patch::parse_edits(&text, &allow).unwrap();
+    assert_eq!(
+        patch::apply_edits(&files, &edits, &allow).unwrap(),
+        V::object(vec![(
+            "README.md",
+            V::string("Use v1.\n=======\nMore\n=====\nUse v1.\n")
+        )]),
+    );
+}
+
+#[test]
+fn patch_regression_replacement_divider_check_has_a_limit() {
+    let allow = ["a".into()];
+    let tail = "\n".repeat(128);
+    let files = V::object(vec![("a", V::string(format!("x\n{tail}")))]);
+    let parse = |count| {
+        let text = V::string(format!(
+            "a\n<<<<<<< SEARCH\nx\n=======\n{}>>>>>>> REPLACE",
+            "=====\n".repeat(count)
+        ));
+        patch::parse_edits(&text, &allow).unwrap()
+    };
+
+    assert_eq!(
+        patch::apply_edits(&files, &parse(16), &allow).unwrap(),
+        V::object(vec![(
+            "a",
+            V::string(format!("{}{tail}", "=====\n".repeat(16)))
+        )]),
+    );
+    for count in [17, 1024] {
+        assert!(matches!(
+            patch::apply_edits(&files, &parse(count), &allow),
+            Err(error) if error.reason == Some("AMBIGUOUS_DIVIDER")
+        ));
+    }
+}
+
+#[test]
+fn patch_regression_edit_equality_ignores_divider() {
+    let parse = |divider: &str| {
+        let text = V::string(format!(
+            "a\n<<<<<<< SEARCH\nx\n{divider}\ny\n>>>>>>> REPLACE"
+        ));
+        patch::parse_edits(&text, &["a".into()]).unwrap().remove(0)
+    };
+    let edit = parse("=====");
+    assert_eq!(edit, parse("======="));
+    assert_eq!(edit, patch::Edit::new("a".into(), "x".into(), "y".into()));
+    assert_ne!(edit, patch::Edit::new("b".into(), "x".into(), "y".into()));
+    assert_ne!(edit, patch::Edit::new("a".into(), "z".into(), "y".into()));
+}
+
+#[test]
+fn patch_regression_parsed_edit_can_be_cloned_and_compared() {
+    let allow = ["a".into()];
+    let text = V::string("a\n<<<<<<< SEARCH\nx\n=====\ny\n=======\nz\n>>>>>>> REPLACE");
+    let edits = patch::parse_edits(&text, &allow).unwrap();
+    let cloned = edits[0].clone();
+    assert_eq!(cloned, edits[0]);
+    assert_ne!(
+        cloned,
+        patch::Edit::new("a".into(), "x".into(), "other".into())
+    );
+
+    let files = V::object(vec![("a", V::string("x\n=====\ny\n"))]);
+    let error = patch::apply_edits(&files, &[cloned], &allow).unwrap_err();
+    assert_eq!(error.reason, Some("AMBIGUOUS_DIVIDER"));
+}
+
+#[test]
 // fleet_repo_patch.py: def parse_edits(text, allowlist=None)
 fn unicode_edit_markers() {
     let mut cases = vec![];
@@ -215,13 +314,19 @@ fn edit_blocks_and_replacements() {
         let input = V::string(&value);
         let files = V::object(vec![("a", V::string(&source))]);
         let result = V::object(vec![(&path, V::string(&replacement))]);
-        let edits = [(PyStr::from(&path), search.clone(), replacement.clone())];
+        let edits = [patch::Edit::new(
+            PyStr::from(&path),
+            search.clone(),
+            replacement.clone(),
+        )];
         let parsed = patch::parse_edits(&input, &allow)
             .map(|edits| {
                 V::Array(
                     edits
                         .into_iter()
-                        .map(|(p, a, b)| V::Array([p, a, b].map(V::String).into()))
+                        .map(|edit| {
+                            V::Array([edit.path, edit.search, edit.replace].map(V::String).into())
+                        })
                         .collect(),
                 )
             })
@@ -756,7 +861,11 @@ fn stored_reports_and_callbacks() {
     for (mode, fixed) in (0..count)
         .map(|i| (modes[i % modes.len()], false))
         .chain(modes.map(|mode| (mode, true)))
-        .chain([("surrogate", true)])
+        .chain([
+            ("surrogate", true),
+            ("divider", true),
+            ("divider_limit", true),
+        ])
     {
         let mut payload = spec("fix colour and license");
         if mode == "surrogate" {
@@ -779,6 +888,8 @@ fn stored_reports_and_callbacks() {
                 "plain\n".repeat(58)
             ),
             "ambiguous" => "old\nold\n".to_owned(),
+            "divider" => "old\n=======\nbody\n".to_owned(),
+            "divider_limit" => "old\n".to_owned(),
             _ => {
                 if fixed || l18::next(&mut seed).is_multiple_of(2) {
                     "old\r\n".into()
@@ -793,6 +904,12 @@ fn stored_reports_and_callbacks() {
             "delete" => r#"{"files":{"a":null}}"#.into(),
             "malformed" => "a\n<<<<<<< SEARCH\nbroken".into(),
             "missing" => "a\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
+            "divider" => "a\n<<<<<<< SEARCH\nold\n=======\nbody\n=======\nnew\n>>>>>>> REPLACE".into(),
+            "divider_limit" => format!(
+                "a\n<<<<<<< SEARCH\nold\n=======\n{}>>>>>>> REPLACE",
+                "=====\n".repeat(17)
+            )
+            .into(),
             "off" | "repeat" => "x\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
             "example" => "notes.md\n<<<<<<< SEARCH\nmissing\n=======\nnew\n>>>>>>> REPLACE".into(),
             "noop" | "empty" => "a\n<<<<<<< SEARCH\nold\n=======\nold\n>>>>>>> REPLACE".into(),
@@ -901,6 +1018,15 @@ fn stored_reports_and_callbacks() {
         )
         .unwrap();
         assert_eq!(tmp.read_dir().unwrap().count(), 0);
+        if mode == "divider_limit" {
+            assert_eq!(requests.len(), 2);
+            let V::Array(retry) = &requests[1] else {
+                panic!("retry request")
+            };
+            let body = retry[1].as_str().unwrap();
+            assert!(body.contains("Split the replacement into smaller edits"));
+            assert!(!body.contains("narrower SEARCH"));
+        }
         let id = result.get("report").unwrap().get("runId").unwrap().clone();
         let Some(V::String(path)) = result.get("reportPath") else {
             panic!("report path")
@@ -1541,7 +1667,7 @@ fn surrogate_edit_paths() {
         });
         path.push_codepoint(code);
         path.push('>');
-        let edits = [(path.clone(), "old".into(), "new".into())];
+        let edits = [patch::Edit::new(path.clone(), "old".into(), "new".into())];
         cases.push(V::Array(vec![
             V::string("misdirected"),
             V::Array(vec![V::Array(vec![

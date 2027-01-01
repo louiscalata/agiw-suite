@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import os
@@ -213,6 +214,65 @@ class EditFormatTests(unittest.TestCase):
             self.reason(files, "README.md\n<<<<<<< SEARCH\nsame\n=======\nnew\n>>>>>>> REPLACE\n", ["README.md"]),
             ("PATCH_OUTPUT_INVALID", "SEARCH_NOT_UNIQUE"),
         )
+
+    def test_overlapping_substring_search_is_ambiguous(self):
+        files = {"a.py": "x = grid[0][0][0]\n"}
+        text = "a.py\n<<<<<<< SEARCH\n[0][0]\n=======\n[1][2]\n>>>>>>> REPLACE"
+        self.assertEqual(self.reason(files, text, ["a.py"]), ("PATCH_OUTPUT_INVALID", "SEARCH_NOT_UNIQUE"))
+
+    def test_markdown_divider_is_ambiguous_when_longer_search_matches(self):
+        files = {"README.md": "Install\n=======\nUse v1.\n"}
+        text = "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n=======\nSetup\n=====\nUse v2.\n>>>>>>> REPLACE"
+        self.assertEqual(self.reason(files, text, ["README.md"]), ("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER"))
+        narrower = "README.md\n<<<<<<< SEARCH\nUse v1.\n=======\nUse v2.\n>>>>>>> REPLACE"
+        patcher = rp.chat_patcher("http://127.0.0.1:9/v1/chat/completions", "m", 1)
+        with mock.patch.object(rp, "_chat_reply", side_effect=[(text, "stop"), (narrower, "stop")]) as reply:
+            self.assertEqual(
+                patcher(files, "Update the README", ".", allowlist=["README.md"]),
+                {"README.md": "Install\n=======\nUse v2.\n"},
+            )
+        self.assertIn("Use a narrower SEARCH", str(reply.call_args))
+
+    def test_replacement_can_add_markdown_heading(self):
+        files = {"README.md": "Install\n=====\nUse v1.\n"}
+        text = "README.md\n<<<<<<< SEARCH\nInstall\n=======\nUse v1.\n=======\nMore\n>>>>>>> REPLACE"
+        self.assertEqual(
+            rp.apply_edits(files, rp.parse_edits(text), ["README.md"]),
+            {"README.md": "Use v1.\n=======\nMore\n=====\nUse v1.\n"},
+        )
+
+    def test_replacement_divider_check_has_a_limit(self):
+        files = {"a": "x\n" + "\n" * 128}
+        start = "a\n<<<<<<< SEARCH\nx\n=======\n"
+        end = ">>>>>>> REPLACE"
+        replacement = "=====\n" * 16
+        self.assertEqual(
+            rp.apply_edits(files, rp.parse_edits(start + replacement + end), ["a"]),
+            {"a": replacement + "\n" * 128},
+        )
+        for count in (17, 1024):
+            with self.subTest(count=count):
+                text = start + "=====\n" * count + end
+                self.assertEqual(self.reason(files, text, ["a"]), ("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER"))
+
+    def test_divider_limit_retry_asks_to_split_replacement(self):
+        text = "a\n<<<<<<< SEARCH\nx\n=======\n" + "=====\n" * 17 + ">>>>>>> REPLACE"
+        fixed = "a\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE"
+        patcher = rp.chat_patcher("http://127.0.0.1:9/v1/chat/completions", "m", 1)
+        with mock.patch.object(rp, "_chat_reply", side_effect=[(text, "stop"), (fixed, "stop")]) as reply:
+            self.assertEqual(patcher({"a": "x\n"}, "edit a", ".", allowlist=["a"]), {"a": "y\n"})
+        self.assertEqual(patcher.last["firstAttempt"]["error"], "AMBIGUOUS_DIVIDER")
+        reminder = reply.call_args.args[2]["messages"][-1]["content"]
+        self.assertIn("Split the replacement into smaller edits", reminder)
+        self.assertNotIn("narrower SEARCH", reminder)
+
+    def test_deepcopy_preserves_parsed_edit_and_divider_check(self):
+        text = "a\n<<<<<<< SEARCH\nx\n=====\ny\n=======\nz\n>>>>>>> REPLACE"
+        edits = copy.deepcopy(rp.parse_edits(text))
+        self.assertEqual(edits, [("a", "x", "y\n=======\nz")])
+        with self.assertRaises(rp.Refused) as ctx:
+            rp.apply_edits({"a": "x\n=====\ny\n"}, edits, ["a"])
+        self.assertEqual(ctx.exception.reason, "AMBIGUOUS_DIVIDER")
 
     def test_search_must_be_found(self):
         files = {"README.md": "hello\n"}

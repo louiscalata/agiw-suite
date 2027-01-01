@@ -653,9 +653,10 @@ _PATH_PREFIX = re.compile(r"^(?:file|path)\s*:\s*", re.I)
 class _EditRefused(Refused):
     """A refusal plus the machine reason recorded on the patch diagnostics."""
 
-    def __init__(self, code, reason):
+    def __init__(self, code, reason, *, retry_reason=None):
         super().__init__(code)
         self.reason = reason
+        self.retry_reason = retry_reason or reason
 
 
 def _refused(code, reason):
@@ -744,6 +745,18 @@ def _sole_allowlisted(allowlist):
     return paths[0] if len(paths) == 1 else None
 
 
+class _ParsedEdit(tuple):
+    """A parsed triple with the original divider available during matching."""
+
+    def __new__(cls, path, search, replace, divider):
+        edit = super().__new__(cls, (path, search, replace))
+        edit.divider = divider
+        return edit
+
+    def __getnewargs__(self):
+        return (*self, self.divider)
+
+
 def parse_edits(text, allowlist=None):
     """Parse SEARCH/REPLACE blocks into (path, search, replace) triples."""
     lines = _clean_edit_text(text).split("\n")
@@ -759,17 +772,17 @@ def parse_edits(text, allowlist=None):
             _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
         search = "\n".join(lines[position + 1 : divider])
         replace = "\n".join(lines[divider + 1 : end])
-        edits.append((_path_before(lines, position), search, replace))
+        edits.append((_path_before(lines, position), search, replace, lines[divider]))
         position = end + 1
     if not edits:
         _refused("PATCH_OUTPUT_INVALID", "NO_EDITS")
     resolved = []
-    for path, search, replace in edits:
+    for path, search, replace, divider in edits:
         if path is None:
             path = _sole_allowlisted(allowlist)
             if path is None:
                 _refused("PATCH_OUTPUT_INVALID", "MALFORMED_BLOCK")
-        resolved.append((path, search, replace))
+        resolved.append(_ParsedEdit(path, search, replace, divider))
     return resolved
 
 
@@ -812,14 +825,32 @@ def _replace_once(content, search, replace):
         _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_UNIQUE")
     if trimmed:
         return _replace_lines(lines, trimmed[0], len(needle), replace)
-    hits = content.count(search) if search.strip() else 0
-    if hits > 1:
-        _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_UNIQUE")
-    if hits == 1:
-        at = content.index(search)
+    at = content.find(search) if search.strip() else -1
+    if at != -1:
+        if content.find(search, at + 1) != -1:
+            _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_UNIQUE")
         return content[:at] + replace + content[at + len(search) :]
     _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_FOUND")
     return None
+
+
+def _check_divider(content, search, replace, divider):
+    max_checks = 16
+    lines = replace.split("\n")
+    candidates = []
+    for index, line in enumerate(lines):
+        if _DIVIDER_MARK.match(line):
+            if len(candidates) == max_checks:
+                raise _EditRefused("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER", retry_reason="DIVIDER_LIMIT")
+            candidates.append(index)
+    for index in candidates:
+        longer_search = "\n".join([search, divider, *lines[:index]])
+        try:
+            _replace_once(content, longer_search, "")
+        except _EditRefused as exc:
+            if exc.reason == "SEARCH_NOT_FOUND":
+                continue
+        _refused("PATCH_OUTPUT_INVALID", "AMBIGUOUS_DIVIDER")
 
 
 def apply_edits(files, edits, allowlist):
@@ -847,7 +878,10 @@ def apply_edits(files, edits, allowlist):
         if search:
             if existing is None:
                 _refused("PATCH_OUTPUT_INVALID", "SEARCH_NOT_FOUND")
-            updated = _replace_once(existing, _lf(search), _lf(replace))
+            search, replace = _lf(search), _lf(replace)
+            if isinstance(edit, _ParsedEdit):
+                _check_divider(existing, search, replace, edit.divider)
+            updated = _replace_once(existing, search, replace)
         else:
             if existing is not None:
                 _refused("PATCH_OUTPUT_INVALID", "EMPTY_SEARCH_EXISTING_FILE")
@@ -948,6 +982,8 @@ _RETRY_NOTES = {
         "Your previous reply copied the format example instead of editing the files. Never output the example itself."
     ),
     "OFF_ALLOWLIST": "Your previous reply edited paths that are not allowed.",
+    "AMBIGUOUS_DIVIDER": "Use a narrower SEARCH that excludes the line of equals signs.",
+    "DIVIDER_LIMIT": "Split the replacement into smaller edits with fewer lines of equals signs per edit.",
 }
 
 _RETRY_REMINDER = (
@@ -1359,7 +1395,7 @@ def chat_patcher(model_endpoint, model, timeout, *, max_tokens=None, disable_thi
         ]
         result = attempt(messages)
         waste = None
-        if isinstance(result, _EditRefused) and result.reason in ("NO_EDITS", "EXAMPLE_COPY", "OFF_ALLOWLIST"):
+        if isinstance(result, _EditRefused) and result.reason in _RETRY_NOTES:
             waste = result.reason
         elif not isinstance(result, Refused) and last["edits"] > 0 and last["noopEdits"] == last["edits"]:
             waste = "NOOP_EDITS"
@@ -1372,7 +1408,8 @@ def chat_patcher(model_endpoint, model, timeout, *, max_tokens=None, disable_thi
                 "outputChars": last["outputChars"],
                 "outputExcerpt": first_excerpt,
             }
-            reminder = _retry_note(waste, list(allowlist or files.keys()), noop_searches)
+            retry_reason = result.retry_reason if isinstance(result, _EditRefused) else waste
+            reminder = _retry_note(retry_reason, list(allowlist or files.keys()), noop_searches)
             result = attempt(messages + [{"role": "user", "content": reminder}])
         if isinstance(result, Refused):
             raise result
