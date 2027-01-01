@@ -488,106 +488,66 @@ def _parent_mode_ok(info: os.stat_result) -> bool:
     return info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
 
 
-def _join_link(current: Path, target: str) -> Path | None:
-    """Join a symlink target without collapsing .. through a missing component."""
-    path = Path(target) if os.path.isabs(target) else current.parent
-    parts = Path(target).parts
-    if os.path.isabs(target):
-        path = Path(parts[0])
-        parts = parts[1:]
-    for part in parts:
+def _trusted_node(candidate: Path, follow: bool) -> Path | None:
+    raw_parts = candidate.parts if candidate.is_absolute() else Path(os.getcwd()).parts + candidate.parts
+    if not raw_parts:
+        return None
+    cur = Path("/")
+    try:
+        root_info = cur.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISDIR(root_info.st_mode) or not _trusted_uid(root_info.st_uid) or not _parent_mode_ok(root_info):
+        return None
+    pending = list(reversed(raw_parts[1:]))
+    links = 0
+    followed = False
+    while pending:
+        part = pending.pop()
         if part in ("", "."):
             continue
         if part == "..":
-            try:
-                path.lstat()
-            except OSError:
-                return None
-            path = path.parent
+            cur = cur.parent
             continue
-        path = path / part
-    return path
-
-
-def _parents_ok(path: Path) -> bool:
-    done: set[str] = set()
-    visiting: set[str] = set()
-    steps = [0]
-    limit = _NODE_LINK_LIMIT * 4
-
-    def walk(current: Path) -> bool:
-        key = str(current)
-        if key in done:
-            return True
-        if key in visiting:
-            return False
-        steps[0] += 1
-        if steps[0] > limit:
-            return False
-        visiting.add(key)
+        is_final = not pending
+        nxt = cur / part
         try:
-            info = current.lstat()
+            info = nxt.lstat()
         except OSError:
-            return False
+            return None
         if stat.S_ISLNK(info.st_mode):
+            if is_final and not follow:
+                return None
             if not _trusted_uid(info.st_uid):
-                return False
-            try:
-                target = os.readlink(current)
-            except OSError:
-                return False
-            nxt = _join_link(current, target)
-            if nxt is None or not walk(nxt) or not walk(current.parent):
-                return False
-        elif not stat.S_ISDIR(info.st_mode) or not _trusted_uid(info.st_uid) or not _parent_mode_ok(info):
-            return False
-        elif current != current.parent and not walk(current.parent):
-            return False
-        visiting.remove(key)
-        done.add(key)
-        return True
-
-    return walk(Path(os.path.abspath(path)).parent)
-
-
-def _trusted_node(candidate: Path, follow: bool) -> Path | None:
-    current = Path(os.path.abspath(candidate))
-    seen: set[tuple[int, int]] = set()
-    followed = False
-    for _ in range(_NODE_LINK_LIMIT):
-        if not _parents_ok(current):
-            return None
-        try:
-            info = current.lstat()
-        except OSError:
-            return None
-        if stat.S_ISLNK(info.st_mode):
-            if not follow or not _trusted_uid(info.st_uid):
                 return None
-            ident = (info.st_dev, info.st_ino)
-            if ident in seen:
+            links += 1
+            if links > _NODE_LINK_LIMIT:
                 return None
-            seen.add(ident)
-            followed = True
+            if is_final:
+                followed = True
             try:
-                target = os.readlink(current)
+                target = os.readlink(nxt)
             except OSError:
                 return None
-            nxt = _join_link(current, target)
-            if nxt is None:
+            if not target or (is_final and target.endswith("/")):
                 return None
-            current = nxt
+            tparts = Path(target).parts
+            if os.path.isabs(target):
+                cur = Path("/")
+                pending.extend(reversed(tparts[1:]))
+            else:
+                pending.extend(reversed(tparts))
+            continue
+        if not is_final:
+            if not stat.S_ISDIR(info.st_mode) or not _trusted_uid(info.st_uid) or not _parent_mode_ok(info):
+                return None
+            cur = nxt
             continue
         if not _node_file_ok(info):
             return None
-        if followed:
-            if not os.access(current, os.X_OK):
-                return None
-            try:
-                return Path(os.path.realpath(current))
-            except OSError:
-                return None
-        return candidate
+        if followed and not os.access(nxt, os.X_OK):
+            return None
+        return nxt if followed or ".." in candidate.parts else candidate
     return None
 
 

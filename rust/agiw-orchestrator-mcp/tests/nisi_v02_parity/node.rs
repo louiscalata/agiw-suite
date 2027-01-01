@@ -28,6 +28,8 @@ for file in (real, fallback):
 (root / "broken").symlink_to("missing/../real")
 (root / "loop").symlink_to("loop")
 (root / "directory").symlink_to(".")
+(root / "shared" / "sub").mkdir(parents=True, mode=0o700)
+(root / "up").symlink_to("shared/sub")
 lstat = Path.lstat
 for line in sys.stdin:
     case, paths, mode, owner, denied = json.loads(line)
@@ -68,6 +70,7 @@ fn node_symlinks_match_python() {
         ("skip denied", "node fallback", 0o755, "", true),
         ("strict resolution", "broken fallback", 0o755, "", false),
         ("intermediate owner", "chain", 0o755, "node", false),
+        ("up from a link", "up/../node", 0o755, "shared", false),
     ] {
         let reply = oracle.ask(&Value::Array(vec![
             s(case),
@@ -98,6 +101,9 @@ fn node_symlinks_match_python() {
             Err(error) => vec![s(error.code), s(error.message)],
         };
         assert_eq!(actual, array(&array(&reply)[1]), "{case}");
+        if case == "up from a link" {
+            assert_eq!(text(&actual[1]), "NODE_UNAVAILABLE", "{case}");
+        }
     }
 }
 
@@ -171,7 +177,7 @@ for line in sys.stdin:
 }
 
 #[test]
-// nisi_v02.py: def _parents_ok(path)
+// nisi_v02.py: def _trusted_node(candidate, follow)
 fn node_opt_link_holder_directory_matches_python() {
     let mut oracle = Oracle::new(
         r#"

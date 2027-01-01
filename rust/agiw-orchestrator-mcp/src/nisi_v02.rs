@@ -13,12 +13,12 @@ use crate::process::BoundedChild;
 use crate::sha256::hexdigest;
 use crate::telemetry_live::{read_pipe, PipeProgress};
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use Value::{Array, Bool, Float, Integer, Null, Object};
@@ -697,108 +697,9 @@ pub fn node_binary(candidate: Option<&Path>) -> Outcome<PathBuf> {
 
 const NODE_LINK_LIMIT: usize = 40;
 
-// nisi_v02.py: def _join_link(current, target)
-fn join_link(current: &Path, target: &Path) -> Option<PathBuf> {
-    let mut path = if target.is_absolute() {
-        PathBuf::from("/")
-    } else {
-        current.parent()?.to_path_buf()
-    };
-    for part in target.components() {
-        match part {
-            std::path::Component::Prefix(_) | std::path::Component::RootDir => {}
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                path.symlink_metadata().ok()?;
-                path = path.parent()?.to_path_buf();
-            }
-            std::path::Component::Normal(name) => path.push(name),
-        }
-    }
-    Some(path)
-}
-
 // nisi_v02.py: def _parent_mode_ok(info)
 fn parent_mode_ok(info: &Metadata) -> bool {
     info.mode() & 0o002 == 0 || (info.uid() == 0 && info.mode() & 0o1000 != 0)
-}
-
-// nisi_v02.py: def _parents_ok(path)
-fn parents_ok(path: &Path, owner: &impl Fn(&Path, &Metadata) -> u32) -> bool {
-    let Ok(current) = posix_path::absolute_path(path) else {
-        return false;
-    };
-    let Some(parent) = current.parent() else {
-        return false;
-    };
-    let mut done = HashSet::new();
-    let mut visiting = HashSet::new();
-    let mut steps = 0;
-    walk_parent(
-        parent,
-        owner,
-        &mut done,
-        &mut visiting,
-        &mut steps,
-        NODE_LINK_LIMIT * 4,
-    )
-}
-
-fn walk_parent(
-    current: &Path,
-    owner: &impl Fn(&Path, &Metadata) -> u32,
-    done: &mut HashSet<PathBuf>,
-    visiting: &mut HashSet<PathBuf>,
-    steps: &mut usize,
-    limit: usize,
-) -> bool {
-    if done.contains(current) {
-        return true;
-    }
-    if !visiting.insert(current.to_path_buf()) {
-        return false;
-    }
-    *steps += 1;
-    if *steps > limit {
-        return false;
-    }
-    let Ok(info) = current.symlink_metadata() else {
-        return false;
-    };
-    let uid = owner(current, &info);
-    let ok = if info.is_symlink() {
-        if uid != 0 && uid != agiw_posix_sys::getuid() {
-            false
-        } else if let Ok(target) = fs::read_link(current) {
-            match join_link(current, &target) {
-                Some(next) => {
-                    walk_parent(&next, owner, done, visiting, steps, limit)
-                        && current.parent().is_some_and(|holder| {
-                            walk_parent(holder, owner, done, visiting, steps, limit)
-                        })
-                }
-                None => false,
-            }
-        } else {
-            false
-        }
-    } else if !info.is_dir()
-        || (uid != 0 && uid != agiw_posix_sys::getuid())
-        || !parent_mode_ok(&info)
-    {
-        false
-    } else if current.parent().is_none() || current.parent() == Some(current) {
-        true
-    } else {
-        current
-            .parent()
-            .is_some_and(|parent| walk_parent(parent, owner, done, visiting, steps, limit))
-    };
-    visiting.remove(current);
-    if ok {
-        done.insert(current.to_path_buf());
-    }
-    ok
 }
 
 // nisi_v02.py: def _trusted_node(candidate, follow)
@@ -812,44 +713,77 @@ fn trusted_node(
         let uid = owner(path, info);
         uid == 0 || uid == agiw_posix_sys::getuid()
     };
+    let folder_ok =
+        |path: &Path, info: &Metadata| info.is_dir() && trusted(path, info) && parent_mode_ok(info);
     let file_ok = |path: &Path, info: &Metadata| {
         info.is_file()
             && trusted(path, info)
             && info.mode() & 0o022 == 0
             && info.mode() & 0o111 != 0
     };
-    let mut current = posix_path::absolute_path(candidate).ok()?;
-    let mut seen = HashSet::new();
+    let full = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(candidate)
+    };
+    let mut current = PathBuf::from("/");
+    if !folder_ok(&current, &current.symlink_metadata().ok()?) {
+        return None;
+    }
+    let mut pending = parts_last_first(&full);
+    let mut links = 0;
     let mut followed = false;
-    for _ in 0..NODE_LINK_LIMIT {
-        if !parents_ok(&current, owner) {
-            return None;
-        }
-        let info = current.symlink_metadata().ok()?;
-        if info.is_symlink() {
-            if !follow || !trusted(&current, &info) {
-                return None;
-            }
-            if !seen.insert((info.dev(), info.ino())) {
-                return None;
-            }
-            followed = true;
-            let target = fs::read_link(&current).ok()?;
-            current = join_link(&current, &target)?;
+    while let Some(part) = pending.pop() {
+        if part == ".." {
+            current.pop();
             continue;
         }
-        if !file_ok(&current, &info) {
-            return None;
-        }
-        if followed {
-            if !executable(&current) {
+        let next = current.join(&part);
+        let last = pending.is_empty();
+        let info = next.symlink_metadata().ok()?;
+        if info.is_symlink() {
+            links += 1;
+            if (last && !follow) || !trusted(&next, &info) || links > NODE_LINK_LIMIT {
                 return None;
             }
-            return current.canonicalize().ok();
+            followed |= last;
+            let target = fs::read_link(&next).ok()?;
+            let raw = target.as_os_str().as_bytes();
+            if raw.is_empty() || (last && raw.ends_with(b"/")) {
+                return None;
+            }
+            if target.is_absolute() {
+                current = PathBuf::from("/");
+            }
+            pending.extend(parts_last_first(&target));
+            continue;
         }
-        return Some(candidate.to_path_buf());
+        if !last {
+            if !folder_ok(&next, &info) {
+                return None;
+            }
+            current = next;
+            continue;
+        }
+        if !file_ok(&next, &info) || (followed && !executable(&next)) {
+            return None;
+        }
+        let rewritten = candidate.components().any(|c| c == Component::ParentDir);
+        return Some(if followed || rewritten {
+            next
+        } else {
+            candidate.to_path_buf()
+        });
     }
     None
+}
+
+fn parts_last_first(path: &Path) -> Vec<OsString> {
+    path.components()
+        .rev()
+        .filter(|c| matches!(c, Component::Normal(_) | Component::ParentDir))
+        .map(|c| c.as_os_str().to_os_string())
+        .collect()
 }
 
 // nisi_v02.py: def _node_binary(override)
