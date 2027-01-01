@@ -88,6 +88,29 @@ fn expire_model(row: &mut Value) {
     row.set("loadedInstanceIds", Null);
 }
 
+fn withdraw_route(data: &mut Value) -> Outcome<()> {
+    for component in rows_mut(data, "components") {
+        record(component)?;
+        if string(component, "id") == Some("nisi")
+            && matches!(string(component, "state"), Some("ready" | "partial"))
+        {
+            update(
+                component,
+                [
+                    ("state", s("unknown")),
+                    (
+                        "detail",
+                        s("Current model inventory is incomplete; route readiness unknown"),
+                    ),
+                    ("authorModel", Null),
+                    ("reviewerModel", Null),
+                ],
+            );
+        }
+    }
+    Ok(())
+}
+
 // server.py: def _read_locked(self)
 pub(crate) fn expire_models(data: &mut Value, now: f64, elapsed: f64) -> Outcome<()> {
     let full = data.get("fullSampledAt").or_else(|| data.get("sampledAt"));
@@ -95,6 +118,7 @@ pub(crate) fn expire_models(data: &mut Value, now: f64, elapsed: f64) -> Outcome
         || number(full).is_none_or(|at| !at.is_finite() || now - at > FULL_SAMPLE_MAX_AGE);
     let liveness = get(data, "liveness").clone();
     let mut activity_expired = expired;
+    let mut models_expired = expired;
     for key in ["models", "localInstanceObservations"] {
         for row in rows_mut(data, key) {
             if (expired && string(row, "host") == Some("mac"))
@@ -102,11 +126,15 @@ pub(crate) fn expire_models(data: &mut Value, now: f64, elapsed: f64) -> Outcome
             {
                 expire_model(row);
                 activity_expired = true;
+                models_expired |= key == "models";
             }
         }
     }
     if activity_expired {
         data.set("activityKnown", Bool(false));
+    }
+    if models_expired {
+        withdraw_route(data)?;
     }
     Ok(())
 }
@@ -275,25 +303,7 @@ fn counts(data: &mut Value, status: &Value) -> Outcome<(Value, Value)> {
         if let Some(components) = data.get("components") {
             records(components)?;
         }
-        for component in rows_mut(data, "components") {
-            record(component)?;
-            if string(component, "id") == Some("nisi")
-                && matches!(string(component, "state"), Some("ready" | "partial"))
-            {
-                update(
-                    component,
-                    [
-                        ("state", s("unknown")),
-                        (
-                            "detail",
-                            s("Current model inventory is incomplete; route readiness unknown"),
-                        ),
-                        ("authorModel", Null),
-                        ("reviewerModel", Null),
-                    ],
-                );
-            }
-        }
+        withdraw_route(data)?;
     }
     Ok((active, loaded))
 }
@@ -611,5 +621,33 @@ impl SnapshotStore {
             return Ok((None, last_sequence));
         }
         Ok((self.read_locked(&state, max_edges)?, state.sequence))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_inventory_withdraws_route_readiness() {
+        let mut data = Value::object(vec![
+            ("sampledAt", Float(100.0)),
+            ("liveness", host_liveness(&[]).unwrap()),
+            ("models", Array(vec![])),
+            (
+                "components",
+                Array(vec![Value::object(vec![
+                    ("id", s("nisi")),
+                    ("state", s("ready")),
+                    ("authorModel", s("m1")),
+                    ("reviewerModel", s("m1")),
+                ])]),
+            ),
+        ]);
+        expire_models(&mut data, 160.0, 60.0).unwrap();
+        let route = &list(&data, "components")[0];
+        assert_eq!(string(route, "state"), Some("unknown"));
+        assert_eq!(route.get("authorModel"), Some(&Null));
+        assert_eq!(route.get("reviewerModel"), Some(&Null));
     }
 }

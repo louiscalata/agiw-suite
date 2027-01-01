@@ -156,6 +156,31 @@ class StoreTest(unittest.TestCase):
         with patch("server.time.time", return_value=104):
             self.assertFalse(store.read()["activityKnown"])
 
+    def test_expired_inventory_withdraws_route_readiness(self):
+        now = time.time()
+        data = snapshot(sampled=now)
+        data["sources"].append({"id": "lmstudio-api", "state": "live"})
+        data["components"] = [{"id": "nisi", "state": "ready", "authorModel": "model-a", "reviewerModel": "model-a"}]
+        store = SnapshotStore()
+        store.publish(data)
+        with patch("server.time.time", return_value=now):
+            self.assertEqual(store.read()["components"][0]["state"], "ready")
+        with patch("server.time.time", return_value=now + 60):
+            row = store.read()["components"][0]
+        self.assertEqual((row["state"], row["authorModel"], row["reviewerModel"]), ("unknown", None, None))
+        self.assertEqual(store.snapshot["components"][0]["state"], "ready")
+
+    def test_one_stale_row_does_not_withdraw_live_mac_rows(self):
+        now = time.time()
+        data = snapshot(sampled=now)
+        data["models"].insert(0, dict(data["models"][0], id="model-b", host="pc", ageSeconds=3600))
+        store = SnapshotStore()
+        store.publish(data)
+        with patch("server.time.time", return_value=now):
+            rows = {row["id"]: row for row in store.read()["models"]}
+        self.assertEqual(rows["model-b"]["state"], "unknown")
+        self.assertEqual((rows["model-a"]["state"], rows["model-a"]["loaded"]), ("idle", True))
+
     def test_separate_instance_expires_with_inventory(self):
         data = snapshot(sampled=100)
         data["localInstanceObservations"] = [dict(data["models"][0], modelKey="other")]
