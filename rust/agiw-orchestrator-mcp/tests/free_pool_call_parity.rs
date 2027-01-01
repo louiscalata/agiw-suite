@@ -570,7 +570,7 @@ fn fixture(tmp: &Temp, index: usize, op: &str, args: &[&str]) -> Json {
         ),
     ])
 }
-const REPLIES: [&str; 10] = [
+const REPLIES: [&str; 11] = [
     r#"{"usage":{"total_tokens":42,"input_tokens":6,"output_tokens":36},"id":"resp","model":"a-2024-01-01","billing":{"payer":"openai"},"output":[{"content":[{"type":"output_text","text":"result"}]}]}"#,
     r#"{"model":"a","billing":{"payer":"developer"}}"#,
     r#"{"model":"a","billing":{"payer":"openai"}}"#,
@@ -581,6 +581,7 @@ const REPLIES: [&str; 10] = [
     r#"{"error":{"code":"insufficient_quota"}}"#,
     r#"{"error":{"message":"credit limit"}}"#,
     "not-json",
+    r#"{"model":"a","billing":{"payer":"openai","notes":["lin_api_example"]}}"#,
 ];
 
 // free_pool_call.py: def worst_cost(cfg, key, est_in, max_out)
@@ -882,6 +883,16 @@ fn null_usage_does_not_retire_a_reservation() {
     .unwrap();
     let (used, _) = f::usage_today(&cfg, &machine, DAY).unwrap();
     assert_eq!(used, Json::object(vec![]));
+    fs::write(
+        tmp.0.join(f::LEDGER_NAME),
+        concat!(
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"reservation\",\"reservation_id\":\"r\",\"est_tokens\":95,\"model\":\"a\",\"group\":\"official_1M\"}\n",
+            "{\"utc_day\":\"2024-01-01\",\"kind\":\"usage\",\"reservation_id\":\"r\",\"total_tokens\":null,\"model\":\"a\",\"group\":\"official_1M\",\"payer\":\"developer\"}\n"
+        ),
+    )
+    .unwrap();
+    let (_, billed) = f::usage_today(&cfg, &machine, DAY).unwrap();
+    assert_eq!(at(&billed, "official_1M"), &Json::Array(vec![s("a")]));
     assert_eq!(oracle(SCRIPT, &[case]), [usage(&cfg, &machine)]);
 }
 

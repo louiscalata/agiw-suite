@@ -197,6 +197,8 @@ def _drop_secret(value):
         return None
     if isinstance(value, dict):
         return {key: _drop_secret(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_drop_secret(item) for item in value]
     return value
 
 
@@ -419,7 +421,7 @@ def ledger_paths(machine):
 def usage_today(cfg, machine, day=None):
     """Return ({group: tokens}, {group: [billed model ids]}) for this machine's UTC day."""
     day = day or utc_day()
-    best, finished, reserved, rows = {}, set(), set(), []
+    best, finished, reserved, rows, uncounted = {}, set(), set(), [], []
     for path in dict.fromkeys(ledger_paths(machine)):
         for row in _read_rows(path, day):
             if _row_day(row) != day:
@@ -431,6 +433,7 @@ def usage_today(cfg, machine, day=None):
         if row.get("kind") == "usage" and not _row_has_tokens(row):
             if row.get("reservation_id") not in reserved:
                 raise Refused("BUDGET_UNAVAILABLE", EXIT_BUDGET)
+            uncounted.append(row)
             continue
         if row.get("kind") != "reservation" and row.get("reservation_id"):
             finished.add(row["reservation_id"])
@@ -444,13 +447,27 @@ def usage_today(cfg, machine, day=None):
     for rid, row in best.items():
         if rid.startswith("reservation:") and row.get("reservation_id") in finished:
             continue
-        model = row.get("resolved") or row.get("model") or row.get("bucket") or ""
-        group = normalize_group(cfg, row.get("group") or classify_group(cfg, model))
-        for name in _pools(cfg, group):
+        model, pools = _row_pools(cfg, row)
+        for name in pools:
             totals[name] = totals.get(name, 0) + _row_tokens(row)
             if row.get("payer") == "developer":
                 billed.setdefault(name, []).append(model_base(model))
+    _mark_billed(cfg, billed, uncounted)
     return totals, billed
+
+
+def _row_pools(cfg, row):
+    """Return (model, the pools this ledger row counts toward)."""
+    model = row.get("resolved") or row.get("model") or row.get("bucket") or ""
+    return model, _pools(cfg, normalize_group(cfg, row.get("group") or classify_group(cfg, model)))
+
+
+def _mark_billed(cfg, billed, rows):
+    """Record developer-billed rows that carry no token count."""
+    for row in (row for row in rows if row.get("payer") == "developer"):
+        model, pools = _row_pools(cfg, row)
+        for name in pools:
+            billed.setdefault(name, []).append(model_base(model))
 
 
 def _pools(cfg, group):
