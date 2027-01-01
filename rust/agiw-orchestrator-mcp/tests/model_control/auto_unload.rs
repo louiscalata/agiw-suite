@@ -88,10 +88,20 @@ fn check(mode: &str, action: &str, expected_call: &str) -> io::Result<()> {
     let temp = Temp::new();
     let home = &temp.0;
     let calls = home.join("calls");
-    let automatic = mode != "explicit";
     let mut case = fixture(action, "cli_fixture", "publisher/model");
     let durable = mode.starts_with("durable_");
     let mode = mode.strip_prefix("durable_").unwrap_or(mode);
+    let automatic = !matches!(mode, "explicit" | "busy");
+    if mode == "busy" {
+        let mut during = get(&case, "during").clone();
+        let Value::Array(rows) = get(&during, "models") else {
+            unreachable!()
+        };
+        let mut rows = rows.clone();
+        rows[0].set("state", s("busy"));
+        during.set("models", Value::Array(rows));
+        case.set("during", during);
+    }
     case.set("durable", Value::Bool(durable));
     case.set("inherited", inherited.map_or(Value::Null, s));
     cli::install_mock(
@@ -156,7 +166,7 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
         }
     }
     match mode {
-        "closed" | "unreadable" | "follow" => {
+        "closed" | "unreadable" | "follow" | "busy" => {
             assert_eq!(get(&result, "status"), &s("failed"));
             assert_eq!(get(&result, "settlement"), &s("not-started"));
         }
@@ -199,11 +209,11 @@ fn run_control(home: &Path, case: &Value, probes: Arc<AtomicUsize>) -> io::Resul
             }
         }
     });
-    let before = get(case, "before");
+    let before = get(case, "before").clone();
     let after = get(case, "after").clone();
     let during = get(case, "during").clone();
     let store = Arc::new(SnapshotStore::with_clock(|| 100.0));
-    store.publish(before, false).map_err(debug_error)?;
+    store.publish(&before, false).map_err(debug_error)?;
     let mut config = handler::Options::new(home);
     config.home = Some(home.to_owned());
     let mut server = handler::Handler::new(0, store, config);
@@ -217,10 +227,11 @@ fn run_control(home: &Path, case: &Value, probes: Arc<AtomicUsize>) -> io::Resul
     };
     let mut options = Options::new(
         move || {
-            Ok(if reads.fetch_add(1, Ordering::Relaxed) < checks {
-                during.clone()
-            } else {
-                after.clone()
+            let read = reads.fetch_add(1, Ordering::Relaxed);
+            Ok(match read {
+                0 if !automatic => before.clone(),
+                i if i < checks => during.clone(),
+                _ => after.clone(),
             })
         },
         Runner::Cli(cli),
@@ -326,6 +337,54 @@ fn durable_unreadable() -> io::Result<()> {
 // model_control.py: ModelControl.request and ModelControl._work
 fn durable_refusal_admits_following_operation() -> io::Result<()> {
     check("durable_follow", "unload", "unload publisher/model|unset\n")
+}
+
+#[test]
+// model_control.py: ModelControl._work
+fn durable_worker_busy_refusal_survives_restart() -> io::Result<()> {
+    check("durable_busy", "unload", "")
+}
+
+#[test]
+fn durable_worker_identity_refusal_survives_restart() -> io::Result<()> {
+    let temp = Temp::new();
+    let path = temp.0.join("rust-journal");
+    let journal = DurableModelJournal::new(&path).map_err(debug_error)?;
+    journal.provision_new().map_err(debug_error)?;
+    let model = "publisher/model";
+    let case = fixture("unload", "identity", model);
+    let trace = Trace::default();
+    for generation in [1, 2] {
+        let before = get(&case, "before").clone();
+        let during = get(&case, "during").clone();
+        let reads = AtomicUsize::new(0);
+        let mut options = Options::new(
+            move || {
+                let snapshot = if reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                    &before
+                } else {
+                    &during
+                };
+                Ok(snapshot.clone())
+            },
+            runner("identity", &temp.0, trace.clone()),
+        );
+        options.now = Box::new(|| 100.0);
+        options.journal_path = Some(path.clone());
+        let control = ModelControl::new(options).map_err(debug_error)?;
+        control
+            .request(&s("unload"), &s(model), None, None)
+            .map_err(debug_error)?;
+        assert!(control.join(&Value::integer(3), None).map_err(debug_error)?);
+        assert!(trace.lock().unwrap().is_empty());
+        let state = control.read();
+        assert_eq!(get(&state, "status"), &s("failed"));
+        assert!(text(get(&state, "message")).contains("Selected model identity changed"));
+        let record = journal.read().map_err(debug_error)?;
+        assert_eq!(get(&record, "phase"), &s("not-started"));
+        assert_eq!(get(&record, "generation"), &Value::integer(generation));
+    }
+    Ok(())
 }
 
 #[test]

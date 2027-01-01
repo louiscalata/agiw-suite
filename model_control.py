@@ -821,8 +821,15 @@ class ModelControl:
                 operation.check()
                 # The sampler could have advanced while the request thread started.
                 snapshot = self.store.read()
-                current = _target(snapshot, action, model_id)
+                try:
+                    current = _target(snapshot, action, model_id)
+                except ControlError:
+                    if action == "unload":
+                        operation.unload_refused = True
+                    raise
                 if current["modelKey"] != model_key:
+                    if action == "unload":
+                        operation.unload_refused = True
                     raise ControlError(409, "Selected model identity changed before the action started.")
                 if action == "load":  # memory may have changed since the request; check it again
                     _memory_gate(snapshot, current, self.memory_config)

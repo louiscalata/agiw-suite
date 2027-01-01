@@ -248,6 +248,34 @@ class DurableJournalTests(unittest.TestCase):
         with self.assertRaises(ControlError):
             restarted.request("unload", MODEL)
 
+    def test_worker_busy_refusal_releases_durable_admission_after_restart(self):
+        busy = inventory()
+        busy["models"][0]["state"] = "busy"
+        self.check_worker_refusal_after_restart(busy, "Selected model is busy")
+
+    def test_worker_identity_refusal_releases_durable_admission_after_restart(self):
+        changed = inventory()
+        changed["models"][0]["modelKey"] = "publisher/other"
+        self.check_worker_refusal_after_restart(changed, "Selected model identity changed")
+
+    def check_worker_refusal_after_restart(self, during, message):
+        self.provision()
+        store = Store()
+        calls = []
+        for generation in (1, 2):
+            control = ModelControl(store, runner=lambda *args: calls.append(args), journal_path=self.path)
+            with patch.object(store, "read", side_effect=[inventory(), during]):
+                control.request("unload", MODEL)
+                self.assertTrue(control.join(3))
+            state = control.read()
+            self.assertEqual(calls, [])
+            self.assertEqual(state["status"], "failed")
+            self.assertIn(message, state["message"])
+            self.assertEqual(state["settlement"], "not-started")
+            saved = self.journal.read()
+            self.assertEqual(saved["phase"], "not-started")
+            self.assertEqual(saved["generation"], generation)
+
     def test_restart_requires_cleanup_and_a_new_exact_positive_observation(self):
         begun = self.pending(cleanup=True)
         store = Store(inventory(loaded=True))

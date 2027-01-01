@@ -741,8 +741,16 @@ impl ModelControl {
             &s(action),
             &s(&op.model_id),
             (self.options.now)(),
-        )?;
+        )
+        .inspect_err(|error| {
+            if action == "unload" && error.status.is_some() {
+                op.unload_refused.store(true, Ordering::Release);
+            }
+        })?;
         if text(get(current, "modelKey")) != op.model_key {
+            if action == "unload" {
+                op.unload_refused.store(true, Ordering::Release);
+            }
             return Err(ControlError::new(
                 409,
                 "Selected model identity changed before the action started.",
