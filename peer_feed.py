@@ -144,6 +144,7 @@ def _summary(doc: dict, via: str, now: float, platform: str = "windows") -> dict
     valid_models = [row for row in seen.values() if row is not None]
     complete = (
         doc.get("modelsComplete", doc.get("kind") == "agiw-peer") is True
+        and doc.get("loadedListComplete", True) is True
         and not ids.collision
         and isinstance(raw_models, list)
         and len(raw_models) <= peer_link.MAX_MODELS
