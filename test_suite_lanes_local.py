@@ -189,7 +189,8 @@ class LocalLaneTests(unittest.TestCase):
             ({"macpro": {"up": True}, "winpc": {"coherent": "false", "gen_tok_s": 42}}, 200, "up"),
         ):
             with self.subTest(payload=payload, status=status):
-                def fetch(url):
+
+                def fetch(url, payload=payload, status=status):
                     return (payload, status) if url.endswith("/stats") else (None, 501)
 
                 with mock.patch.object(local, "_get", side_effect=fetch):

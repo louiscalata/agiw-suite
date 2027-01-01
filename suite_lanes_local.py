@@ -335,9 +335,7 @@ def collect_local_lanes(now, config):
                 "macpro-router",
                 now,
                 "unknown" if mac_error else "up",
-                "router active; macpro backend observed"
-                if mac
-                else mac_error or "router active; no macpro backend",
+                "router active; macpro backend observed" if mac else mac_error or "router active; no macpro backend",
                 metrics=mac,
             )
         )
