@@ -2,7 +2,7 @@ use super::*;
 use agiw_orchestrator_mcp::{
     eci_fast_check::values::subset,
     online_code_repair::start_local_api_in,
-    server::{handler, SnapshotStore},
+    server::{handler, router_unload_guard, SnapshotStore},
     telemetry_live::CommandOutcome,
 };
 use std::io;
@@ -13,7 +13,7 @@ import contextlib, json, os, sys, time, types
 from pathlib import Path
 from unittest.mock import Mock
 sys.path.insert(0, sys.argv[1])
-import model_control as m, online_code_repair, telemetry
+import model_control as m, online_code_repair, server, telemetry
 
 case = json.loads(sys.stdin.read())
 home = Path(sys.argv[2])
@@ -36,6 +36,12 @@ else:
         m.DurableModelJournal(path).provision_new()
     control = m.ModelControl(store, memory_config=m.mem_guard.default_config, journal_path=path)
     guard = contextlib.nullcontext if case["automatic"] else None
+    if case["mode"] == "route_busy":
+        guard = lambda: server.router_unload_guard(
+            lock_path=home / "owner.lock",
+            route_read=lambda: case["route"],
+            install_read=lambda _: {"state": "absent", "inProgress": False},
+        )
     control.request(case["action"], case["id"], action_guard=guard, automatic=case["automatic"])
     assert control.join(3)
     state = control.read()
@@ -91,7 +97,7 @@ fn check(mode: &str, action: &str, expected_call: &str) -> io::Result<()> {
     let mut case = fixture(action, "cli_fixture", "publisher/model");
     let durable = mode.starts_with("durable_");
     let mode = mode.strip_prefix("durable_").unwrap_or(mode);
-    let automatic = !matches!(mode, "explicit" | "busy");
+    let automatic = !matches!(mode, "explicit" | "busy" | "cli_unsafe");
     if mode == "busy" {
         let mut during = get(&case, "during").clone();
         let Value::Array(rows) = get(&during, "models") else {
@@ -104,13 +110,27 @@ fn check(mode: &str, action: &str, expected_call: &str) -> io::Result<()> {
     }
     case.set("durable", Value::Bool(durable));
     case.set("inherited", inherited.map_or(Value::Null, s));
-    cli::install_mock(
+    let executable = cli::install_mock(
         home,
         r#"#!/bin/sh
 printf '%s|%s\n' "$*" "${LMS_API_SERVER_INFO_PATH-unset}" >> "$HOME/calls"
 if [ -f "$HOME/quit" ]; then exit 7; fi
 "#,
     );
+    if mode == "cli_unsafe" {
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o600))?;
+    }
+    if mode == "route_busy" {
+        let lock = home.join("owner.lock");
+        fs::write(&lock, "")?;
+        fs::set_permissions(lock, fs::Permissions::from_mode(0o600))?;
+        let route = json::loads_with_message(
+            r#"{"pipeline":{"status":"running","pendingMarkerObserved":false,
+                "pendingMarkerUnreadable":false,"recoveryRequired":false}}"#,
+        )
+        .map_err(debug_error)?;
+        case.set("route", route);
+    }
     fs::write(home.join(".lmstudio-home-pointer"), "/fixture/LM Studio\n")?;
     fs::write(&calls, "")?;
     if mode == "quit" {
@@ -136,7 +156,7 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
         let probes = Arc::new(AtomicUsize::new(0));
         let result = run_control(home, &case, probes.clone())?;
         let count = probes.load(Ordering::Relaxed);
-        assert_eq!(count, usize::from(automatic));
+        assert_eq!(count, usize::from(automatic && mode != "route_busy"));
         (result, Value::integer(count as i128))
     };
     let log = fs::read_to_string(&calls)?;
@@ -149,6 +169,14 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
         &format!("{}\n", json::dumps(&actual, DUMPS_COMPACT_SORTED)),
     );
     assert_eq!(log, expected_call);
+    if mode == "route_busy" {
+        assert!(
+            text(get(&result, "message")).contains("Router is not quiet (router status is running)")
+        );
+    } else if mode == "cli_unsafe" {
+        assert!(text(get(&result, "message"))
+            .contains("The installed LM Studio CLI is unavailable or unsafe."));
+    }
     if durable {
         let record = get(&result, "record");
         assert_eq!(get(record, "generation"), &Value::integer(1));
@@ -166,7 +194,7 @@ if [ -f "$HOME/quit" ]; then exit 7; fi
         }
     }
     match mode {
-        "closed" | "unreadable" | "follow" | "busy" => {
+        "closed" | "unreadable" | "follow" | "busy" | "route_busy" | "cli_unsafe" => {
             assert_eq!(get(&result, "status"), &s("failed"));
             assert_eq!(get(&result, "settlement"), &s("not-started"));
         }
@@ -250,8 +278,26 @@ fn run_control(home: &Path, case: &Value, probes: Arc<AtomicUsize>) -> io::Resul
     server.model_control = ModelControl::new(options).map_err(debug_error)?;
     let control = &server.model_control;
     if automatic {
+        let guard: ActionGuard = if get(case, "mode") == &s("route_busy") {
+            let lock = home.join("owner.lock");
+            let route = get(case, "route").clone();
+            Box::new(move || {
+                router_unload_guard(
+                    &lock,
+                    || Ok(route),
+                    |_| {
+                        Value::object(vec![
+                            ("state", s("absent")),
+                            ("inProgress", Value::Bool(false)),
+                        ])
+                    },
+                )
+            })
+        } else {
+            Box::new(|| Ok(Box::new(|| Ok(()))))
+        };
         server
-            .request_auto_unload("publisher/model", Box::new(|| Ok(Box::new(|| Ok(())))))
+            .request_auto_unload("publisher/model", guard)
             .map_err(debug_error)?;
     } else {
         control
@@ -343,6 +389,16 @@ fn durable_refusal_admits_following_operation() -> io::Result<()> {
 // model_control.py: ModelControl._work
 fn durable_worker_busy_refusal_survives_restart() -> io::Result<()> {
     check("durable_busy", "unload", "")
+}
+
+#[test]
+fn durable_route_guard_refusal_survives_restart() -> io::Result<()> {
+    check("durable_route_busy", "unload", "")
+}
+
+#[test]
+fn durable_unsafe_cli_refusal_survives_restart() -> io::Result<()> {
+    check("durable_cli_unsafe", "unload", "")
 }
 
 #[test]

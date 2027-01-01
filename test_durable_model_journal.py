@@ -276,6 +276,51 @@ class DurableJournalTests(unittest.TestCase):
             self.assertEqual(saved["phase"], "not-started")
             self.assertEqual(saved["generation"], generation)
 
+    def test_route_guard_refusal_releases_durable_admission_after_restart(self):
+        from server import router_unload_guard
+
+        lock = Path(self.temp.name) / "owner.lock"
+        lock.touch(mode=0o600)
+        route = {
+            "pipeline": {
+                "status": "running",
+                "pendingMarkerObserved": False,
+                "pendingMarkerUnreadable": False,
+                "recoveryRequired": False,
+            },
+        }
+
+        def guard():
+            return router_unload_guard(
+                lock_path=lock,
+                route_read=lambda: route,
+                install_read=lambda _: {"state": "absent", "inProgress": False},
+            )
+
+        self.check_pre_dispatch_refusal_after_restart(
+            "Router is not quiet (router status is running)", automatic=True, action_guard=guard
+        )
+
+    def test_missing_cli_releases_durable_admission_after_restart(self):
+        with patch("model_control.Path.home", return_value=Path(self.temp.name)):
+            self.check_pre_dispatch_refusal_after_restart("The installed LM Studio CLI is unavailable or unsafe.")
+
+    def check_pre_dispatch_refusal_after_restart(self, message, **request_options):
+        self.provision()
+        with patch("model_control.bounded_child.start") as spawn:
+            for generation in (1, 2):
+                control = ModelControl(Store(), journal_path=self.path)
+                control.request("unload", MODEL, **request_options)
+                self.assertTrue(control.join(3))
+                spawn.assert_not_called()
+                state = control.read()
+                self.assertEqual(state["status"], "failed")
+                self.assertIn(message, state["message"])
+                self.assertEqual(state["settlement"], "not-started")
+                saved = self.journal.read()
+                self.assertEqual(saved["phase"], "not-started")
+                self.assertEqual(saved["generation"], generation)
+
     def test_restart_requires_cleanup_and_a_new_exact_positive_observation(self):
         begun = self.pending(cleanup=True)
         store = Store(inventory(loaded=True))

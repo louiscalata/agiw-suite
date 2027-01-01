@@ -800,7 +800,12 @@ impl ModelControl {
         let result = op.check().and_then(|()| {
             let exit = guard
                 .map(|enter| crate::catch_panic(enter).map_err(failed)?)
-                .transpose()?;
+                .transpose()
+                .inspect_err(|error| {
+                    if op.action == "unload" && error.status.is_some() {
+                        op.unload_refused.store(true, Ordering::Release);
+                    }
+                })?;
             let result = crate::catch_panic(|| self.run_and_verify(op, speculative));
             if result.is_err() && !op.clean() {
                 op.cleanup_failed.store(true, Ordering::Release);
