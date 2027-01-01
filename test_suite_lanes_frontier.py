@@ -82,6 +82,31 @@ class FrontierTests(unittest.TestCase):
         self.assertTrue(codex["recent"])
         self.assertNotIn("PRIVATE PROMPT", json.dumps(found))
 
+    def test_codex_exhausted_window_uses_its_own_reset(self):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        for primary_used in (20, 100):
+            session.write_text(
+                json.dumps(
+                    {
+                        "type": "event_msg",
+                        "timestamp": self.now.isoformat(),
+                        "payload": {
+                            "rate_limits": {
+                                "primary": {"used_percent": primary_used, "resets_at": "2026-11-30T20:01:00Z"},
+                                "secondary": {"used_percent": 100, "resets_in_seconds": 3600},
+                            }
+                        },
+                    }
+                )
+            )
+            for elapsed, expected in ((0, "rate_limited"), (90, "rate_limited"), (3600, "up")):
+                with self.subTest(primary_used=primary_used, elapsed=elapsed):
+                    lane, _ = lanes._codex(self.config(), self.now + dt.timedelta(seconds=elapsed), [])
+                    self.assertEqual(lane["state"], expected)
+                    if expected == "rate_limited":
+                        self.assertEqual(lane["rate_limit"]["resets_at"], "2026-11-30T21:00:00Z")
+
     def test_overflowing_retry_after_is_treated_as_missing(self):
         now = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
         for huge in (10**400, 10**300, float("inf")):
@@ -90,6 +115,57 @@ class FrontierTests(unittest.TestCase):
             self.assertTrue(limited)
             self.assertIsNone(seconds)
             self.assertIsNone(reset)
+
+    def collect_codex_windows(self, primary, secondary, elapsed=0):
+        session = self.home / ".codex/sessions/current.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "timestamp": self.now.isoformat(),
+                    "rate_limits": {"primary": primary, "secondary": secondary},
+                }
+            )
+        )
+        return lanes.collect_frontier_lanes(self.now + dt.timedelta(seconds=elapsed), self.config())
+
+    def test_codex_exhausted_window_with_unknown_reset(self):
+        rows, _, _ = self.collect_codex_windows({"used_percent": 100}, {"used_percent": 20, "resets_in_seconds": 3600})
+        rate = rows[0]["rate_limit"]
+        self.assertEqual(rows[0]["state"], "rate_limited")
+        self.assertIs(rate["limited"], True)
+        self.assertIsNone(rate["resets_at"])
+        self.assertIsNone(rate["retry_after_s"])
+
+    def test_codex_overflowing_other_reset_preserves_lane(self):
+        rows, routes, errors = self.collect_codex_windows(
+            {"used_percent": 100, "resets_at": "2026-11-30T21:00:00Z"},
+            {"used_percent": 20, "resets_in_seconds": 10**12},
+        )
+        self.assertEqual(rows[0]["state"], "rate_limited")
+        self.assertEqual(rows[0]["rate_limit"]["resets_at"], "2026-11-30T21:00:00Z")
+        self.assertEqual(rows[0]["usage"]["secondary_used_percent"], 20)
+        self.assertTrue(any(route["lane"] == "codex-cli" for route in routes))
+        self.assertFalse(errors)
+
+    def test_codex_mixed_resets_report_time_remaining(self):
+        rows, _, _ = self.collect_codex_windows(
+            {"used_percent": 100, "resets_in_seconds": 3600},
+            {"used_percent": 20, "resets_at": "2026-11-30T21:00:00Z"},
+            elapsed=1800,
+        )
+        self.assertEqual(rows[0]["state"], "rate_limited")
+        self.assertEqual(rows[0]["rate_limit"]["retry_after_s"], 1800)
+
+    def test_codex_large_mixed_reset_counts_only_whole_seconds(self):
+        self.now = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
+        rows, _, _ = self.collect_codex_windows(
+            {"used_percent": 100, "resets_in_seconds": 34_560_001_800},
+            {"used_percent": 20, "resets_at": "2025-01-01T01:00:00Z"},
+            elapsed=1800.000001,
+        )
+        self.assertEqual(rows[0]["rate_limit"]["retry_after_s"], 34_559_999_999)
 
     def test_429_without_retry_after_recovers_after_later_ok(self):
         now = dt.datetime(2026, 12, 1, 2, tzinfo=dt.timezone.utc)
@@ -428,6 +504,29 @@ class FrontierTests(unittest.TestCase):
                 self.assertEqual(found["codex-cli"]["state"], "up")
                 self.assertEqual(found["codex-free-pool"]["usage"]["calls_24h"], expected)
                 self.assertEqual(found["gemini-neon"]["usage"]["calls_24h"], expected)
+
+    def test_damaged_ledger_record_makes_call_count_unknown(self):
+        path = self.home / "neon.jsonl"
+        config = dict(self.config(), ledgers={"gemini-neon": str(path)})
+        old = '{"at":"2026-11-29T19:00:00Z","outcome":"ok"}\n'
+        recent = '{"at":"2026-11-30T19:00:00Z","outcome":"ok"}'
+        clipped = json.dumps({"at": "2026-11-29T18:00:00Z", "pad": "x" * lanes._TAIL}) + "\n"
+        boundary = "prefix\n" + "x" * (lanes._TAIL - len(old + recent) - 1) + "\n"
+        for data, expected in (
+            (old + recent, 1),
+            (old + recent[:-1], None),
+            (old + recent + '\n{"at":"0001-01-01T00:00:00+05:00"}', None),
+            (clipped + old + recent, 1),
+            (clipped + old + recent[:-1], None),
+            (boundary + old + recent, None),
+        ):
+            with self.subTest(size=len(data), expected=expected):
+                path.write_text(data)
+                found, _, errors = lanes.collect_frontier_lanes(self.now, config)
+                lane = next(row for row in found if row["id"] == "gemini-neon")
+                self.assertEqual(lane["state"], "up")
+                self.assertEqual(lane["usage"]["calls_24h"], expected)
+                self.assertEqual(len(errors), int(expected is None))
 
     def test_damaged_session_record_makes_count_unknown(self):
         session = self.home / ".codex/sessions/current.jsonl"

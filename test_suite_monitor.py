@@ -54,6 +54,10 @@ class SuiteMonitorTests(unittest.TestCase):
             with self.subTest(seconds=seconds):
                 self.assertEqual(suite_monitor._format_retry({"limited": True, "retry_after_s": seconds}), label)
 
+    def test_rate_limit_without_retry_is_displayed(self):
+        rate = {"limited": True, "retry_after_s": None, "used_percent": 100}
+        self.assertEqual(suite_monitor._format_retry(rate), "429")
+
     def test_lane_tiers_are_pinned_and_sorted_in_pipeline_order(self):
         expected = {
             "agiw-suite": 0,

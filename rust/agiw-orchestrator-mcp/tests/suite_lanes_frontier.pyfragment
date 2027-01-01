@@ -32,7 +32,7 @@ def run(case):
         return result
     if isinstance(case, dict) and "ledger_recent" in case:
         from unittest.mock import patch
-        with patch.object(lanes, "_ledger_rows", return_value=case["ledger_recent"]):
+        with patch.object(lanes, "_ledger_rows", return_value=(case["ledger_recent"], True)):
             frontier, _, _ = lanes.collect_frontier_lanes(now, {"home": sys.argv[2]})
         return next(lane["recent"] for lane in frontier if lane["id"] == "gemini-neon")
     if isinstance(case, dict) and "frontier" in case:
@@ -67,7 +67,7 @@ def run(case):
     config, sample, timestamp, row, limit = case
     source = lanes._lane_ledger(config, "gemini-neon")
     errors = []
-    rows = lanes._ledger_rows(source, errors)
+    rows, _ = lanes._ledger_rows(source, errors)
     direct = [str(lanes._home(config)), str(lanes._path(config, "ledgers.gemini-neon", "fallback")),
               str(source), lanes._safe(sample, limit), lanes._stamp(lanes._iso(timestamp)),
               lanes._lane("sample", "tool", 2, "Example", reason=sample),

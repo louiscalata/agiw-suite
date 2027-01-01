@@ -276,7 +276,7 @@ fn prepare(base: &Path, i: usize, rng: &mut XorShift64Star, sample: &Value) -> (
 fn evaluate(config: &Value, sample: &Value, timestamp: &Value, row: &Value, limit: usize) -> Value {
     let source = ledger_path(config, "gemini-neon");
     let mut errors = Vec::new();
-    let rows = lanes::ledger_rows(&source, Some(&mut errors)).unwrap();
+    let (rows, _) = lanes::ledger_rows(&source, Some(&mut errors)).unwrap();
     let (limited, delay, reset) = lanes::rate_fields(row, MICROS).unwrap();
     let state = lanes::shared_ledger_state(&rows, MICROS).unwrap();
     let shared = state.map_or_else(
@@ -618,6 +618,151 @@ fn check_frontier_files(oracle: &mut Oracle, data: &str) {
         oracle.ask(&case),
         "{data}"
     );
+}
+
+#[test]
+fn regression_codex_exhausted_window_uses_its_own_reset() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    let path = oracle.home.join(".codex/sessions/current.jsonl");
+    for primary_used in [20, 100] {
+        let data = format!(
+            r#"{{"type":"event_msg","timestamp":{NOW},"payload":{{"rate_limits":{{"primary":{{"used_percent":{primary_used},"resets_at":"2025-01-01T00:01:00Z"}},"secondary":{{"used_percent":100,"resets_in_seconds":3600}}}}}}}}"#
+        );
+        ledger(&path, &[], data.as_bytes(), 0);
+        for (elapsed, expected) in [(0., "rate_limited"), (90., "rate_limited"), (3600., "up")] {
+            let (rows, _, _) = lanes::collect_frontier_lanes(NOW + elapsed, &config).unwrap();
+            assert_eq!(rows[0].get("state"), Some(&s(expected)));
+            if expected == "rate_limited" {
+                let rate = rows[0].get("rate_limit").unwrap();
+                assert_eq!(rate.get("resets_at"), Some(&s("2025-01-01T01:00:00Z")));
+            }
+        }
+        check_frontier_files(&mut oracle, &data);
+    }
+}
+
+#[test]
+fn codex_exhausted_window_with_unknown_reset() {
+    let (rows, _, _) = collect_codex_windows(
+        r#"{"used_percent":100}"#,
+        r#"{"used_percent":20,"resets_in_seconds":3600}"#,
+        0.,
+    );
+    let rate = rows[0].get("rate_limit").unwrap();
+    assert_eq!(rows[0].get("state"), Some(&s("rate_limited")));
+    assert_eq!(rate.get("limited"), Some(&Bool(true)));
+    assert_eq!(rate.get("resets_at"), Some(&Null));
+    assert_eq!(rate.get("retry_after_s"), Some(&Null));
+}
+
+#[test]
+fn codex_overflowing_other_reset_preserves_lane() {
+    let (rows, routes, errors) = collect_codex_windows(
+        r#"{"used_percent":100,"resets_at":"2025-01-01T01:00:00Z"}"#,
+        r#"{"used_percent":20,"resets_in_seconds":1000000000000}"#,
+        0.,
+    );
+    assert_eq!(rows[0].get("state"), Some(&s("rate_limited")));
+    assert_eq!(
+        rows[0].get("rate_limit").unwrap().get("resets_at"),
+        Some(&s("2025-01-01T01:00:00Z"))
+    );
+    assert_eq!(
+        rows[0].get("usage").unwrap().get("secondary_used_percent"),
+        Some(&num(20))
+    );
+    assert!(routes
+        .iter()
+        .any(|row| row.get("lane") == Some(&s("codex-cli"))));
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn codex_mixed_resets_report_time_remaining() {
+    let (rows, _, _) = collect_codex_windows(
+        r#"{"used_percent":100,"resets_in_seconds":3600}"#,
+        r#"{"used_percent":20,"resets_at":"2025-01-01T01:00:00Z"}"#,
+        1800.,
+    );
+    assert_eq!(rows[0].get("state"), Some(&s("rate_limited")));
+    assert_eq!(
+        rows[0].get("rate_limit").unwrap().get("retry_after_s"),
+        Some(&num(1800))
+    );
+}
+
+#[test]
+fn codex_large_mixed_reset_counts_only_whole_seconds() {
+    // The oracle clock is fixed at midnight, 1800.000001 seconds after this sample.
+    let data = concat!(
+        r#"{"type":"session_meta","timestamp":"2024-12-31T23:29:59.999999Z","rate_limits":{"#,
+        r#""primary":{"used_percent":100,"resets_in_seconds":34560001800},"#,
+        r#""secondary":{"used_percent":20,"resets_at":"2025-01-01T00:30:00Z"}}}"#,
+    );
+    check_frontier(
+        &mut Oracle::new(SCRIPT),
+        ".codex/sessions/current.jsonl",
+        data,
+    );
+}
+
+fn collect_codex_windows(
+    primary: &str,
+    secondary: &str,
+    elapsed: f64,
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    let data = format!(
+        r#"{{"type":"session_meta","timestamp":{NOW},"rate_limits":{{"primary":{primary},"secondary":{secondary}}}}}"#
+    );
+    ledger(
+        &oracle.home.join(".codex/sessions/current.jsonl"),
+        &[],
+        data.as_bytes(),
+        0,
+    );
+    lanes::collect_frontier_lanes(NOW + elapsed, &config).unwrap()
+}
+
+#[test]
+fn regression_damaged_ledger_record_makes_call_count_unknown() {
+    let mut oracle = Oracle::new(SCRIPT);
+    let config = Value::object(vec![("home", filename(&oracle.home))]);
+    let path = ledger_path(&config, "gemini-neon");
+    let old = "{\"at\":\"2024-12-30T23:00:00Z\",\"outcome\":\"ok\"}\n";
+    let recent = r#"{"at":"2024-12-31T23:00:00Z","outcome":"ok"}"#;
+    let damaged = &recent[..recent.len() - 1];
+    let utc_overflow = format!("{recent}\n{}", r#"{"at":"0001-01-01T00:00:00+05:00"}"#);
+    let clipped = format!(
+        r#"{{"at":"2024-12-30T22:00:00Z","pad":"{}"}}"#,
+        "x".repeat(TAIL)
+    ) + "\n";
+    let boundary = format!(
+        "prefix\n{}\n",
+        "x".repeat(TAIL - old.len() - recent.len() - 1)
+    );
+    for (prefix, last, calls) in [
+        ("", recent, num(1)),
+        ("", damaged, Null),
+        ("", &utc_overflow, Null),
+        (&clipped, recent, num(1)),
+        (&clipped, damaged, Null),
+        (&boundary, recent, Null),
+    ] {
+        let data = format!("{prefix}{old}{last}");
+        ledger(&path, &[], data.as_bytes(), 0);
+        let (rows, _, errors) = lanes::collect_frontier_lanes(NOW, &config).unwrap();
+        let lane = rows
+            .iter()
+            .find(|row| row.get("id") == Some(&s("gemini-neon")))
+            .unwrap();
+        assert_eq!(lane.get("state"), Some(&s("up")));
+        assert_eq!(lane.get("usage").unwrap().get("calls_24h"), Some(&calls));
+        assert_eq!(errors.len(), usize::from(calls == Null));
+        check_frontier_files(&mut oracle, "damaged ledger and bounded tail");
+    }
 }
 
 #[test]

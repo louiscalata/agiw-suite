@@ -405,11 +405,39 @@ fn newest_scan_keeps_the_cap_and_matches_a_full_sort() {
 
 // suite_lanes_frontier.py: def _read_tail(path)
 pub fn read_tail(path: &Path) -> io::Result<Vec<u8>> {
+    read_tail_bytes(path, false)
+}
+
+fn read_tail_bytes(path: &Path, align: bool) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
     let size = file.seek(SeekFrom::End(0))?;
-    file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
+    let offset = size.saturating_sub(TAIL);
+    let look_behind = align && offset != 0;
+    file.seek(SeekFrom::Start(offset - u64::from(look_behind)))?;
+    let mut previous = [0];
+    if look_behind {
+        file.read_exact(&mut previous)?;
+    }
     let mut result = Vec::new();
     file.take(TAIL).read_to_end(&mut result)?;
+    if look_behind {
+        // Drop the fragment only if the bounded read began mid-record.
+        let start = match previous[0] {
+            b'\n' => 0,
+            b'\r' => usize::from(result.starts_with(b"\n")),
+            _ => result
+                .iter()
+                .position(|&byte| matches!(byte, b'\r' | b'\n'))
+                .map_or(result.len(), |end| {
+                    end + if result[end..].starts_with(b"\r\n") {
+                        2
+                    } else {
+                        1
+                    }
+                }),
+        };
+        result.drain(..start);
+    }
     Ok(result)
 }
 
@@ -483,12 +511,13 @@ pub fn records(path: &Path) -> Result<Vec<Value>, Failure> {
 pub fn ledger_rows(
     path: &Path,
     mut errors: Option<&mut Vec<Value>>,
-) -> Result<Vec<Value>, Failure> {
-    let Ok(bytes) = read_tail(path) else {
-        return Ok(vec![]);
+) -> Result<(Vec<Value>, bool), Failure> {
+    let Ok(bytes) = read_tail_bytes(path, true) else {
+        return Ok((vec![], false));
     };
     let mut rest = bytes.as_slice();
     let mut result = Vec::new();
+    let mut complete = true;
     while !rest.is_empty() {
         let end = rest
             .iter()
@@ -500,11 +529,12 @@ pub fn ledger_rows(
             .or_else(|| tail.get(1..))
             .unwrap_or_default();
         if let Some(row) = parse_row(line, 0)? {
-            if checked_iso(get(&row, "at"))?.is_some() {
+            if iso(get(&row, "at")).is_some() {
                 result.push(row);
                 continue;
             }
         }
+        complete = false;
         if let Some(list) = errors.as_deref_mut() {
             list.push(Value::object(vec![
                 ("lane", s("ledger")),
@@ -512,7 +542,7 @@ pub fn ledger_rows(
             ]));
         }
     }
-    Ok(result)
+    Ok((result, complete))
 }
 
 // suite_lanes_frontier.py: def _event_type(obj)
@@ -628,7 +658,10 @@ fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Resu
             &rl
         };
         let secondary = get(&rl, "secondary");
-        let mut seconds: Option<f64> = None;
+        let mut next_reset: Option<(i64, Option<i64>)> = None;
+        let mut blocking_reset: Option<(i64, Option<i64>)> = None;
+        let mut reset_unknown = false;
+        let mut absolute_reset = false;
         for (key, item) in [
             ("primary_used_percent", primary),
             ("secondary_used_percent", secondary),
@@ -640,37 +673,48 @@ fn usage_rate(latest: Option<(i64, Value)>, usage: &mut Value, now: i64) -> Resu
                     used = percent.clone();
                 }
             }
-            if let Some(t) = checked_iso(get(item, "resets_at"))? {
-                reset = Some(reset.map_or(t, |old: i64| old.min(t)));
-            }
-            let delay = get(item, "resets_in_seconds");
-            if let Some(mut n) = numeric(delay) {
+            let exhausted = numeric(percent).is_some_and(|n| n >= 100.);
+            let window_reset = if let Some(t) = checked_iso(get(item, "resets_at"))? {
+                absolute_reset = true;
+                Some((t, None))
+            } else if let Some(mut n) = numeric(get(item, "resets_in_seconds")) {
+                let delay = get(item, "resets_in_seconds");
                 if matches!(delay, Value::Integer(_)) {
                     n = n.clamp(f64::MIN, f64::MAX);
                 }
-                if seconds.is_none_or(|old| n < old) {
-                    seconds = Some(n);
+                let delay = n.max(0.) as i64;
+                if n.is_finite() {
+                    reset_at(at, delay).ok().map(|t| (t, Some(delay)))
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+            let Some(window_reset @ (t, _)) = window_reset else {
+                reset_unknown |= exhausted;
+                continue;
+            };
+            if next_reset.is_none_or(|old| t < old.0) {
+                next_reset = Some(window_reset);
+            }
+            if exhausted && t > now && blocking_reset.is_none_or(|old| t > old.0) {
+                blocking_reset = Some(window_reset);
             }
         }
-        if let Some(t) = reset {
-            retry = Value::integer(((t - now) / SECOND).max(0) as i128);
-        } else if let Some(n) = seconds {
-            if n.is_nan() {
-                return Err(("ValueError", "cannot convert float NaN to integer".into()));
-            }
-            if n.is_infinite() {
-                return Err((
-                    "OverflowError",
-                    "cannot convert float infinity to integer".into(),
-                ));
-            }
-            let delay = n.max(0.) as i64;
-            retry = Value::integer(delay as i128);
-            reset = Some(reset_at(at, delay)?);
+        if let Some((t, delay)) = blocking_reset.or(next_reset).filter(|_| !reset_unknown) {
+            reset = Some(t);
+            // Keep the reported delay for relative-only snapshots.
+            let remaining = ((t - now) / SECOND).max(0);
+            let seconds = if absolute_reset {
+                remaining
+            } else {
+                delay.unwrap_or(remaining)
+            };
+            retry = Value::integer(i128::from(seconds));
         }
-        if let Some(n) = numeric(&used) {
-            limited = Bool(n >= 100. && reset.is_some_and(|t| t > now));
+        if numeric(&used).is_some() {
+            limited = Bool(reset_unknown || blocking_reset.is_some());
             usage.set("used_percent", used.clone());
         }
     }
@@ -880,7 +924,10 @@ pub fn codex_from_files(
 }
 
 // suite_lanes_frontier.py: def _calls_24h(path, rows, now, *, require_status=False)
-fn calls_24h(path: &Path, rows: &[Value], now: i64, require_status: bool) -> Value {
+fn calls_24h(path: &Path, rows: &[Value], now: i64, complete: bool, require_status: bool) -> Value {
+    if !complete {
+        return Null;
+    }
     let cutoff = now - DAY;
     let mut times = Vec::with_capacity(rows.len());
     let mut calls = 0;
@@ -1037,7 +1084,7 @@ pub fn collect_frontier_lanes(now: f64, config: &Value) -> Result<Collection, Fa
 pub fn collect_frontier_lanes_with(
     now: f64,
     config: &Value,
-    read_ledger: impl Fn(&Path, Option<&mut Vec<Value>>) -> Result<Vec<Value>, Failure>,
+    read_ledger: impl Fn(&Path, Option<&mut Vec<Value>>) -> Result<(Vec<Value>, bool), Failure>,
 ) -> Result<Collection, Failure> {
     let now = iso(&Float(now)).expect("valid UTC time");
     let mut errors = Vec::new();
@@ -1063,7 +1110,7 @@ pub fn collect_frontier_lanes_with(
         check_path(config, &format!("ledgers.{id}"))
             .map_err(|(_, message)| ("TYPEERROR", message))?;
         let ledger = fsencode(&lane_ledger(config, id)).ok().map(PathBuf::from);
-        let rows = ledger
+        let (rows, complete) = ledger
             .as_deref()
             .filter(|file| file.exists())
             .map(|file| read_ledger(file, Some(&mut errors)))
@@ -1138,7 +1185,7 @@ pub fn collect_frontier_lanes_with(
                 ),
             ]),
         );
-        let calls = calls_24h(file, &rows, now, pool);
+        let calls = calls_24h(file, &rows, now, complete, pool);
         row.set("usage", Value::object(vec![("calls_24h", calls)]));
         if !pool {
             row.set("recent", ledger_recent(&rows));
@@ -1268,7 +1315,7 @@ pub fn jev(
     _errors: &mut Vec<Value>,
 ) -> Result<(Value, Vec<Value>), Failure> {
     let source = path(config, "jev_ledger", ".local/state/agiw/lanes/jev.jsonl");
-    let rows = existing(&source)
+    let (rows, _) = existing(&source)
         .map(|file| ledger_rows(&file, None))
         .transpose()?
         .unwrap_or_default();

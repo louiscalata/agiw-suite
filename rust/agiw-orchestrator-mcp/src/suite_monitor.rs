@@ -1050,6 +1050,7 @@ pub fn format_retry(rate: &Value, now: f64) -> Outcome<String> {
             let duration = exact_duration(seconds.max(PyInt::from_i128(0)));
             return Ok(format!("429 retry {duration}"));
         }
+        return Ok("429".into());
     }
     let percent = get(rate, "used_percent");
     let used = match percent {
