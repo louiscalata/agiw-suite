@@ -143,6 +143,24 @@ test('destroy removes the view listener and ignores queued swaps and late events
   assert.equal(document.documentElement.dataset.view, 'advanced');
 });
 
+test('compact unload selects the idle alias regardless of its catalog row order', async () => {
+  const { models } = JSON.parse(readFileSync(
+    new URL('./monitor-app/Tests/Fixtures/control-inventory.json', import.meta.url), 'utf8',
+  ));
+  for (const [order, rows] of [
+    ['catalog first', models],
+    ['instance first', [...models].reverse()],
+  ]) {
+    const sample = snapshot('Example', { models: rows });
+    const { document } = mount(async path => path === '/api/snapshot' ? ok(sample) : ok({ status: 'idle' }));
+    await flush();
+    const button = unloadButton(document.bodyNode);
+    assert.equal(button?.textContent, 'Unload alias-1', order);
+    button.listeners.click[0]();
+    assert.match(document.bodyNode.textContent, /vendor\/model-q4 · instance alias-1/);
+  }
+});
+
 test('compact unload binds both identities and submits only once after confirmation', async () => {
   const sample = snapshot(), writes = [];
   const view = mount(async (path, options) => {
