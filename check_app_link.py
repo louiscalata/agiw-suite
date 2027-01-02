@@ -97,7 +97,6 @@ def swift_files(text, inputs):
     files = []
     for tree in trees:
         directory = inputs / tree
-        # BSD find -s sorts siblings before descending into each directory.
         found = sorted(
             (p for p in directory.rglob("*.swift") if p.is_file()),
             key=lambda p: tuple(part.encode("utf-8") for part in p.relative_to(directory).parts),
@@ -185,7 +184,6 @@ def read_plan(script, stage):
     text = script.read_text().replace("\\\n", "")
     inputs = stage / "inputs"
     paths = freeze_paths(text)
-    # The freezer retains a descriptor for every input until the copy finishes.
     limit = resource.getrlimit(resource.RLIMIT_NOFILE)
     if 0 <= limit[0] < 1024:
         resource.setrlimit(resource.RLIMIT_NOFILE, (1024, limit[1]))

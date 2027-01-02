@@ -129,8 +129,6 @@ def load_config(path=None, environ=None):
         if config["host"] is not None and not _HOST.fullmatch(config["host"]):
             raise ValueError("host")
         config["identityFile"] = _identity(config["identityFile"])
-        # No built-in forwards: an empty default list stays empty. A file that
-        # lists "forwards" must still give 1 to 8 valid rows (_apply).
         config["forwards"] = _forwards(config["forwards"]) if config["forwards"] else []
     except (TypeError, ValueError):
         config["error"] = "config_invalid"

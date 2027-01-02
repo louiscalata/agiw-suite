@@ -150,7 +150,6 @@ def validate_manifest(manifest):
 
 
 def comparability(row, hint=None):
-    # Lenient extraction can never be admitted into the baseline class by a flag.
     settings = row.get("settings")
     if settings is None:
         settings = {}
@@ -273,7 +272,6 @@ def normalize_run(row, hint=None, run_id=None):
     result = {
         "run_id": text(row.get("run_id") or run_id, "run_id", True),
         "model": text(row.get("model") or row.get("model_id"), "model", True),
-        # The local fitter writes ECI_NOT_COMPUTED; source_status keeps it.
         "status": {"OK": "NOT_COMPUTED", "PARTIAL": "NOT_COMPUTED", "ECI_NOT_COMPUTED": "NOT_COMPUTED"}.get(
             row.get("status"), row.get("status")
         )
@@ -295,8 +293,6 @@ def normalize_run(row, hint=None, run_id=None):
         alias = {"memory_bytes": "mem_bytes", "gpu_memory_bytes": "gpu_mem_bytes"}.get(key, key)
         result[key] = number(row.get(key, row.get(alias)), key, 0)
     result["benchmark"] = text(row.get("benchmark"), "benchmark")
-    # The parallel analysis table associates full refits with component runs.
-    # These are retained as associations, never promoted to component-run ECI.
     result["eci_associations"] = []
     for association in row.get("eci_associations") or []:
         result["eci_associations"].append(
@@ -311,7 +307,7 @@ def normalize_run(row, hint=None, run_id=None):
     for key in ("eci_posterior_mean", "eci_p05", "eci_p95"):
         value = row.get(key)
         if "eci" in row and "eci_posterior_mean" not in row:
-            value = None  # analysis CSV bounds belong to its full-fit associations
+            value = None
         result[key] = number(value, key)
     values = [result[key] for key in ("eci_p05", "eci_posterior_mean", "eci_p95")]
     if any(v is not None for v in values):
@@ -368,7 +364,6 @@ def normalize_run(row, hint=None, run_id=None):
             declared = components.get(result["benchmark"])
             excluded = isinstance(declared, dict) and declared.get("admitted") is False
             agrees = explicit["score"] in (None, result["aggregate_score"])
-            # A score that disagrees must not displace an admitted aggregate or bring its own values along.
             if agrees or not admitted or excluded:
                 entry["normalized_score"] = explicit["normalized_score"]
                 if explicit["score"] is not None:
@@ -415,7 +410,6 @@ def fast_record_id(row):
 
 
 def rejection_reason(error):
-    # Validator messages are fixed text; other exception messages may quote input.
     message = str(error) if isinstance(error, fast.ValidationError) else ""
     if not message or len(message) > 200 or any(ord(c) < 32 for c in message):
         return f"invalid fast-check record ({type(error).__name__})"
@@ -441,8 +435,6 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
     source_ingested = []
 
     def add_fast(row):
-        # One invalid fast-check record is reported by record_id and reason;
-        # it does not make the rest of the dataset invalid.
         try:
             normalized = fast.validate_record(copy.deepcopy(row))
         except (ValueError, TypeError, KeyError, AttributeError) as error:
@@ -474,7 +466,6 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
             raise ValidationError("expected normalized dataset version 1 with collections")
         validate_eci_provenance(data, dedicated_fast_checks=True)
         if path.name == "run_manifest.json":
-            # Attached via --manifest to a refit below; standalone validation only.
             validate_manifest(data)
             continue
         if isinstance(data, dict) and "schema_version" in data:
@@ -503,7 +494,6 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                 if "item_id" in row:
                     items.append(normalize_item(row))
                 elif "raw_score" in row:
-                    # Validate every source component before aggregation can drop it.
                     component_class = comparability(row, hint)
                     component_protocol = eci_protocol(row)
                     model = row.get("model_id") or row.get("model")
@@ -533,13 +523,10 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
                     conditions = run_conditions(row)
                     conditions["model"] = text(row.get("model") or row.get("model_id"), "model")
                     conditions.update(conditions.pop("settings"))
-                    # Scorers belong to individual benchmarks. Compare all known shared values.
                     for field, value in conditions.items():
                         if field != "scorer_id" and value is not None and known.setdefault(field, value) != value:
                             raise ValidationError(f"extra-score {field} conflict; use distinct run IDs")
                     if target["components"]:
-                        # The run was copied from its first row; these belong to components only.
-                        # scorer_id stays: comparability() reads it to keep lenient runs out of baseline.
                         for field in ("benchmark", "raw_score", "n", "n_items", "n_scored", "stderr"):
                             target.pop(field, None)
                     target["components"][name] = {
@@ -561,7 +548,6 @@ def ingest(paths, hint=None, require_normalized=False, _documents=None):
             raise ValidationError("duplicate item record")
         seen.add(identity)
         if item["run_id"] not in runs:
-            # Per-item evidence alone never computes an ECI.
             runs[item["run_id"]] = normalize_run(
                 {key: value for key, value in item.items() if key not in METRICS}, hint
             )
@@ -750,8 +736,6 @@ def performance(rows, items, metric):
 
 
 def rank(data):
-    # Pure callers may provide normalized data without going through ingest.
-    # Apply the provenance barrier here too; recommend/apply both use rank.
     validate_eci_provenance(data, dedicated_fast_checks=True)
     result = {}
     observed = {}
@@ -804,13 +788,11 @@ def rank(data):
             "unknown_latency": unknown_latency,
             "unknown_cost": unknown_cost,
         }
-    # This key has no ECI/components lists and is intentionally outside CLASSES.
     result["fast_check"] = {"label": "fast check", "hardware_views": fast.rank(data.get("fast_checks", []))}
     return result
 
 
 def recommend(data):
-    # Score order alone is not a target-specific selection rule.
     validate_eci_provenance(data, dedicated_fast_checks=True)
     route = {
         "model": None,
@@ -889,7 +871,6 @@ def apply_policy(data, target, write=False):
         raise ValidationError("routes must be an object")
     proposed["routes"] = {**existing_routes, **proposed["routes"]}
     policy.update({key: value for key, value in proposed.items() if key != "nisi_mac"})
-    # Never overwrite an existing Mac pair or suggest that it has been applied.
     policy.setdefault("nisi_mac", proposed["nisi_mac"])
     new = json.dumps(policy, indent=2, allow_nan=False) + "\n"
     diff = "".join(
@@ -919,8 +900,6 @@ def _unknown_dataset(reason, pending=False):
 
 def _fingerprint(info):
     if os.name == "nt":
-        # Windows reports st_dev/st_ino/st_ctime_ns differently for a path lstat and a handle fstat
-        # (and a scanner can touch them), so only the size and modification time identify the file.
         return (info.st_size, info.st_mtime_ns)
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
@@ -929,8 +908,6 @@ def _dataset_source(configured):
     directory = Path(configured).expanduser()
     if not configured.strip() or not directory.is_absolute() or ".." in directory.parts:
         raise ValidationError("Dataset directory must be an absolute path without parent segments.")
-    # Directory aliases are allowed, but resolve them once. The descriptor open
-    # below refuses replacement links in that resolved chain.
     directory = directory.resolve(strict=True)
     source = directory / "dataset.json"
     info = source.lstat()
@@ -955,8 +932,6 @@ def _read_dataset(source, expected):
                 parent_fd = next_fd
             fd = os.open(source.name, flags, dir_fd=parent_fd)
         else:
-            # Platforms without descriptor-relative traversal still compare the
-            # opened object to the regular-file identity observed before open.
             fd = os.open(source, flags)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or _fingerprint(info) != expected:
@@ -978,7 +953,6 @@ def _read_dataset(source, expected):
                 pairs = computed * (computed - 1) // 2 + len(checks) * (len(checks) - 1) // 2
                 if len(runs) + len(checks) > MAX_DATASET_RUNS or pairs > MAX_DATASET_COMPARISON_PAIRS:
                     raise ValidationError("Configured dataset exceeds the comparison limit; select fewer runs.")
-                # Bound repeated labels/metadata before pairs duplicate them.
                 for row in runs:
                     if len(json.dumps(row, ensure_ascii=True)) > 65536:
                         raise ValidationError("Configured dataset exceeds the per-run size limit.")
@@ -1007,7 +981,6 @@ def _data_view(data, origin):
         and a["model"] == b["model"]
         and overlap(a, b)
     ]
-    # A fast check that failed validation is listed, not silently dropped.
     rejected = data.get("rejected_fast_checks", [])
     shown = [rejected_entry(entry) for entry in rejected[:MAX_REJECTED_FAST_CHECKS_VIEW]]
     if not rejected:
@@ -1103,8 +1076,6 @@ def _configured_view(configured):
             job_key, ready, completed = _DATASET_JOB
             if job_key != key:
                 completed = []
-    # A slow first read/validation/ranking never consumes the request deadline.
-    # One background worker also bounds work when files change during validation.
     ready.wait(DATASET_WAIT_SECONDS)
     with _DATASET_LOCK:
         if completed:
@@ -1174,7 +1145,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         data = None
-        # A bare status reports the configured or bundled source; a named class still asserts over the catalog.
         if args.command != "status" or args.inputs or args.comparability:
             data = ingest(args.inputs or [CATALOG], args.comparability)
         if getattr(args, "manifest", None):
@@ -1235,7 +1205,6 @@ def main(argv=None):
         print(str(error), file=sys.stderr)
         return 2
     except (ValidationError, OSError, ValueError, TypeError, KeyError, RuntimeError, ArithmeticError) as error:
-        # Input payloads/paths can be private; do not echo them on validation failure.
         print(
             f"ECI operation failed ({type(error).__name__}); check inputs against eci_tuning.schema.json.",
             file=sys.stderr,

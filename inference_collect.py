@@ -28,11 +28,6 @@ from inference_stats import MAP_SCHEMA, apply_rates, client_nodes, edges_for, ma
 from machine_state import finite_number as _finite
 from machine_state import utc_iso
 
-# No built-in PC lane layout. Lane membership comes from the machine registry
-# (remote_machines.py; a machine with "replaces": "legacy-pc" takes the PC's place).
-# The earlier router and llama-server lanes are retired, so nothing here probes
-# them or reports them as down. A target whose id is not listed stays
-# not_measured with reason unknown_lane and is not probed.
 PC_LANES = ()
 _BY_ID = {lane["id"]: lane for lane in PC_LANES}
 _METRIC = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+(\S+)")
@@ -75,8 +70,8 @@ def collector_diagnostic(stage, error, *, now=None, last_success=None):
     }
 
 
-_MIN_RATE_GAP = 0.5  # seconds between two scrapes before a wall-clock rate means anything
-_MIN_COUNTER_SECONDS = 0.01  # llama-server's own busy-seconds delta below this is rounding, not work
+_MIN_RATE_GAP = 0.5
+_MIN_COUNTER_SECONDS = 0.01
 
 
 class RateMemory:
@@ -92,7 +87,6 @@ class RateMemory:
             return None, None
         elapsed = now - prev["at"]
         if not _finite(elapsed) or elapsed < _MIN_RATE_GAP:
-            # Two scrapes a few milliseconds apart turn one token into thousands per second.
             return None, None
         return (
             _speed(prev, counters, elapsed, "prompt_tokens_total", "prompt_seconds_total"),
@@ -580,8 +574,6 @@ def _read_pc(target, fetch, rates, now, observed, *, unconfigured=False):
             endpoint=endpoint,
         )
     if not target.get("base"):
-        # No SSH user/host set up at all is "not configured"; a configured local forward listener
-        # that is not accepting stays "tunnel_down" (listener state, not SSH or PC reachability).
         return _blank(
             spec["id"],
             "pc",
@@ -798,8 +790,6 @@ def collect_map(
         if host == "mac"
         else None
     )
-    # Each lane keeps its serial parsing/fallbacks, but independent lanes share
-    # the deadline concurrently so a slow successful lane cannot starve another.
     with ThreadPoolExecutor(max_workers=len(pc_targets) + 2) as pool:
         if host == "mac":
             studio = pool.submit(_read_lmstudio, fetch, observed) if lmstudio is None else None
@@ -899,8 +889,6 @@ def attach(snapshot, host, *, previous=None, **kwargs):
             kwargs["lmstudio"] = _snapshot_lmstudio(snapshot)
         document = collect_map(host, **kwargs)
     except Exception as error:
-        # Keep historical observations and their original times. A diagnostic is
-        # a newly observed failure, not a successful replacement measurement.
         document = (
             copy.deepcopy(previous)
             if isinstance(previous, dict) and previous.get("schema") == MAP_SCHEMA
@@ -921,7 +909,7 @@ def attach(snapshot, host, *, previous=None, **kwargs):
                 nodes = remote_machines.unavailable_nodes(config, now=kwargs.get("now"))
                 remote_machines.extend_map(document, config, nodes)
             except (ValueError, TypeError, KeyError, AttributeError):
-                pass  # Invalid configuration cannot replace a legacy machine.
+                pass
     snapshot["inference"] = document
     remote_machines.project_snapshot(snapshot)
     if document.get("nodes") and not document.get("error"):

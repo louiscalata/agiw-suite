@@ -126,7 +126,6 @@ def read_config(path):
     if not isinstance(value["max_wall_budget_s"], str) or not isinstance(value["default_wall_budget_s"], str):
         raise ConfigError(INVALID)
     try:
-        # Policy checks the lane ids and both budgets with the engine's own rules.
         eci_jobs.Policy(
             allowed_targets=targets,
             max_wall_budget_s=value["max_wall_budget_s"],
@@ -186,7 +185,6 @@ def open_host(path, *, registry=None):
     try:
         engine = eci_jobs.Engine(
             config["state_dir"],
-            # The submission gate stays closed until owner decision D1 says what opens it.
             policy=eci_jobs.Policy(
                 gate=lambda: False,
                 allowed_targets=config["allowed_targets"],

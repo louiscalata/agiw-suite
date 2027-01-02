@@ -45,7 +45,7 @@ def archive(root, age=1):
         )
     )
     file.chmod(0o600)
-    os.utime(file, (NOW - 1,) * 2)  # file observation is independent of the event
+    os.utime(file, (NOW - 1,) * 2)
 
 
 def read_activity(root):
@@ -270,8 +270,6 @@ def windows_healthy(root, count, busy, lane_age, cache_age):
             collector.close()
     store = WindowsStore()
     store.publish(s)
-    # The collector and renderer use NOW; the read boundary must use that same
-    # fixture clock rather than the machine running this offline test.
     with mock.patch("windows.agiw_win.server.time.time", return_value=NOW):
         return store.read()
 

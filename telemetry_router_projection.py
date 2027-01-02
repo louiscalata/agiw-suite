@@ -21,7 +21,7 @@ _STEPS = (
 )
 
 
-_ROUTER_PROJECTED = 8  # rows in activeRuns / queuedRuns / pipelines
+_ROUTER_PROJECTED = 8
 
 
 _ROUTER_LANES = {
@@ -84,7 +84,7 @@ def _router_lanes(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         elif note["phase"] == "waiting":
             lanes[lane]["waiting"].append(row["runId"])
         if note["resource"].startswith("pc-lane-") and row["runId"] not in lanes["pc-route"]["holders"]:
-            lanes["pc-route"]["holders"].append(row["runId"])  # lane tokens are taken under the PC route
+            lanes["pc-route"]["holders"].append(row["runId"])
     for lane in lanes.values():
         lane["holders"] = lane["holders"][:_ROUTER_PROJECTED]
         lane["waiting"] = lane["waiting"][:_ROUTER_PROJECTED]
@@ -189,13 +189,10 @@ def _pipeline_marker(
     pipeline.update(_pending_marker_facts(marker, now))
     attributed = _marker_attribution(marker, live_ids, now)
     if attributed is not None:
-        # R2.9 rule 5: the in-flight call of a verified-live run, not a recovery.
         pipeline["pendingMarkerAttributedTo"] = attributed
         source["detail"] = f"Nisi call in flight for live route {attributed}"
     else:
         pipeline["recoveryRequired"] = True
-        # Only the launcher's exact 3-key marker can be the live legacy route's own call.
-        # Any other object still needs recovery, including a 3-key or 5-key marker plus a field.
         pipeline["pendingMarkerForeign"] = not (
             _anonymous_legacy_marker(marker, now) and primary is not None and primary["layout"] == "legacy"
         )
@@ -224,7 +221,7 @@ def _anonymous_legacy_marker(marker: dict[str, Any], now: float) -> bool:
 
 
 _PENDING_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
-_PENDING_OPERATIONS = ("draft", "review", "answer")  # pipeline_integrations.IDENTITY_MODES
+_PENDING_OPERATIONS = ("draft", "review", "answer")
 
 
 def _pending_marker_facts(marker: dict[str, Any], now: float) -> dict[str, Any]:
@@ -267,8 +264,6 @@ def _mark_live_route(pipeline: dict[str, Any], source: dict[str, Any], mode: dic
         and mode.get("routeId") == pipeline["runId"]
         and pipeline.get("status") in ("recovery-required", "unresolved")
     ):
-        # A marker that belongs to no live run (pendingMarkerForeign) is not this route's call:
-        # the route runs, and that marker still needs recovery.
         foreign = pipeline.get("pendingMarkerForeign") is True
         pipeline.update(status="running", recoveryRequired=foreign, liveOwnerVerified=True)
         for step in pipeline["steps"]:
@@ -281,7 +276,6 @@ def _mark_live_route(pipeline: dict[str, Any], source: dict[str, Any], mode: dic
             + ("; a Nisi pending marker belongs to no live route" if foreign else "")
         )
         if pipeline.get("pendingMarkerUnreadable"):
-            # The route is live, but a marker that could not be read stays an error.
             source.update(state="error", detail=detail + "; Nisi marker invalid or unreadable")
         else:
             source.update(state="live", observationAgeSeconds=0.0, detail=detail)

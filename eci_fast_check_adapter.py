@@ -25,7 +25,7 @@ from remote_machines import PROTECTED_PORTS
 DEFAULT_MAX_TOKENS = 16384
 MIN_MAX_TOKENS = 8192
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-NOT_REPORTED = object()  # /props carried no is_sleeping field.
+NOT_REPORTED = object()
 SCORER_ID = "fast-check-screening-final-v4"
 PARSE_VERSION = "fast-check-parse-v4"
 PROMPT_ID = "fast-check-question-choices-v2"
@@ -171,7 +171,6 @@ def quantization_name(value):
     value = safe_text(value)
     if not value:
         return None
-    # llama.cpp ftype labels, e.g. "Q4_K - Medium" and "IQ4_XS - 4.25 bpw".
     match = re.fullmatch(r"(Q\d_K) - (Small|Medium|Large)", value, re.IGNORECASE)
     if match:
         return f"{match[1]}_{match[2][0]}".upper()
@@ -218,11 +217,6 @@ def choices_for(row):
 
 
 NUMBER = r"[+-]?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
-# Conservative screening suffixes, not arbitrary prose or unit conversion.
-# Word units and multi-letter abbreviations match in any case ('72 Dollars',
-# '5 usd', '12 KM'). The litre symbol accepts 'l' and 'L' ('5 L'); the
-# one-letter units m and g stay case-sensitive, because their capitals collide
-# with scale words such as '12 M' (million) and '12 G' (giga, grand).
 UNITS = (
     r"(?:(?i:dollars?|cents?|euros?|pounds?|yen|usd|eur|gbp|percent|"
     r"hours?|minutes?|seconds?|days?|weeks?|months?|years?|"
@@ -272,7 +266,6 @@ def unwrap_formatting(text):
 
 
 def final_marker(line):
-    # Markers and answers are often emphasized separately.
     line = re.sub(r"^(?:\*\*|__)((?:Final answer|Answer):)(?:\*\*|__)", r"\1", line.strip(), flags=re.I)
     line = unwrap_formatting(line)
     match = re.fullmatch(r"(####|(?:Final answer|Answer):)\s*(.+)", line, re.I)
@@ -303,7 +296,6 @@ def number_parts(text):
     token = token.strip()
     if token.endswith("."):
         token = token[:-1].rstrip()
-    # Strip only balanced LaTeX math delimiters and one complete box.
     for left, right in (("$$", "$$"), ("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")):
         if token.startswith(left) and token.endswith(right) and len(token) > len(left) + len(right):
             token = token[len(left) : -len(right)].strip()
@@ -330,7 +322,6 @@ def number_parts(text):
     if unit is None:
         unit = next((symbol for symbol in "$£€¥" if symbol in prefix), None)
     elif unit not in UNIT_SYMBOLS:
-        # Casefold word units so the cents check also catches '12 Cents'.
         unit = unit.casefold()
     token = matched.group("number")
     if "+" in prefix or "-" in prefix:
@@ -344,8 +335,6 @@ def number_parts(text):
         value = Decimal(token)
         if not value.is_finite() or abs(value.adjusted()) > 100:
             return None, unit
-        # Decimal.normalize() rounds to the process precision; scoring must
-        # preserve every supplied digit instead.
         result = format(value, "f")
         if "." in result:
             result = result.rstrip("0").rstrip(".")
@@ -386,8 +375,6 @@ def demonstrations_for(datasets):
             answer = number_answer(demo["answer"])
             if answer is None:
                 raise fast.ValidationError("GSM8K demonstration requires a numeric final answer")
-            # Keep worked reasoning supplied by the descriptor; never derive it
-            # from test references or fabricate demonstrations from test rows.
             lines = demo["answer"].strip().splitlines()
             reasoning = "\n".join(lines[:-1]) if len(lines) > 1 else ""
             reasoning = "\n".join(v for v in (demo.get("rationale", ""), reasoning) if v)
@@ -436,8 +423,6 @@ def parse_answer(content, row, benchmark):
             candidate = unwrap_formatting(candidate)
             label_match = re.fullmatch(r"(?:([A-Z0-9])|\(([A-Z0-9])\))[.]?", candidate, re.I)
             label = (label_match.group(1) or label_match.group(2)).upper() if label_match else None
-            # The requested label format has priority over text fallback. ARC
-            # can contain e.g. choice A's text "C" while label C is correct.
             if label in {key for key, _ in options}:
                 return label, "label"
             labeled_text = re.fullmatch(r"([A-Z0-9])[.)]\s+(.+)", candidate, re.I)
@@ -532,8 +517,6 @@ class OpenAIAdapter:
         self.served = {}
 
     def request(self, method, path, payload=None, *, optional=False, array=False):
-        # A direct numeric connection ignores proxy environment variables and
-        # http.client never follows redirects. No other host is ever resolved.
         connection = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
         deadline = time.monotonic() + self.timeout
         expired = threading.Event()
@@ -543,8 +526,6 @@ class OpenAIAdapter:
         timer_started = False
 
         def expire():
-            # Both the timer and the request thread can notice the deadline.
-            # Serialize them so observing expiry also waits for shutdown.
             with expiry_lock:
                 if expired.is_set():
                     return
@@ -562,9 +543,6 @@ class OpenAIAdapter:
             if time.monotonic() >= deadline:
                 raise TimeoutError("HTTP deadline")
 
-            # A socket inactivity timeout alone permits slow-drip headers/body
-            # to run forever. Shutdown this request's socket at the total
-            # deadline, even after HTTPConnection relinquishes it to a response.
             timer = threading.Timer(max(0, deadline - time.monotonic()), expire)
             timer.daemon = True
             timer.start()
@@ -616,8 +594,6 @@ class OpenAIAdapter:
             except (ValueError, UnicodeError, RecursionError):
                 raise ResponseError("invalid JSON response") from None
         except (socket.timeout, TimeoutError):
-            # socket.timeout was not a TimeoutError alias until Python 3.10.
-            # A synchronous timeout can beat the timer, including during connect.
             expire()
             raise TimeoutError("HTTP deadline") from None
         except (OSError, http.client.HTTPException):
@@ -683,12 +659,8 @@ class OpenAIAdapter:
                     if model[key] not in (None, value):
                         raise ResponseError("conflicting model facts")
                     model[key] = value
-        # Proxies may expose the same allowlisted facts in model metadata.
-        # Never retain the raw object.
         facts = dict(selected_meta)
         facts.update(props or {})
-        # Hardware is read per source and per key, /props first: one source's
-        # object never hides a key that only the other source reports.
         hardware = [source_hardware(props), source_hardware(selected_meta)]
         build = facts.get("build_info", {})
         if isinstance(build, str):
@@ -712,11 +684,9 @@ class OpenAIAdapter:
             runtime_build_id=self.backend_version,
         )
         self.available_memory_bytes = agreed_memory(hardware, "available_memory_bytes", 0)
-        # A figure anywhere else is not a recognized fact; only its presence is kept.
         self.unrecognized_available_memory = self.available_memory_bytes is None and reports_available_memory(
             props, models
         )
-        # Kept only for an operator-stated already-loaded check; never recorded raw.
         props_generation = (props or {}).get("default_generation_settings")
         self.served = dict(
             alias=(props or {}).get("model_alias"),
@@ -805,8 +775,6 @@ class OpenAIAdapter:
             "stream": False,
         }
         if self.ctx is not None:
-            # Conservative UTF-8 byte estimate plus chat framing; it is not a
-            # tokenizer measurement. Always reserve one further context token.
             headroom = self.ctx - prompt_size_estimate(payload["messages"]) - 1
             if headroom < 1:
                 raise fast.ValidationError("prompt estimate leaves no generation context")
@@ -956,7 +924,6 @@ def run(
     """
     if type(already_loaded) is not bool:
         raise fast.ValidationError("already_loaded must be a boolean")
-    # A stated available memory is a known reading, zero included.
     fast.numeric(available_memory_bytes, nullable=True, integer=True)
     fast.numeric(memory_bytes, 1, nullable=True, integer=True)
     adapter = OpenAIAdapter(
@@ -975,8 +942,6 @@ def run(
         datasets.update(data)
     plan = fast.make_plan(datasets, count=count, wall_budget_s=wall_budget_s)
     adapter.demonstrations = demonstrations_for(datasets)
-    # Validate all scorer inputs before contacting the server, including items
-    # outside the selected sample (they participate in the dataset identity).
     for benchmark, source in datasets.items():
         for row in source["items"]:
             reference(row, benchmark)
@@ -1175,7 +1140,6 @@ def main(argv=None):
         print("Interrupted; durable checkpoint retained. Repeat the same command to resume.", file=sys.stderr)
         return 130
     except (ValueError, TypeError, KeyError, OSError, ResponseError, http.client.HTTPException) as exc:
-        # Never echo untrusted server responses, sample content or local paths.
         message = str(exc) if isinstance(exc, fast.ValidationError) else type(exc).__name__
         print("Fast-check adapter failed: " + message, file=sys.stderr)
         return 2

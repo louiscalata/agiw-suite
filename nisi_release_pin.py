@@ -27,7 +27,6 @@ _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _VERSION = re.compile(rf"{_VERSION_TEXT}\Z")
 _UPSTREAM = re.compile(rf"{_OWNER_TEXT}/nisi\Z")
 _SOURCE_URL = re.compile(rf"https://github\.com/({_OWNER_TEXT})/nisi/releases/tag/v({_VERSION_TEXT})\Z")
-# Same release hosts scripts/vendor-sync.py already allows.
 _ASSET_HOSTS = frozenset(
     {
         "github.com",

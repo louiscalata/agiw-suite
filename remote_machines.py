@@ -143,7 +143,6 @@ def _unique(pairs):
 
 
 def _log_disabled(selected, reason):
-    # Suppress the same failure across sampler ticks.
     with _ERROR_LOCK:
         key = str(selected)
         if _CONFIG_ERRORS.get(key) != reason:
@@ -163,7 +162,6 @@ def load_config(path=None, environ=None):
     descriptor = None
     reason = "open_failed"
     try:
-        # Unsupported platforms disable just the feature instead of weakening custody.
         if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_NONBLOCK", "getuid")):
             raise ValueError("safe_open_unsupported")
         descriptor = os.open(selected, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -299,7 +297,6 @@ def _probe(target, fetch):
         else:
             reason = "upstream_error"
     except Exception as error:
-        # Only public reason codes may cross the boundary; never exception text.
         from inference_collect import ProbeError
 
         reason = error.reason if isinstance(error, ProbeError) else "probe_failed"
@@ -324,7 +321,6 @@ def _nodes(config, targets, results, now, interval, successes=None, starts=None,
     for machine in config["machines"]:
         machine_id = f"registry:{machine['id']}"
         children = [lane for lane in lanes if lane["machine"] == machine_id]
-        # Age each completed lane before rolling up the root.
         expire_map({"nodes": children}, now)
         stamps = [results[child["id"]][3] for child in children if child["observedAt"]]
         observed = _iso(min(stamps)) if stamps and len(stamps) == len(children) else None
@@ -543,9 +539,6 @@ def project_snapshot(snapshot):
             lane.get("health") == "ok" and isinstance(lane.get("modelId"), str) and bool(lane["modelId"])
             for lane in lanes
         )
-        # A /v1/models answer is endpoint reachability and identity only. It is
-        # not machine liveness, so the host state and health stay unknown here;
-        # only an actual host report (local or peer) can establish them.
         row = {
             "id": identity,
             "host": identity,

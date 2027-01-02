@@ -41,8 +41,6 @@ def freeze_inputs(source_fd, destination, inputs):
             else:
                 raise ValueError("Nonregular build input: " + name)
 
-        # Hold all inputs before copying any bytes. A renamed source directory or
-        # replaced filename cannot redirect a later copy outside this set.
         for name in inputs:
             open_input(name)
         if "vendor/nisi" in inputs:
@@ -76,7 +74,6 @@ def freeze_inputs(source_fd, destination, inputs):
                 after.st_ctime_ns,
             ):
                 raise ValueError("Build input changed while freezing: " + name)
-            # A script that was executable stays so (agiw-status is copied into the app and run by name).
             target.chmod(0o755 if before.st_mode & stat.S_IXUSR else 0o644)
 
 

@@ -83,7 +83,6 @@ def copy_bundle(destination: Path, source: Path = SOURCE) -> dict:
             target.write_bytes((Path(source) / name).read_bytes())
             target.chmod(0o644)
         verify(temporary)
-        # Exclusive mkdir prevents replacing a destination created during copying.
         destination.mkdir()
         try:
             for child in temporary.iterdir():

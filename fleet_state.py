@@ -16,8 +16,6 @@ from machine_state import finite_number as _number
 from machine_state import slot_current
 from machine_state import utc_iso as _iso
 
-# Only explicit probe failures establish unavailable endpoint evidence. New or
-# unrecognised producer reasons fail closed to unknown.
 ENDPOINT_FAILURES = frozenset({"refused", "timeout", "unavailable", "upstream_error", "tunnel_down"})
 ANSWERED_WITHOUT_IDENTITY = frozenset(
     {
@@ -99,8 +97,6 @@ def _machine_state(fact, row, freshness):
             if key in row:
                 fact["evidence"][key] = None
     if not row or _identity_only(row):
-        # Registry rows carry endpoint reachability and identity only; even a
-        # legacy producer's "up" on such a row is not a host report.
         fact.update(reason="host_not_measured")
     elif freshness == "invalid_expiry":
         fact.update(reason="invalid_expiry")
@@ -134,8 +130,6 @@ def _report_metadata(row, sources):
     ]
     carriers = [row] + ([row["source"]] if isinstance(row.get("source"), dict) else [])
 
-    # Explicit report attribution wins over source hints. Conflicting source
-    # attribution blocks the legacy fallback rather than choosing one by order.
     def targets(items):
         return {
             item[key]
@@ -172,7 +166,6 @@ def _coverage(lanes):
 def _build_roots(nodes):
     """Build the configured machine roots from inference nodes."""
     roots = {node["id"]: node for node in nodes if isinstance(node.get("id"), str) and node.get("role") == "machine"}
-    # Include a root even when a producer emitted only its configured child.
     for node in nodes:
         parent = node.get("machine")
         if node.get("role") not in ("machine", "client") and isinstance(parent, str):
@@ -193,7 +186,6 @@ def _local_identity(snapshot, rows, roots):
     local_id = (
         str(local_rows[0].get("id") or local_rows[0].get("host") or default_local) if local_rows else default_local
     )
-    # This observer remains visible when no endpoint or report has answered.
     roots.setdefault(local_id, {"id": local_id, "label": "This Mac" if local_id == "mac" else "This machine"})
     return local_id
 
@@ -227,9 +219,6 @@ def _merge_root_rows(snapshot, rows, roots, metadata, local_id, legacy_peer_id):
         if not isinstance(identity, str) or not identity:
             continue
         report_id = identity
-        # The registry's replacement declaration names the legacy Windows peer
-        # source. Labels never establish identity; an explicit per-report ID
-        # takes precedence over the platform-level legacy declaration.
         attributed, has_attribution, _marked = metadata[id(row)]
         if attributed in roots:
             identity = attributed
@@ -238,7 +227,6 @@ def _merge_root_rows(snapshot, rows, roots, metadata, local_id, legacy_peer_id):
         if row.get("observationSource") == "registry":
             roots.setdefault(identity, {"id": identity, "label": row.get("label"), "observationSource": "registry"})
             continue
-        # A never-observed synthetic placeholder supplies no peer evidence.
         if (
             replacement_id
             and row.get("platform") == "windows"
@@ -263,7 +251,7 @@ def _build_lane_facts(nodes, now):
         if node.get("role") in ("machine", "client") or not isinstance(node.get("id"), str):
             continue
         if node.get("reason") == "not_configured":
-            continue  # An optional, unconfigured service is not a fleet lane.
+            continue
         identity, parent = node["id"], node.get("machine")
         if any(item["id"] == identity for item in lanes):
             continue
@@ -304,9 +292,6 @@ def _build_machine_facts(snapshot, roots, lanes, by_id, peer_reports, local_id, 
         row = by_id.get(identity)
         if row and identity == local_id:
             row = copy.deepcopy(row)
-            # A publisher can invalidate a source after constructing its host
-            # summary. Retained summary counts cannot override that later loss
-            # of evidence. Alias counts intentionally need not equal row counts.
             local_hosts = {local_id, snapshot.get("host"), row.get("host")}
             if row.get("platform") in ("mac", "macos"):
                 local_hosts.add("mac")

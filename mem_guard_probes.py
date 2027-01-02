@@ -109,7 +109,7 @@ def parse_simctl_booted(text: str) -> list[str]:
 _PROC_PIDTBSDINFO = 3
 _PROC_PIDT_SHORTBSDINFO = 13
 _PROC_PIDPATHINFO_MAXSIZE = 4096
-SSTOP = 4  # pbi_status of a stopped (SIGSTOP) process
+SSTOP = 4
 
 
 class LibProc:
@@ -132,7 +132,7 @@ class LibProc:
         lib.proc_pidpath.restype = ctypes.c_int
         u32 = ctypes.c_uint32
 
-        class Short(ctypes.Structure):  # struct proc_bsdshortinfo
+        class Short(ctypes.Structure):
             _fields_ = [
                 ("pid", u32),
                 ("ppid", u32),
@@ -149,7 +149,7 @@ class LibProc:
                 ("rfu", u32),
             ]
 
-        class Bsd(ctypes.Structure):  # struct proc_bsdinfo
+        class Bsd(ctypes.Structure):
             _fields_ = [
                 ("flags", u32),
                 ("status", u32),
@@ -202,7 +202,7 @@ class LibProc:
             got = self._lib.proc_listallpids(buf, ctypes.sizeof(buf))
             if got <= 0:
                 return None
-            if got < capacity:  # a full buffer may have been truncated: read again, larger
+            if got < capacity:
                 return [buf[i] for i in range(got) if buf[i] > 0]
         return None
 
@@ -318,7 +318,7 @@ class LevelFile:
         if written is None:
             return None
         age = self._clock() - written
-        if not -1.0 <= age <= self.max_age:  # stale, or written by a clock ahead of ours
+        if not -1.0 <= age <= self.max_age:
             return None
         level = _guard._level_fields(raw)
         if level["pressure"] is None and level["availablePercent"] is None:
@@ -385,12 +385,11 @@ class Probes:
         self._cache: dict[str, tuple[float, Any]] = {}
         self._pending: set[str] = set()
         self._pending_lock = _guard.threading.Lock()
-        self._grouped: Optional[tuple[Any, list[dict]]] = None  # (the ps rows it was built from, groups)
+        self._grouped: Optional[tuple[Any, list[dict]]] = None
         self._cli_failed: dict[str, float] = {}
         self._ram: Optional[int] = None
         self._page: Optional[int] = None
 
-    # -- sysctl ---------------------------------------------------------------------------
     def _raw(self, name: str, size: int) -> Optional[bytes]:
         try:
             raw = self._sysctl(name, size)
@@ -452,7 +451,6 @@ class Probes:
         except ValueError:
             return None
 
-    # -- cached slow probes -----------------------------------------------------------------
     def _cached(self, key: str, every: float, fn: Callable[[], Any]) -> Any:
         now = self._clock()
         hit = self._cache.get(key)
@@ -460,7 +458,7 @@ class Probes:
             return hit[1]
         if self._background:
             self._refresh(key, fn)
-            return hit[1] if hit is not None else None  # the latest value; a fresh one follows
+            return hit[1] if hit is not None else None
         try:
             value = fn()
         except Exception as exc:  # noqa: BLE001 - a failing probe reads as unknown
@@ -554,7 +552,6 @@ class Probes:
             _guard._debug_once("consumers", exc)
             return None
 
-    # -- one state ----------------------------------------------------------------------------
     def read(self, gpu_alloc_bytes: Optional[int] = None) -> dict[str, Any]:
         state: dict[str, Any] = dict.fromkeys(_guard.STATE_KEYS)
         state["sampledAt"] = self._wall()

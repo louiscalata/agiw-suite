@@ -28,8 +28,6 @@ MAX_ENDPOINT = 4096
 MAX_SNAPSHOT = 1024 * 1024
 MAX_MACHINES = 65
 TIMEOUT = 2.0
-# Accepted machine platforms. Linux remains readable when a retired node still
-# publishes a row; it is not required for a complete summary.
 PLATFORMS = {"mac": "mac", "windows": "windows", "linux": "linux"}
 REQUIRED_PLATFORMS = {"mac": "mac", "windows": "windows"}
 HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}\Z")
@@ -139,14 +137,12 @@ class _DeadlineSocket:
         self.deadline = deadline
 
     def makefile(self, mode):
-        # Enforce the deadline beneath HTTP parsing, including headers and chunk framing.
         raw = self.sock.makefile(mode, buffering=0)
         return io.BufferedReader(_DeadlineReader(raw, self.sock, self.deadline))
 
 
 def _snapshot(port, timeout):
     deadline = time.monotonic() + timeout
-    # HTTPConnection ignores proxy settings and cannot follow a redirect to a remote host.
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     connection.response_class = lambda sock, **kwargs: http.client.HTTPResponse(
         _DeadlineSocket(sock, deadline), **kwargs
@@ -237,8 +233,6 @@ def _summary(data, now):
                 raise StatusUnavailable("schema_invalid")
             registry_ids.add(identity)
             replaces_windows |= row.get("replaces") == "legacy-pc"
-            # Keep only membership metadata; raw probe health and lane evidence
-            # are not host-health claims or part of this compact CLI summary.
             membership = {
                 key: row[key]
                 for key in ("id", "host", "platform", "label", "observationSource", "replaces", "observedAt")
@@ -304,7 +298,6 @@ def _summary(data, now):
         )
         if row["state"] != "unknown" and current_age is None:
             raise StatusUnavailable("schema_invalid")
-        # Legacy rows carry age at sample time; current rows retain their original timestamp.
         projected = {**row, "ageSeconds": current_age}
         if row.get("modelsComplete") is not True:
             projected.update(modelsComplete=False, loadedCount=None, busyCount=None)
@@ -326,8 +319,6 @@ def _summary(data, now):
         or isinstance(data.get("inference"), dict)
         and "remoteMachines" in data["inference"]
     ):
-        # The server ages facts before legacy expiry clears retained readings.
-        # Rebuilding from that projected snapshot can lose those decisions.
         fleet = data["fleetState"] if "fleetState" in data else build_fleet_state(data, now=now)
         if not isinstance(fleet, dict):
             raise StatusUnavailable("schema_invalid")

@@ -17,7 +17,6 @@ _worker: threading.Thread | None = None
 
 
 if sys.platform == "darwin" and not hasattr(os, "waitid"):
-    # Python 3.9 lacks waitid. A late kqueue registration can miss the exit.
     import ctypes
 
     class _SigInfo(ctypes.Structure):
@@ -41,7 +40,6 @@ def _peek_exit(pid: int) -> int | None:
         if not info or not info.si_pid:
             return None
         return info.si_status if info.si_code == os.CLD_EXITED else -info.si_status
-    # Darwin P_PID, WEXITED | WNOHANG | WNOWAIT, CLD_EXITED.
     status = _SigInfo()
     if _waitid(1, pid, ctypes.byref(status), 4 | os.WNOHANG | 0x20):
         error = ctypes.get_errno()
@@ -65,7 +63,6 @@ def wait_for_exit(child: subprocess.Popen, timeout: float) -> int:
         except InterruptedError:
             code = None
         except ChildProcessError:
-            # Another reaper took the leader. Disarm group cleanup.
             child.poll()
             raise
         if code is not None:
@@ -87,7 +84,6 @@ def kill_group(child: subprocess.Popen, *, exited: bool = False) -> bool:
     try:
         os.killpg(child.pid, signal.SIGKILL)
     except PermissionError as error:
-        # Darwin can deny killpg for a lone zombie. Signal zero only checks existence.
         if not exited or error.errno != errno.EPERM:
             raise
         child.wait(timeout=0)

@@ -103,7 +103,6 @@ def lmstudio_dflash_load_fields(effective_config: dict | None) -> list[dict]:
         fields.append({"key": "llm.load.speculativeDecoding.draftDflashSidecar", "value": True})
         fields.append({"key": "llm.load.speculativeDecoding.draftSimple", "value": False})
 
-    # Explicitly disable other draft kinds that are not supported by this config
     fields.append({"key": "llm.load.speculativeDecoding.draftMtp", "value": False})
     fields.append({"key": "llm.load.speculativeDecoding.draftDspark", "value": False})
     fields.append({"key": "llm.load.speculativeDecoding.draftDsparkSidecar", "value": False})

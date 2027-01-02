@@ -87,17 +87,15 @@ MAX_INBOUND_INVITES = 4
 MAX_CONNECTIONS = 8
 PER_SOURCE_CONNECTIONS = 2
 CONTROL_CHALLENGE_TTL = 10.0
-REQUEST_DEADLINE = 6.0  # absolute, from accept to close, so drip-fed headers cannot hold a slot
-FETCH_DEADLINE = 4.0  # absolute, from connect to last byte
+REQUEST_DEADLINE = 6.0
+FETCH_DEADLINE = 4.0
 MAX_ENDPOINT_CANDIDATES = 4
-SELF_STATUS_DEADLINE = 3.0  # shared provider wait, below both HTTP request deadlines
-STATUS_MAX_AGE = 60.0  # a status whose observedAt is older (or further ahead) than this is refused
+SELF_STATUS_DEADLINE = 3.0
+STATUS_MAX_AGE = 60.0
 HOST_KINDS = ("mac", "windows", "linux")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 StatusProvider = Callable[[], dict]
-
-# ---------- SPAKE2 over the RFC 3526 2048-bit MODP group (prime-order subgroup of quadratic residues) ----------
 
 P = int(
     "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD"
@@ -109,7 +107,7 @@ P = int(
     16,
 )
 Q = (P - 1) // 2
-G = 4  # 2^2 generates the order-Q subgroup
+G = 4
 
 
 def _hash_to_group(label: bytes) -> int:
@@ -182,17 +180,12 @@ class Spake:
         ke, ka = digest[:32], digest[32:]
         kdf = lambda key, label: hmac.new(key, label, hashlib.sha256).digest()  # noqa: E731
         kc_inviter, kc_joiner = kdf(ka, b"ConfirmationKeys inviter"), kdf(ka, b"ConfirmationKeys joiner")
-        # Ke becomes the link key only after both confirmations verify; callers pin nothing before that.
         return {
             "link": kdf(ke, b"agiw-peer link key"),
             "inviterConfirm": hmac.new(kc_inviter, transcript, hashlib.sha256).hexdigest(),
             "joinerConfirm": hmac.new(kc_joiner, transcript, hashlib.sha256).hexdigest(),
-            # Sent by the inviter only after it has pinned; the joiner pins only after verifying it.
             "finishAck": hmac.new(kc_inviter, b"pinned\n" + transcript, hashlib.sha256).hexdigest(),
         }
-
-
-# ---------- identity and trust store ----------
 
 
 def default_state_dir() -> Path:
@@ -214,28 +207,23 @@ class LooseSecret(PermissionError):
     trust records quarantined (re-pairing required), because tightening permissions cannot un-read it."""
 
 
-_verified: dict[str, tuple] = {}  # POSIX only: path -> (inode, ctime_ns); any chmod or ACL edit changes ctime
-# One control-token read or rotation, or one Windows folder tightening, at a time in this process.
-# Reentrant: load_control_token holds it while _restrict_dir and _write_private tighten under it.
+_verified: dict[str, tuple] = {}
 _token_lock = threading.RLock()
 _quarantine_lock = threading.Lock()
-_quarantined: dict[str, list[str]] = {}  # trusted folder -> node UUIDs this process quarantined, newest last
+_quarantined: dict[str, list[str]] = {}
 
-# Windows: owners and DACLs are read with the Win32 security API (ctypes, stdlib) by SID, never by
-# parsing account names, and on every use. Nothing is cached there: Windows st_ctime is the creation
-# time, so an access-list edit leaves (inode, ctime) unchanged.
 _SYSTEM_SID, _ADMINS_SID = "S-1-5-18", "S-1-5-32-544"
-_OWNER_RIGHTS_SID = "S-1-3-4"  # Refers to the object owner, which must be this account first.
-_ALLOW_ACES = (0x0, 0x9)  # ACCESS_ALLOWED, ACCESS_ALLOWED_CALLBACK: the SID follows the mask
-_ALLOW_OBJECT_ACES = (0x5, 0xB)  # ACCESS_ALLOWED_OBJECT, ACCESS_ALLOWED_CALLBACK_OBJECT
-_DENY_ACES = (0x1, 0x6, 0xA, 0xC)  # the deny forms of the four above
+_OWNER_RIGHTS_SID = "S-1-3-4"
+_ALLOW_ACES = (0x0, 0x9)
+_ALLOW_OBJECT_ACES = (0x5, 0xB)
+_DENY_ACES = (0x1, 0x6, 0xA, 0xC)
 _win_api_cache: list = []
 _win_user: list[str] = []
-_win_tightened: set[str] = set()  # folders this process has set an exact DACL on (still verified every call)
+_win_tightened: set[str] = set()
 
 
 def _is_reparse(info: Any) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    return bool(getattr(info, "st_file_attributes", 0) & 0x400)
 
 
 def _ace_allow_sid(ace: bytes) -> bytes | None:
@@ -253,10 +241,10 @@ def _ace_allow_sid(ace: bytes) -> bytes | None:
         if size < 12:
             raise LooseSecret("malformed access entry")
         flags = int.from_bytes(ace[8:12], "little")
-        offset = 12 + (16 if flags & 1 else 0) + (16 if flags & 2 else 0)  # ObjectType, InheritedObjectType
+        offset = 12 + (16 if flags & 1 else 0) + (16 if flags & 2 else 0)
     else:
         raise LooseSecret(f"unrecognised access entry type {kind}")
-    if size < offset + 8 or ace[offset] != 1 or ace[offset + 1] > 15:  # SID revision 1, <= 15 sub-authorities
+    if size < offset + 8 or ace[offset] != 1 or ace[offset + 1] > 15:
         raise LooseSecret("malformed SID in an access entry")
     end = offset + 8 + 4 * ace[offset + 1]
     if end > size:
@@ -380,7 +368,6 @@ def _win_dpapi(data: bytes, entropy: bytes, protect: bool) -> bytes:
     )
     del keep_in, keep_extra
     if not ok:
-        # A failed unprotect does not establish that the record was exposed.
         raise PermissionError("DPAPI could not seal the secret" if protect else "DPAPI could not open the secret")
     try:
         return ctypes.string_at(result.pbData, result.cbData)
@@ -398,10 +385,6 @@ def _win_unprotect(blob: bytes, entropy: bytes) -> bytes:
 
 SEAL_PREFIX = "dpapi1:"
 
-# Windows: each trust record carries a random generation for this local UUID and peer UUID
-# in this account's registry (HKCU, outside the state folder, writable only by this account and admins).
-# Unpairing or quarantining deletes the registry value, so restoring an exact old record file - even a
-# genuine sealed one whose link key a former peer still knows - can never bring that trust back.
 _GENERATIONS = r"Software\AGIW\PeerLink\TrustGenerations"
 
 
@@ -448,12 +431,12 @@ def _gen_revoke_all(node: str | None = None) -> None:
             try:
                 name = winreg.EnumValue(key, index)[0]
             except OSError as exc:
-                if getattr(exc, "winerror", None) == 259:  # ERROR_NO_MORE_ITEMS
+                if getattr(exc, "winerror", None) == 259:
                     break
-                raise  # anything else (access denied, key deleted...) is not "done": nothing gets tightened
+                raise
             if node is None or name.casefold().rsplit(":", 1)[-1] == node:
                 winreg.DeleteValue(key, name)
-                index = 0  # Deleting a registry value can reorder the remaining names.
+                index = 0
             else:
                 index += 1
 
@@ -475,7 +458,6 @@ def _gen_current(local: str, node: str, generation: str) -> str | None:
     current = _gen_get(name)
     if current is not None:
         return current
-    # Only the record matching the old value can claim it. Copy before removing it.
     legacy = _gen_get(node)
     if legacy is None or not hmac.compare_digest(legacy, generation):
         return None
@@ -491,13 +473,11 @@ def _gen_revoke(state_dir: Path, node: str, *, legacy: bool) -> None:
         return
     identity = _identity_or_damaged(state_dir / IDENTITY_FILE) or _identity_or_damaged(state_dir / IDENTITY_BACKUP)
     if identity is None:
-        # A later identity restore must not revive this peer under any local UUID.
         _gen_revoke_all(node)
         return
     name = f"{identity[0]}:{node}"
     current = _gen_get(name)
     if current is not None:
-        # A migration interrupted after the copy may have left both values.
         if _gen_get(node) == current:
             _gen_delete(node)
         _gen_delete(name)
@@ -558,15 +538,14 @@ def _win_current_sid() -> str:
     if not _win_user:
         ctypes, wintypes, advapi32, kernel32 = _win_api()
         token = wintypes.HANDLE()
-        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
             raise PermissionError("cannot identify the current Windows account")
         try:
             size = wintypes.DWORD(0)
-            advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser: learn the size
+            advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
             buffer = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(ctypes.c_void_p)))
             if not size.value or not advapi32.GetTokenInformation(token, 1, buffer, size, ctypes.byref(size)):
                 raise PermissionError("cannot identify the current Windows account")
-            # TOKEN_USER begins with SID_AND_ATTRIBUTES, whose first member is the PSID.
             _win_user.append(_win_sid_text(ctypes.c_void_p.from_buffer(buffer).value))
         finally:
             kernel32.CloseHandle(token)
@@ -578,7 +557,7 @@ def _win_owner_and_allow_sids(target: int | str) -> tuple[str, list[str] | None]
     file checked is the file read, or of a path (folders). The SID list is None for a NULL DACL."""
     ctypes, _wintypes, advapi32, kernel32 = _win_api()
     owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-    wanted = 0x1 | 0x4  # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION; object type 1 = SE_FILE_OBJECT
+    wanted = 0x1 | 0x4
     if isinstance(target, int):
         import msvcrt
 
@@ -604,15 +583,15 @@ def _win_owner_and_allow_sids(target: int | str) -> tuple[str, list[str] | None]
         owner_sid = _win_sid_text(owner.value)
         if not dacl.value:
             return owner_sid, None
-        info = (ctypes.c_uint32 * 3)()  # ACL_SIZE_INFORMATION: AceCount, AclBytesInUse, AclBytesFree
-        if not advapi32.GetAclInformation(dacl, info, ctypes.sizeof(info), 2):  # AclSizeInformation
+        info = (ctypes.c_uint32 * 3)()
+        if not advapi32.GetAclInformation(dacl, info, ctypes.sizeof(info), 2):
             raise PermissionError("could not read the access list")
         sids = []
         for index in range(info[0]):
             ace = ctypes.c_void_p()
             if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
                 raise PermissionError("could not read the access list")
-            size = ctypes.c_uint16.from_address(ace.value + 2).value  # ACE_HEADER.AceSize
+            size = ctypes.c_uint16.from_address(ace.value + 2).value
             sid = _ace_allow_sid(ctypes.string_at(ace.value, size))
             if sid is not None:
                 sids.append(_win_sid_text(ctypes.create_string_buffer(sid, len(sid))))
@@ -626,8 +605,6 @@ def _win_check_private(target: int | str, label: str, dacl: bool = True) -> None
     me = _win_current_sid()
     owner, sids = _win_owner_and_allow_sids(target)
     if owner != me:
-        # Another account's ownership does not establish that this secret was private to our account,
-        # whatever today's access list says. OWNER RIGHTS is accepted only after this owner check.
         raise LooseSecret(f"{label} is owned by {owner}, not by this account")
     if dacl:
         if sids is None:
@@ -645,8 +622,6 @@ def _secret_kind(path: str) -> str | None:
     if name == "control-token":
         return "token"
     if name.endswith(".json") and UUID_RE.fullmatch(name[:-5]):
-        # Wherever it sits: a 'trusted' folder renamed to anything else can still be reached through an
-        # alias (a Windows 8.3 short name TRUSTED), so a record is retired by its own name, not its folder's.
         return "trust"
     return None
 
@@ -705,7 +680,7 @@ def _win_retire_exposed(directory: Path, unconditional: bool = False) -> None:
             try:
                 info = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
-                continue  # gone since it was listed (a temporary file renamed into place)
+                continue
             if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
                 continue
             if stat.S_ISDIR(info.st_mode):
@@ -718,7 +693,7 @@ def _win_retire_exposed(directory: Path, unconditional: bool = False) -> None:
                 try:
                     _win_check_private(entry.path, entry.name)
                     continue
-                except OSError:  # readable by others, or its access list cannot be read: never used again
+                except OSError:
                     pass
             try:
                 if kind == "token":
@@ -735,25 +710,15 @@ def _win_restrict_dir(directory: Path, info: Any) -> None:
     key, me = str(directory), _win_current_sid()
     system = _win_system_dir()
     with _token_lock:
-        # Observed under the lock: a decision taken on an access list read before another thread tightened
-        # the folder and paired a peer would revoke that fresh pairing.
         owner, sids = _win_owner_and_allow_sids(key)
         if owner != me:
             raise PermissionError(f"{directory} belongs to another account ({owner})")
         private = sids is not None and all(sid in (me, _SYSTEM_SID, _ADMINS_SID, _OWNER_RIGHTS_SID) for sid in sids)
         if private and key in _win_tightened:
             return
-        # Every tightening is preceded by retiring the secrets below that others could read, under the
-        # same lock that guards control-token reads and trust-record writes, so no exposure is laundered
-        # by any caller. A folder that was open to others retires every secret below it.
         if not private:
-            # A trust record may be hidden under any name and put back after tightening through a handle opened
-            # earlier; only revoking every pairing's generation makes such a copy worthless. If this raises,
-            # nothing is tightened, so the next attempt sees the open folder again.
             _gen_revoke_all()
         _win_retire_exposed(directory, unconditional=not private)
-        # icacls (by full path) only sets the restriction (no inherited entries, full control for this
-        # account's SID); what is accepted is decided by reading the security descriptor back.
         result = subprocess.run(
             [ntpath.join(system, "icacls.exe"), key, "/inheritance:r", "/grant:r", f"*{me}:(OI)(CI)F", "/Q"],
             capture_output=True,
@@ -764,8 +729,6 @@ def _win_restrict_dir(directory: Path, info: Any) -> None:
             raise PermissionError("icacls could not make the peer-link folder private")
         _win_check_private(key, directory.name)
         if not private:
-            # Nothing of ours was written since the first pass (this lock is held), so any secret now
-            # present was put there by someone else before the folder closed: retire it as well.
             _win_retire_exposed(directory, unconditional=True)
         _win_tightened.add(key)
 
@@ -804,7 +767,7 @@ def _restrict_dir(directory: Path) -> None:
         return
     if info.st_uid != os.getuid():
         raise PermissionError(f"{directory} belongs to another user")
-    os.chmod(directory, 0o700)  # the folder holds no secret itself; each secret file is checked on read
+    os.chmod(directory, 0o700)
     if sys.platform == "darwin":
         subprocess.run(["/bin/chmod", "-N", key], capture_output=True, timeout=10)
         _only_me(directory, True)
@@ -909,9 +872,6 @@ def _read_private(path: Path, secret: bool = True) -> str:
         if not stat.S_ISREG(info.st_mode):
             raise PermissionError(f"{path.name} is not a regular file")
         if windows:
-            # No cache on Windows (ctime there is the creation time): the owner, and for key material the
-            # DACL, are read from this open handle on every read. A secret that was readable before its
-            # folder was tightened is not here any more: _win_retire_exposed removed it from disk first.
             _win_check_private(fd, path.name, dacl=secret)
         else:
             if info.st_uid != os.getuid():
@@ -936,7 +896,6 @@ def load_control_token(state_dir: Path) -> str:
         _restrict_dir(state_dir)
         path = state_dir / "control-token"
         for variant in _case_variants(state_dir, "control-token"):
-            # Not a name this code ever writes: whatever it holds was put there by someone else.
             try:
                 os.unlink(state_dir / variant)
             except FileNotFoundError:
@@ -948,8 +907,6 @@ def load_control_token(state_dir: Path) -> str:
         except FileNotFoundError:
             pass
         except (OSError, ValueError):
-            # Possibly exposed, unreadable, or not text (UnicodeDecodeError is a ValueError): never reuse
-            # it. A fresh token invalidates any copy.
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -978,8 +935,6 @@ class TrustStore:
             return list(_quarantined.get(str(self.dir), []))
 
     def load(self) -> dict[str, dict]:
-        # Same lock as pin() and remove(), taken first in all three, so a check that finds a stale record can
-        # never quarantine a newer pairing written in between.
         with _token_lock:
             return self._load()
 
@@ -990,23 +945,19 @@ class TrustStore:
         try:
             os.lstat(self.dir)
         except OSError:
-            return pins  # nothing paired yet; reading never creates the folder
+            return pins
         if not _trust_folder_genuine(self.dir):
-            return pins  # 'TRUSTED', a short-name alias or a link is not a folder this code made: no trust
+            return pins
         try:
-            # Owner, permissions, and no link or reparse point, checked before anything in it is listed.
             _restrict_dir(self.dir)
         except (OSError, subprocess.SubprocessError):
-            return pins  # a folder we cannot vouch for yields no trust at all
+            return pins
         try:
-            # Listed by hand, matched without regard to case, so every platform sees the same entries
-            # (glob is case-sensitive on macOS but not on Windows) and planted variants are set aside.
             files = sorted(self.dir / n for n in os.listdir(self.dir) if n.casefold().endswith(".json"))
         except OSError:
             return pins
         for path in files:
             if path.name != path.name.casefold() and _secret_kind(str(path)) == "trust":
-                # '<UUID>.JSON' and similar: never written by this code, so planted; set aside, never trusted.
                 try:
                     _quarantine_trust_record(str(path), self.dir.parent)
                 except OSError:
@@ -1015,7 +966,6 @@ class TrustStore:
             try:
                 pin = strict_json(_read_private(path))
             except LooseSecret:
-                # Someone else could have read this link key: stop trusting it; the user pairs again.
                 try:
                     _quarantine_trust_record(str(path), self.dir.parent)
                 except OSError:
@@ -1032,7 +982,6 @@ class TrustStore:
                     continue
                 legacy = True
                 try:
-                    # Bound to this record's UUID, so a sealed key cannot be moved to another peer's record.
                     opened = _unseal(pin["linkKey"], "agiw-peer link " + path.stem)
                     if os.name == "nt":
                         key_hex, _, generation = opened.partition(":")
@@ -1040,7 +989,6 @@ class TrustStore:
                             local, _ = _read_identity(self.dir.parent / IDENTITY_FILE)
                             current = _gen_current(local, path.stem, generation)
                         except (OSError, IdentityDamaged) as exc:
-                            # Retry without moving the record or granting trust.
                             self.registry_error = type(exc).__name__
                             self.unreadable.add(path.stem)
                             continue
@@ -1073,11 +1021,11 @@ class TrustStore:
                     "the pairing folder is not the one this program made (a differently "
                     "cased, aliased or linked 'trusted'); remove it, then pair again"
                 )
-            _restrict_dir(self.dir)  # create or validate before anything inside it is listed or removed
+            _restrict_dir(self.dir)
             if not _trust_folder_genuine(self.dir):
                 raise PermissionError("the pairing folder changed while it was being checked; pair again")
             for variant in _case_variants(self.dir, path.name):
-                try:  # a case variant would capture the canonical write on a case-insensitive volume
+                try:
                     os.unlink(self.dir / variant)
                 except FileNotFoundError:
                     pass
@@ -1091,9 +1039,6 @@ class TrustStore:
             stored = key.hex()
             if os.name == "nt":
                 registry_name = f"{load_identity(self.dir.parent)}:{node}"
-                # A re-pin of a record that just loaded (same key) keeps the generation that record carries
-                # and never sets the registry, so a failed or missing write leaves the record loadable. A
-                # first pin, with no record loaded, sets a new one.
                 if old:
                     generation = _unseal(old["linkKey"], "agiw-peer link " + node).partition(":")[2]
                 else:
@@ -1109,12 +1054,6 @@ class TrustStore:
                     "pinnedAt": int(time.time() * 1000),
                 }
             )
-            # Another process can unpair (and pair again) after the load above; _token_lock does not stop it.
-            # A generation that is gone or changed means this re-pin's record was revoked: write nothing.
-            # One window is left, between this check and the file replace: the record written there carries
-            # the revoked generation, so it never loads, but this call still succeeds, and it can overwrite a
-            # newer pairing's record, which is then lost (pair again). A revocation before the load above is
-            # not visible here: that pin is a first pin.
             if os.name == "nt" and old and _gen_get(registry_name) != generation:
                 raise PermissionError("this pairing was revoked while it was being saved; pair again")
             _write_private(path, record)
@@ -1149,12 +1088,10 @@ def _no_constants(name: str):
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
-    # json.loads keeps the last of two equal keys; a signed document with two "health" keys must not
-    # mean whichever one a reader happens to keep.
     out: dict[str, Any] = {}
     for key, value in pairs:
         if key in out:
-            raise ValueError("duplicate key")  # never echo a peer-chosen key into local status rows
+            raise ValueError("duplicate key")
         out[key] = value
     return out
 
@@ -1191,9 +1128,6 @@ class NonceCache:
             return True
 
 
-# ---------- hello beacons ----------
-
-
 def make_hello(node: str, host: str, name: str, port: int, now: float) -> bytes:
     return canonical({"p": PROTOCOL, "node": node, "host": host, "name": name[:64], "port": port, "ts": round(now, 3)})
 
@@ -1225,9 +1159,6 @@ def read_hello(data: bytes) -> dict | None:
     return {"node": node, "host": body["host"], "name": name, "port": port}
 
 
-# ---------- status documents ----------
-
-
 def _parse_iso(text: str) -> float:
     import datetime as _dt
 
@@ -1245,7 +1176,6 @@ def validate_status(doc: Any, host: str, now: float | None = None) -> dict:
         if isinstance(doc, dict) and doc.get("kind") == "agiw-peer"
         else (doc.get("host") if isinstance(doc, dict) else None)
     )
-    # type() so True and 1.0 (both == 1 in Python) are not taken for schema 1
     if (
         not isinstance(doc, dict)
         or type(doc.get("schemaVersion")) is not int
@@ -1274,8 +1204,6 @@ def validate_status(doc: Any, host: str, now: float | None = None) -> dict:
     return doc
 
 
-# Nisi and Jev as peers see them: one fixed label per component and one fixed detail per state. This is the
-# only component text that leaves a machine; free text from a status file or an observer is never forwarded.
 COMPONENTS = (
     (
         "nisi",
@@ -1310,7 +1238,7 @@ def _scalar(value: Any, kind: type, limit: int = 128) -> Any:
         return None
     try:
         return value if math.isfinite(float(value)) else None
-    except OverflowError:  # an int too large for a float, like machine_state.finite_number
+    except OverflowError:
         return None
 
 
@@ -1322,7 +1250,6 @@ def hands_off_flag(value: Any) -> bool | None:
     return value if type(value) is bool else None
 
 
-# Model files publish only their final name.
 MODEL_FILE_SUFFIXES = (
     ".gguf",
     ".safetensors",
@@ -1350,7 +1277,6 @@ def _strip_model_suffix(name: str) -> str:
     return name
 
 
-# First folders of a path, never of a registry id. Under a home folder the next name is an account name.
 _HOME_ROOTS = ("users", "home")
 _SYSTEM_ROOTS = _HOME_ROOTS + (
     "private",
@@ -1397,12 +1323,9 @@ def public_id(value: Any) -> str | None:
     if not text:
         return None
     if "%" in text:
-        # Percent-encoded separators ('file:%2FUsers%2Falice%2F...') are judged by what they decode to, and an id
-        # with any '%' (even a malformed escape) is never a registry id: only a safe final name is published.
         decoded = urllib.parse.unquote(text)
         return _final_name(decoded) if decoded.isprintable() else None
     if ":" in text and (not _TAG_ID.match(text) or text.split(":", 1)[0].split("/")[-1].lower() in _URI_SCHEMES):
-        # URI schemes and other colon forms; only (publisher/)name:tag ids pass on to the registry rules below
         return _final_name(text)
     unified = text.replace("\\", "/")
     parts = unified.split("/")
@@ -1440,7 +1363,6 @@ def published_id(value: Any, *, limit: int = 120) -> str | None:
 
 
 def served_model(value: Any) -> Any:
-    # Resolve paths before the field limit can cut off the file name.
     return public_id(value) if isinstance(value, str) and _has_path_separator(value) else value
 
 
@@ -1462,7 +1384,6 @@ class PublicIds:
 
 
 def _project_models(doc: dict, out: dict, *, published: bool) -> None:
-    # The publisher's uncapped model count, so a reader can tell a whole list from a capped one.
     if type(doc.get("modelsTotal")) is int and 0 <= doc["modelsTotal"] <= 1 << 16:
         out["modelsTotal"] = doc["modelsTotal"]
     for key in ("modelsComplete", "loadedListComplete"):
@@ -1472,7 +1393,6 @@ def _project_models(doc: dict, out: dict, *, published: bool) -> None:
     for model in doc["models"][:MAX_MODELS]:
         name = ids.project(model["id"], published=published)
         if name is None or ids.collision:
-            # Presence readers infer completeness from the total when the flag is absent.
             if "modelsComplete" in doc or doc.get("kind") == "agiw-peer":
                 out["modelsComplete"] = False
             if "loadedListComplete" in doc:
@@ -1515,9 +1435,6 @@ def _project_memory(doc: dict, out: dict) -> None:
 
 
 def _project_components(doc: dict, out: dict) -> None:
-    # Route components (Nisi, Jev): known ids, the table's own label, a short state word and one age. Detail
-    # crosses only when it is exactly the fixed sentence COMPONENTS holds for that state; any other text (a
-    # path, an account name) stays on the machine.
     components = doc.get("components") if isinstance(doc.get("components"), list) else []
     rows, seen = [], set()
     for item in components[:4]:
@@ -1534,7 +1451,6 @@ def _project_components(doc: dict, out: dict) -> None:
         state = item.get("state")
         if isinstance(state, str) and _STATE_WORD.match(state):
             row["state"] = state
-            # Only the fixed sentence for that state crosses; any other text (a path, a user name) stays home.
             expected = details.get(state)
             if expected is not None and item.get("detail") == expected:
                 row["detail"] = expected
@@ -1599,16 +1515,15 @@ def lmstudio_status(base: str = "http://127.0.0.1:1234", host: str = "mac") -> S
 
     def provide() -> dict:
         models = []
-        omitted = 0  # publishable entries past the MAX_MODELS cut, so a capped list is never read as whole
+        omitted = 0
         try:
             data = model_list(read("/api/v0/models"))
         except OSError as exc:
-            close = getattr(exc, "close", None)  # an HTTPError holds the response open
+            close = getattr(exc, "close", None)
             if callable(close):
                 close()
             data = None
         if data is not None:
-            # An LM Studio listing that answers is validated whole or refused whole, never repaired.
             if not all(clean_id(item) for item in data):
                 raise ValueError("LM Studio inventory invalid")
             eligible = [item for item in data if item.get("type") in (None, "llm", "vlm")]
@@ -1713,8 +1628,6 @@ def linux_status(path: Path | None = None) -> StatusProvider:
     observed, fallback = file_status(path), minimal_status("linux")
 
     def provide() -> dict:
-        # Only a missing file means "no observer": an unreadable or stale one is refused (503), never
-        # replaced by a fresh minimal status that would make the machine look up.
         try:
             return observed()
         except FileNotFoundError:
@@ -1725,9 +1638,6 @@ def linux_status(path: Path | None = None) -> StatusProvider:
 
 def _iso(ts: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + f".{int(ts % 1 * 1000):03d}Z"
-
-
-# ---------- HTTP plumbing ----------
 
 
 def _exclusive(sock: socket.socket) -> None:
@@ -1754,8 +1664,6 @@ class LinkServer(ThreadingHTTPServer):
 
     def __init__(self, address, link: PeerLink):
         self.link = link
-        # Loopback control gets its own pool, so LAN connection floods cannot lock the owner out,
-        # and no single LAN address may hold more than PER_SOURCE_CONNECTIONS of the LAN pool.
         self.pools = {"local": threading.BoundedSemaphore(4), "lan": threading.BoundedSemaphore(MAX_CONNECTIONS)}
         self.per_source: dict[str, int] = {}
         self.source_lock = threading.Lock()
@@ -1879,13 +1787,13 @@ class LinkHandler(BaseHTTPRequestHandler):
         if not self._loopback_plain():
             return False
         ns, proof = self.headers.get("X-Agiw-Control-Nonce", ""), self.headers.get("X-Agiw-Control-Proof", "")
-        challenge = link.take_control_challenge(ns)  # single use: consumed even if what follows fails
+        challenge = link.take_control_challenge(ns)
         if challenge is None:
             return False
         nc, issued_under = challenge
         token = link.current_control_token()
         if token is None or not hmac.compare_digest(issued_under, control_token_id(token)):
-            return False  # rotated since the challenge was issued: the old token is revoked mid-exchange too
+            return False
         return _matches_digest(proof, control_client_proof(token, ns, nc, self.command, self.path, body))
 
     def do_GET(self):
@@ -1896,7 +1804,7 @@ class LinkHandler(BaseHTTPRequestHandler):
             nc = self.headers.get("X-Agiw-Client-Nonce", "")
             if not re.fullmatch(r"[0-9a-f]{32}", nc):
                 return self._send(400)
-            token = link.current_control_token()  # read and checked now; never a copy from startup
+            token = link.current_control_token()
             if token is None:
                 return self._send(503)
             ns = link.new_control_challenge(nc, token)
@@ -1909,8 +1817,6 @@ class LinkHandler(BaseHTTPRequestHandler):
         if self.path == "/control/peers" and self._local_control(b""):
             return self._json(200, link.snapshot())
         if self.path == "/control/status" and self._local_control(b""):
-            # Only `agiw status` asks for this one: it reads this machine's own status provider, which can take
-            # up to SELF_STATUS_DEADLINE, so the monitor's short-deadline poll of /control/peers never waits on it.
             return self._json(200, link.snapshot(include_self_status=True))
         self._send(404)
         return None
@@ -2078,7 +1984,7 @@ def _http(
     started = time.monotonic()
     conn = connection if connection is not None else http.client.HTTPConnection(address, port, timeout=deadline)
     expired = threading.Event()
-    held: list[socket.socket] = []  # getresponse() hands the socket to the response and clears conn.sock
+    held: list[socket.socket] = []
 
     def expire():
         expired.set()
@@ -2095,7 +2001,7 @@ def _http(
             if not conn.auto_open:
                 raise ConnectionError("peer closed the authenticated connection")
             conn.connect()
-        conn.auto_open = 0  # Never silently reconnect after authenticating a control listener.
+        conn.auto_open = 0
         held.append(conn.sock)
         if expired.is_set():
             raise TimeoutError("peer exceeded the deadline")
@@ -2172,9 +2078,6 @@ def fetch_status(link_key: bytes, me: str, address: str, port: int, peer_node: s
     return validate_status(strict_json(body), peer_host, time.time())
 
 
-# ---------- the link ----------
-
-
 class PeerLink:
     def __init__(
         self,
@@ -2194,25 +2097,22 @@ class PeerLink:
             raise ValueError("host must be one of " + ", ".join(HOST_KINDS))
         self.state_dir = state_dir
         self.node = load_identity(state_dir)
-        load_control_token(state_dir)  # created or rotated now; read again for every control exchange
+        load_control_token(state_dir)
         self.store = TrustStore(state_dir)
         self.host, self.name = host, name[:64]
         self.status_provider, self.status_port, self.beacon_port = status_provider, status_port, beacon_port
         self.bind, self.broadcast, self.allow_loopback = bind, broadcast, allow_loopback
         self.clock, self.on_change = clock, on_change
         self._nonces: dict[str, NonceCache] = {}
-        # server nonce -> (client nonce, expiry, id of the control token it was issued under)
         self._control_challenges: dict[str, tuple[str, float, str]] = {}
         self.allow_loopback_lan = allow_loopback
-        self._seen: dict[str, dict] = {}  # uuid -> last hello facts (address, port, lastHello, ...)
-        self._live: dict[str, dict] = {}  # uuid -> status / statusAt / error for paired peers
-        self._outbound: dict[str, dict] = {}  # invite id -> invite this node shows a PIN for
-        self._inbound: dict[str, dict] = {}  # peer uuid -> invite waiting for the user to type a PIN
-        self._completed: dict[str, dict] = {}  # invite id -> finished exchange, for idempotent finish retries
-        # peer uuid -> pairing epoch, bumped by unpair under _lock. An inviter save captures it under _lock,
-        # then compares it without _lock (a plain read) while holding _token_lock, and again under _lock.
+        self._seen: dict[str, dict] = {}
+        self._live: dict[str, dict] = {}
+        self._outbound: dict[str, dict] = {}
+        self._inbound: dict[str, dict] = {}
+        self._completed: dict[str, dict] = {}
         self._pair_epoch: dict[str, int] = {}
-        self._trusted_cache: tuple[float, dict] | None = None  # None = reload (monotonic may start near 0)
+        self._trusted_cache: tuple[float, dict] | None = None
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self.server: LinkServer | None = None
@@ -2269,7 +2169,6 @@ class PeerLink:
         with self._lock:
             self._trusted_cache = None
 
-    # lifecycle
     def start(self) -> PeerLink:
         self.server = LinkServer((self.bind, self.status_port), self)
         self.status_port = self.server.server_address[1]
@@ -2284,7 +2183,6 @@ class PeerLink:
             self.beacon_port = self.udp.getsockname()[1]
             self.udp.settimeout(1.0)
         except OSError:
-            # Nothing is serving yet, so close directly; shutdown() would wait for a loop that never ran.
             self.server.server_close()
             if self.udp is not None:
                 self.udp.close()
@@ -2302,7 +2200,6 @@ class PeerLink:
         if self.udp:
             self.udp.close()
 
-    # discovery
     def _announce(self):
         while not self._stop.is_set():
             data = make_hello(self.node, self.host, self.name, self.status_port, time.time())
@@ -2355,15 +2252,12 @@ class PeerLink:
                 seen = self._seen[hello["node"]] = {"address": None, "authenticatedEndpoint": None, "candidates": []}
             seen["lastHello"] = now
             if paired:
-                # A hello cannot rename or move a paired peer: name and kind come from the trust file,
-                # and a new endpoint is only tried, then adopted after an authenticated reply from it.
                 endpoint = (address, hello["port"])
                 if endpoint != (seen["address"], seen.get("port")) and endpoint not in seen["candidates"]:
                     seen["candidates"] = (seen["candidates"] + [endpoint])[-MAX_ENDPOINT_CANDIDATES:]
             else:
                 seen.update(host=hello["host"], name=hello["name"], port=hello["port"], address=address)
 
-    # polling
     def _poll(self):
         while not self._stop.is_set():
             try:
@@ -2389,8 +2283,6 @@ class PeerLink:
                 for n in trusted
                 if n in self._seen
             ]
-        # Peers are polled in parallel so one dead machine cannot age a healthy one; each peer tries its
-        # known endpoint and bounded candidate list.
         threads = [
             threading.Thread(target=self._poll_peer, args=(node, trusted[node], seen), daemon=True)
             for node, seen in targets
@@ -2419,7 +2311,7 @@ class PeerLink:
         with self._lock:
             current = self.trusted().get(node)
             if current is None or not hmac.compare_digest(current["key"], pin["key"]):
-                return  # unpaired or re-paired while this poll was in flight: its result belongs to nobody
+                return
             if adopted and node in self._seen:
                 self._seen[node].update(
                     address=adopted[0],
@@ -2438,7 +2330,6 @@ class PeerLink:
                 started = getattr(self, "_self_status_started", None)
                 expired = getattr(self, "_self_status_expired", None) is previous
                 if not expired and started is not None and time.monotonic() - started < SELF_STATUS_DEADLINE:
-                    # Another caller's read is still inside its own deadline: that is not a timeout yet.
                     return {"error": "local status read in progress", "code": "busy"}
                 return timeout
             answer = [{"error": "local status unavailable or invalid", "code": "unavailable"}]
@@ -2447,7 +2338,6 @@ class PeerLink:
                 try:
                     answer[0] = project_status(validate_status(self.status_provider(), self.host, time.time()))
                 except Exception as exc:  # noqa: BLE001 - provider details must not leak into control answers
-                    # answer[0] stays the "unavailable" error: fail closed. Only the type is logged.
                     _LOG.debug("local status provider failed: %s", type(exc).__name__)
 
             worker = threading.Thread(target=read, daemon=True)
@@ -2456,8 +2346,6 @@ class PeerLink:
             worker.start()
         worker.join(SELF_STATUS_DEADLINE)
         if worker.is_alive():
-            # The first caller's own wait ran out. Say so directly: a coarse clock (Windows ticks about every 15 ms)
-            # or an early join must not leave later callers on "busy" past the deadline.
             with self._lock:
                 self._self_status_expired = worker
             return timeout
@@ -2512,7 +2400,6 @@ class PeerLink:
             result["selfStatus"] = self._bounded_self_status()
         return result
 
-    # pairing: inviter side
     def _resolve(self, peer: str) -> tuple[str, dict]:
         with self._lock:
             matches = [(n, s) for n, s in self._seen.items() if peer in (n, s.get("name"))]
@@ -2584,7 +2471,7 @@ class PeerLink:
                 del self._outbound[record["id"]]
                 return 410, {"error": "too many attempts; invite cancelled"}
             attempt = secrets.token_hex(16)
-            record["attempt"], record["spake"] = attempt, None  # a newer start supersedes older ones
+            record["attempt"], record["spake"] = attempt, None
             spake = Spake("inviter", record["pin"], self.me(), joiner, record["id"])
         try:
             keys = spake.finish(body.get("x"))
@@ -2606,8 +2493,6 @@ class PeerLink:
             return 404, {"error": "no such invite"}
         confirm = str(body.get("confirm", ""))
         with self._lock:
-            # One critical section decides between "retry of a finished exchange" and "this request
-            # finishes it", so two identical finishes cannot both miss the completion and one get a 404.
             done = self._completed.get(invite)
             if done is None:
                 record = self._outbound.get(invite)
@@ -2639,9 +2524,6 @@ class PeerLink:
             else:
                 retry = True
         if retry:
-            # The joiner retrying after a lost reply (or a duplicate in flight): same exchange, same answer,
-            # nothing new pinned. Wait outside the lock for the first finish to save; the ack is only ever
-            # sent once pinned.
             if not _matches_digest(confirm, done["joinerConfirm"]):
                 return 403, {"error": "wrong PIN"}
             done["saved"].wait(5.0)
@@ -2651,11 +2533,6 @@ class PeerLink:
             return 409, {"error": "pairing could not be saved on the inviting machine"}
         node = joiner["node"]
         try:
-            # The save runs without self._lock, so a slow trust folder cannot stall status, snapshots or
-            # discovery. Lock order everywhere is self._lock -> _token_lock, so self._lock is never taken
-            # while _token_lock is held here: the epoch is read bare. unpair bumps it (under self._lock)
-            # before its store.remove (under _token_lock), so either this check sees the bump and nothing is
-            # written, or the write lands before that remove and is deleted by it.
             with _token_lock:
                 if self._pair_epoch.get(node, 0) != done["epoch"]:
                     return 409, {"error": "pairing was revoked before it could be saved"}
@@ -2665,7 +2542,7 @@ class PeerLink:
                     self._discard_revoked_save(node, keys["link"])
                     return 409, {"error": "pairing was revoked before it could be saved"}
                 self._invalidate()
-                done["ok"] = True  # under the lock and before the event, so a woken retry sees the outcome
+                done["ok"] = True
         except PermissionError as exc:
             return 409, {"error": str(exc)}
         finally:
@@ -2693,7 +2570,6 @@ class PeerLink:
             and hmac.compare_digest(current["key"], done["key"])
         )
 
-    # pairing: joiner side
     def on_notify(self, body: dict, address: str) -> tuple[int, dict]:
         node, invite_id, port = body.get("node"), body.get("invite"), body.get("port")
         if (
@@ -2718,7 +2594,6 @@ class PeerLink:
             seen = self._seen.get(node)
             if not seen or seen.get("address") != address or now - seen.get("lastHello", -1e9) > FORGET_AVAILABLE_AFTER:
                 return 403, {"error": "invite from a machine this one has not discovered"}
-            # The user accepts the name and kind that discovery showed, so the invite must carry the same ones.
             if (body["name"], body["host"]) != (seen.get("name"), seen.get("host")):
                 return 403, {"error": "invite does not match the machine this one discovered"}
             if node not in self._inbound and len(self._inbound) >= MAX_INBOUND_INVITES:
@@ -2781,7 +2656,7 @@ class PeerLink:
             raise PermissionError("wrong PIN (or not the machine that showed it); try again")
         finish = canonical({"invite": invite["invite"], "attempt": attempt, "confirm": keys["joinerConfirm"]})
         status, ack = None, ""
-        for _ in range(3):  # the inviter answers a repeated finish idempotently, so a lost reply is retried
+        for _ in range(3):
             try:
                 status, _h, raw_ack = _http(
                     invite["address"],
@@ -2799,14 +2674,10 @@ class PeerLink:
         if status != 200:
             raise ConnectionError(f"{invite['peer']['name']} did not confirm the pairing ({status})")
         if not _matches_digest(ack, keys["finishAck"]):
-            # A bare 200 proves nothing: only the machine holding the PIN-derived keys can make this ack.
             raise PermissionError(f"{invite['peer']['name']}'s confirmation was not authentic; nothing was paired")
         with self._lock:
-            # A captured invitation may have been revoked or replaced while the network replied.
-            # Validate its identity and save under the same lock that orders unpair.
             if self._inbound.get(invite["peer"]["node"]) is not pending or self.clock() > invite["expires"]:
                 raise PermissionError("pairing was revoked or expired before it could be saved")
-            # The inviter has consumed the invite, even if the local save fails.
             self._inbound.pop(invite["peer"]["node"], None)
             self.store.pin(invite["peer"]["node"], invite["peer"]["name"], invite["peer"]["host"], keys["link"])
             self._invalidate()
@@ -2828,8 +2699,6 @@ class PeerLink:
             matches = [n for n, p in trusted.items() if peer in (n, p.get("name"))]
             if os.name == "nt" and peer in self.store.unreadable and peer not in matches:
                 matches.append(peer)
-            # An inviter save still in flight is not in the trust store yet (or not in the cached view of
-            # it), but it is about to be: unpair covers it too.
             for done in self._completed.values():
                 if (
                     not done["saved"].is_set()
@@ -2841,18 +2710,16 @@ class PeerLink:
                 return self._cancel_pending(peer)
             if len(matches) != 1:
                 raise LookupError("no single paired machine matches " + repr(peer[:64]))
-            # Bumped before the remove: a finish holding _token_lock either sees it or is removed below.
             self._pair_epoch[matches[0]] = self._pair_epoch.get(matches[0], 0) + 1
             self.store.remove(matches[0])
             self._invalidate()
-            # Revoke pending transactions too, including references held across network waits.
             self._inbound.pop(matches[0], None)
             for invite, pending in list(self._outbound.items()):
                 if pending["peer"]["node"] == matches[0]:
                     del self._outbound[invite]
             for invite, done in list(self._completed.items()):
                 if done["node"] == matches[0]:
-                    done["ok"] = False  # Revoke references held by finishes already waiting for the save.
+                    done["ok"] = False
                     del self._completed[invite]
             self._live.pop(matches[0], None)
         return {"unpaired": matches[0]}
@@ -2871,7 +2738,7 @@ class PeerLink:
         for invite in [i for i, v in self._outbound.items() if v["peer"]["node"] == node]:
             del self._outbound[invite]
         for invite in [i for i, v in self._completed.items() if v["node"] == node]:
-            self._completed[invite]["ok"] = False  # Revoke references held by finishes already waiting.
+            self._completed[invite]["ok"] = False
             del self._completed[invite]
         return {"cancelled": node}
 
@@ -2899,9 +2766,6 @@ def write_snapshot(path: Path) -> Callable[[dict], None]:
             pass
 
     return write
-
-
-# ---------- CLI ----------
 
 
 def _control(state_dir: Path, port: int, method: str, path: str, body: dict | None = None) -> dict:

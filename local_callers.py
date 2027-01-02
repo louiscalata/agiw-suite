@@ -57,7 +57,6 @@ def parse(output: str, server_pids: set[int], port: int, *, wildcard=False) -> l
             elif pid not in server_pids and peer[1] == port:
                 key = (local, peer)
                 clients.setdefault(key, {})[pid] = name or "unknown"
-    # Either missing half can mean permissions, a partial listing or a socket race.
     local_clients = {
         key for key in clients if wildcard or ip_address(key[1][0]).is_loopback or key[1][0] in local_addresses
     }
@@ -134,7 +133,6 @@ class LocalCallers:
             output = result.stdout
         if any(line.strip() and line[0] not in "pcnf" for line in output.split("\n")):
             raise ValueError("lsof diagnostic or partial output")
-        # A malformed/partial process envelope cannot establish an empty list.
         if output.strip() and (
             not output.endswith("\n") or any(line.strip() and line[0] not in "pcnf" for line in output.splitlines())
         ):

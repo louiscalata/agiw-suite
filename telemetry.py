@@ -27,16 +27,16 @@ import bounded_child
 
 try:
     import fcntl
-except ImportError:  # no flock (Windows): router lock probes report 'unknown'
+except ImportError:
     fcntl = None  # type: ignore[assignment]
 
 try:
     import peer_feed
-except ImportError:  # an app bundle without the module still observes this Mac
+except ImportError:
     peer_feed = None
 try:
     import pair_status
-except ImportError:  # likewise: without it NVIDIA PAIR is simply unknown
+except ImportError:
     pair_status = None
 from collections.abc import Iterator
 from typing import Any
@@ -111,11 +111,6 @@ from telemetry_windows_evidence import _windows_jobs_report as _windows_jobs_rep
 from telemetry_windows_evidence import _windows_lane_detail as _windows_lane_detail
 from telemetry_windows_evidence import _windows_lanes as _windows_lanes
 
-# Router-concurrency P2 (spec 6.12, R2.9): these readers dual-read the legacy single-run
-# journal (active.json + owner.lock held EX for the whole run) and the per-run layout
-# (active/<runId>.json with runLock, locks/<runId>.lock, notes/, policy.json, the install
-# fence).  install.py refuses a router generation until this assignment and the R2.9
-# contract tests are present and the owner accepted exactly this build.
 ROUTER_READER_CONTRACT = "codemode.router.readers.v2"
 
 _LMS_STATUS_MAX = 4096
@@ -129,8 +124,6 @@ _API_PATH = "/api/v1/models"
 _MAX_HTTP = 2 * 1024 * 1024
 _HTTP_DEADLINE = 1.0
 _MAX_CLI = 512 * 1024
-# Router checkpoints may include a bounded candidate envelope. Match the
-# router's 3 MiB active-record ceiling so an in-flight route remains observable.
 _MAX_STATE = 3 * 1024 * 1024
 _MAX_AGE = 300.0
 _HOME = Path.home()
@@ -152,11 +145,7 @@ _WINDOWS_WORKER_SCOPE = "heartbeat_inventory_only_not_inference_or_native_parity
 _WINDOWS_WORKER_MAX_AGE = 60.0
 _WINDOWS_WORKER_POLL_SECONDS = 10.0
 _WINDOWS_WORKER_FAILURE_BACKOFF_SECONDS = 60.0
-# The dispatcher's own SMB reader has a three-second limit. Give it time to
-# return while keeping this optional probe off the one-second sampling path.
 _WINDOWS_WORKER_COMMAND_TIMEOUT = 4.5
-# -inf, not 0.0: Python 3.9 on macOS starts time.monotonic() near zero per
-# process, which delayed the first heartbeat probe by a full poll interval.
 _WINDOWS_WORKER_CACHE: dict[str, Any] = {
     "checkedMonotonic": float("-inf"),
     "heartbeatUnix": None,
@@ -169,36 +158,21 @@ _WINDOWS_WORKER_CACHE: dict[str, Any] = {
     "retryAfterMonotonic": 0.0,
 }
 _WINDOWS_WORKER_LOCK = threading.Lock()
-# Serialize every in-process SharedChami owner read. The process-state guard
-# below detects a reader only after it has entered macOS U state; this gate
-# closes the window where passive sampling and an explicit button check could
-# start overlapping SMB reads first.
 _WINDOWS_WORKER_IO_LOCK = threading.Lock()
 _WINDOWS_WORKER_CANCEL = threading.Event()
-# Set while an explicit Fix owns SharedChami: passive heartbeat reads must not
-# contend with its queue I/O, its share recovery or its end-to-end probe.
 _WINDOWS_WORKER_HOLD = threading.Event()
 _WINDOWS_WORKER_LAST_STUCK: int | None = None
-# Fresh heartbeat, but the worker itself reports it cannot serve a model.
 _WINDOWS_WORKER_CONDITIONS = {"worker status degraded": "degraded", "worker is not running": "stopped"}
-# Readers already stuck when a Fix verified a successful queue read. They do not
-# hold the queue, so they stop pausing reads; any new stuck reader, or an
-# unknown count, still does. The baseline only ever lowers as they exit.
 _WINDOWS_WORKER_TOLERATED = 0
 _WINDOWS_WORKER_TOLERANCE_LOCK = threading.Lock()
-# The dispatcher's local, content-free job journal on the Mac disk. Reading it
-# never touches SMB, so Windows job activity stays visible while the share is
-# wedged and the heartbeat probe is paused.
 _WINDOWS_JOBS_PATH = _HOME / ".local/state/chami-dispatch/jobs.jsonl"
 _WINDOWS_JOBS_MAX = 256 * 1024
 _WINDOWS_JOBS_RECENT_SECONDS = 1800.0
-# Published as windowsWorker.lanesError when a fresh heartbeat's lane detail is rejected.
 _WINDOWS_LANES_MALFORMED = "malformed lane detail"
-# pc-llm's headless switch; only pc-llm writes it (the monitor asks it to).
 _WINDOWS_HEADLESS_PATH = _HOME / ".local/state/codemode-online/mode.json"
 _WINDOWS_HEADLESS_KIND = "codemode.online-mode.v1"
 _WINDOWS_WORKER_THREAD: threading.Thread | None = None
-_MAX_CANARY_STATE = 16 * 1024 * 1024  # Matches the durable ledger's file bound.
+_MAX_CANARY_STATE = 16 * 1024 * 1024
 _CANARY_STATES = ("READY", "CLAIMED", "SENT", "RECEIVED", "VERIFIED", "HELD")
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}\Z")
 _STAGE = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,63}\Z")
@@ -253,7 +227,6 @@ def _router_namespace_initialized() -> bool:
 
 
 def _read_windows_pipe(fd: int, size: int, remaining: float) -> bytes | None:
-    # Windows selectors only accept sockets.
     import _winapi
     import msvcrt
 
@@ -348,7 +321,6 @@ def _bounded_command(
 
 
 def _stop_session(process: subprocess.Popen) -> None:
-    # A dispatcher can leave a nested reader holding the pipe.
     try:
         bounded_child.kill_group(process)
     except (ProcessLookupError, PermissionError):
@@ -359,42 +331,22 @@ def _stop_session(process: subprocess.Popen) -> None:
         pass
 
 
-# --- Router run readers: both journal layouts (router-concurrency spec 6.12, R2.9) ---------
-#
-# Legacy layout (the router installed today): one ``active.json`` and ``owner.lock`` held EX
-# by the one work process for its whole life.  Per-run layout (router P3): ``active/<id>.json``
-# with ``runLock: {dev, ino}``, ``locks/<id>.lock`` (L1) held EX by that run, advisory
-# ``notes/<id>.json``, ``policy.json`` and ``install-fence.json``.  Everything below reads
-# closed, bounded records and never creates, locks for writing or changes anything.  The only
-# locks it takes are momentary ``LOCK_SH|LOCK_NB`` probes on a fresh open file description,
-# released at once (and, under an installed per-run router with policy single, one
-# ``LOCK_EX|LOCK_NB`` drain probe of owner.lock; it probes SH first where the router's own
-# ``_l0_probe`` probes EX first, and classifies the three outcomes the same way).  A probe
-# never waits and is released immediately after its non-blocking attempt (one measurement,
-# 2026-09-27: 0.7 us median between flock and LOCK_UN; not a guarantee).  The per-run router
-# polls every lock it takes, so a colliding claimant retries on its next poll.  The single-run
-# router's one EX|NB claim can collide only with the owner.lock probe, which runs only while a
-# valid legacy active.json exists, and that record already refuses any new run
-# (ROUTER_UNRESOLVED_RUN).
-_ROUTER_LISTED = 64  # names kept per directory (active/, notes/), newest first
-_ROUTER_SCAN = 4096  # directory entries examined at most
-# Full per-run records read per sample (newest by mtime; cached by identity).  A held run
-# lock past this budget has its record read too, up to _ROUTER_ATTRIBUTED more, so its
-# runLock inode is still checked.
+_ROUTER_LISTED = 64
+_ROUTER_SCAN = 4096
 _ROUTER_FULL_READS = 4
-_ROUTER_ATTRIBUTED = 8  # live per-run lock files attributed to a process per sample
+_ROUTER_ATTRIBUTED = 8
 _ROUTER_LOOKUP_SECONDS = 2
-_ROUTER_START_WINDOW = 660.0  # a run's record starts at most this long after its process
+_ROUTER_START_WINDOW = 660.0
 _ROUTER_READ_RETRIES = 3
 _ROUTER_READ_RETRY_S = 0.02
 _ROUTER_NOTE_MAX = 4096
-_ROUTER_SMALL_MAX = 1024  # policy.json and install-fence.json
+_ROUTER_SMALL_MAX = 1024
 _ROUTER_LSOF_MAX = 65536
 _ROUTER_FENCE_KIND = "codemode.router.install-fence.v1"
 _ROUTER_FENCE_KEYS = frozenset({"schemaVersion", "kind", "state", "generation", "stamp", "sinceUnix", "ownerLock"})
 _ROUTER_FENCE_STATES = ("installing", "installed", "rolling-back", "rolled-back")
 _ROUTER_BARRIER = "owner.lock.install-barrier"
-_ROUTER_STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z\Z")  # router_fence.STAMP
+_ROUTER_STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z\Z")
 _ROUTER_POLICY_KIND = "codemode.router.policy.v1"
 _ROUTER_NOTE_KIND = "codemode.router.note.v1"
 _ROUTER_NOTE_KEYS = frozenset(
@@ -417,26 +369,16 @@ _ROUTER_NOTE_KEYS = frozenset(
 )
 _ROUTER_NOTE_PHASES = ("admitting", "waiting", "running")
 _ROUTER_NOTE_RESOURCES = (None, "mac-pair", "pc-route", "pc-lane-deep", "pc-lane-fast")
-# The note's other fields, as spec 2.1 enumerates them (None = not recorded).  ``host`` also
-# takes 'auto': the router records the request's host, and a request may say auto.
 _ROUTER_NOTE_ENUMS = {
     "operation": (None, "work", "feedback"),
     "client": (None, "codex", "claude", "opencode"),
     "host": (None, "mac", "windows", "auto"),
     "step": (None, "pre-begin", "backend", "mac-return", "draft", "review"),
 }
-# note resource -> (lane name in runs.v1 / the UI, Mac-wide capacity)
 _ROUTER_RECORD_CACHE: dict[str, tuple[tuple[int, ...], dict[str, Any] | None]] = {}
 _ROUTER_RECORD_CACHE_LOCK = threading.Lock()
-# Set while this Monitor process itself may hold router owner.lock (Fix's hold_router and the
-# Fix Nisi Inference hold, online_code_repair).  R2.9 legacy rule (iii): an EX holder that is
-# this Monitor is not a legacy route.  Counted before the flock is attempted, so there is no
-# window in which the Monitor holds L0 while the readers believe it does not; a failed attempt
-# releases the mark at once (``_MonitorRouterHold.release``), before its caller handles "busy",
-# so a live legacy route is discounted for one flock call at most.
 _MONITOR_ROUTER_HOLDS = 0
 _MONITOR_ROUTER_HOLDS_LOCK = threading.Lock()
-# The newest observation, for activity.py (same sampler thread, right after collect_snapshot).
 _LAST_ROUTER_OBSERVATION: dict[str, Any] = {"sampledAt": None, "value": None}
 _LAST_ROUTER_OBSERVATION_LOCK = threading.Lock()
 
@@ -671,8 +613,6 @@ def _router_install_state(root: Path) -> dict[str, Any]:
         lock: os.stat_result | None = (root / "owner.lock").lstat()
     except OSError:
         lock = None
-    # The installer's second link: owner.lock at nlink 2 AND the barrier name.  A second
-    # link without the barrier name stays an unsafe journal (never "install in progress").
     install["barrier"] = bool(barrier and lock is not None and stat.S_ISREG(lock.st_mode) and lock.st_nlink == 2)
     status, fence = _observe_retry(root / "install-fence.json", _ROUTER_SMALL_MAX)
     if status == "ok":
@@ -705,9 +645,6 @@ def _router_install_state(root: Path) -> dict[str, Any]:
     elif status == "unreadable":
         install["state"] = "invalid"
     elif os.path.lexists(str(_ROUTER_SCRIPT.with_name("router_fence.py"))):
-        # A per-run generation is installed (P3 put router_fence.py first, a rollback to the
-        # single-run code moves it aside and leaves a rolled-back fence), so an absent fence
-        # is not the pre-P3 router: the router refuses every command until it is restored.
         install["state"] = "missing"
     install["inProgress"] = install["state"] in ("installing", "rolling-back") or install["barrier"]
     return install
@@ -733,8 +670,6 @@ def _router_policy(root: Path, install: dict[str, Any]) -> dict[str, Any]:
             "sharedHolders": [],
         }
     if install["state"] in ("missing", "invalid"):
-        # Every router entrypoint refuses (ROUTER_INSTALL_FENCE_MISSING / _INVALID): no run
-        # is admitted whatever policy.json says, until the owner finishes or rolls back.
         return {
             "policy": None,
             "source": "fence-" + install["state"],
@@ -755,7 +690,6 @@ def _router_policy(root: Path, install: dict[str, Any]) -> dict[str, Any]:
     ):
         policy, source = value["concurrency"], "file"
     else:
-        # The router fails closed on an invalid policy: no new run is admitted.
         return {"policy": None, "source": "invalid", "drainState": "unknown", "draining": False, "sharedHolders": []}
     if policy != "single":
         return {
@@ -802,18 +736,18 @@ def _router_drain_probe(path: Path) -> str:
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            return "drained"  # an EX holder: no SH holder exists at this instant
+            return "drained"
         except OSError:
             return "unknown"
         fcntl.flock(fd, fcntl.LOCK_UN)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return "draining"  # SH holders (runs admitted shared) are still running
+            return "draining"
         except OSError:
             return "unknown"
         fcntl.flock(fd, fcntl.LOCK_UN)
-        return "drained"  # nobody holds it
+        return "drained"
     finally:
         os.close(fd)
 
@@ -975,7 +909,6 @@ def _per_run_row(run_id: str, record: dict[str, Any] | None, readable: bool) -> 
     if record is not None and not row["valid"]:
         row["readable"] = False
     if row["runId"] != run_id:
-        # A record naming another run: nothing in it describes this run.
         row = _router_row(run_id, "per-run", None, readable=False, per_run=True)
     return row
 
@@ -1040,7 +973,6 @@ def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]:
     wanted = sorted(set(pid for pid in pids if type(pid) is int and pid > 0))[:16]
     if not wanted:
         return {}
-    # lstart has local-time month names and wall-clock fields; pin the child's formats to C/UTC.
     child_env = os.environ.copy()
     child_env.pop("LC_ALL", None)
     child_env.update(LC_TIME="C", TZ="UTC0")
@@ -1068,8 +1000,6 @@ def _process_table(pids: list[int]) -> dict[int, tuple[float, list[str]]]:
 
 def _router_work_argv(args: list[str]) -> bool:
     """argv is exactly [python, -I, -B, <_ROUTER_SCRIPT>, work|feedback]."""
-    # macOS shows framework interpreters (Xcode's /usr/bin/python3 shim,
-    # Homebrew) by their real binary: .../Python.app/Contents/MacOS/Python.
     interpreter = args[0] if args else ""
     framework = (
         Path(interpreter).name == "Python"
@@ -1104,14 +1034,12 @@ def _router_openers(root: Path) -> list[tuple[int, str, str]] | None:
         args += ["+d", str(lock_dir)]
     args += ["--", str(root / "owner.lock")]
     try:
-        # lsof exits 1 when a named file is open nowhere; its output is still complete.
         return _parse_lsof(_bounded_command(args, limit=_ROUTER_LSOF_MAX, ok_codes=(0, 1), timeout=_owner_timeout(1.0)))
     except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
         return None
 
 
 def _guarded_router_openers(root: Path) -> list[tuple[int, str, str]] | None:
-    # lsof can itself stall on an unrelated SMB reader.
     deadline = _OWNER_DEADLINE.get()
     limit = time.monotonic() + 1.0
     budget = _OWNER_DEADLINE.set(min(deadline, limit) if deadline is not None else limit)
@@ -1151,8 +1079,6 @@ def _router_owner_process(started: float | None = None) -> tuple[int, float] | N
             raise OSError("too many router owner candidates")
         if not candidates:
             return None
-        # lsof can show an open descriptor without reporting flock on macOS.
-        # Require the exact canonical work process and check its start time.
         table = _process_table(candidates)
         matches = [
             (pid, table[pid][0])
@@ -1231,9 +1157,6 @@ def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], n
     record = (
         f"Router route record is stale (last checkpoint {quiet:.0f}s ago)" if stale else "Fresh route record exists"
     )
-    # The router writes `incomplete` as its terminal quarantine checkpoint.
-    # A process may still hold the owner lock while it returns that result;
-    # the lock cannot turn a terminal checkpoint back into live inference.
     if active["stage"] == "incomplete":
         return "unfinished", (
             ("Router route record is stale; it" if stale else "Router")
@@ -1261,8 +1184,6 @@ def _legacy_liveness(row: dict[str, Any], root: Path, install: dict[str, Any], n
         return unavailable
     if owner is None or not (0 <= started - owner[1] <= _ROUTER_START_WINDOW):
         return "unfinished", f"{record}; matching live owner process unverified"
-    # A route may finish while process metadata is sampled. Re-read its exact
-    # fixed record before claiming activity; do not take the owner's lock.
     try:
         if _safe_file(_ACTIVE_PATH, _MAX_STATE) != active:
             return "unknown", "Router route changed during observation"
@@ -1351,8 +1272,6 @@ def _router_observation(now: float) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     active_ids, active_cut, active_dir = _router_listing(root / "active", ".json")
     note_ids, note_cut, note_dir = _router_listing(root / "notes", ".json")
-    # O_NOFOLLOW guards only a lock file's own name: locks/ itself must be a private directory,
-    # or no per-run lock under it proves anything.
     locks_dir = _private_dir(root / "locks")
     if "unsafe" in (active_dir, note_dir, locks_dir):
         observation["error"] = "Router run directories are unsafe or unreadable"
@@ -1365,8 +1284,6 @@ def _router_observation(now: float) -> dict[str, Any]:
             return "unsafe"
         return _probe_lock(root / "locks" / (run_id + ".lock"), bound_ino=bound["ino"] if bound else None)
 
-    # Per-run records, newest first; full reads for the newest few only.  A name that vanished
-    # before its lstat sorts last and is looked for again below.
     listed: list[tuple[int, str]] = []
     for run_id in active_ids:
         try:
@@ -1392,29 +1309,19 @@ def _router_observation(now: float) -> dict[str, Any]:
         row["read"] = status != "unread"
         row["lock"] = run_lock(run_id, row["runLock"])
         if row["lock"] == "held" and status == "unread" and extra < _ROUTER_ATTRIBUTED:
-            # A held run lock past the read budget: read that record too (bounded and cached),
-            # so the inode its run bound is checked for every live row, not only the newest.
             extra += 1
             status, record, info = _router_listed_record(path, archive, read=True)
             if status == "finished":
-                continue  # the run archived and cleared its record: it finished
+                continue
             cached.add(path.name)
             row = _per_run_row(run_id, record, status == "ok")
             row["lock"] = run_lock(run_id, row["runLock"])
         row["lockHeld"] = row["lock"] == "held"
-        # A held lock proves this run live only on the inode its valid record bound (the probe
-        # checked it).  A held lock beside a record that is unreadable, fails the envelope or
-        # was not read proves nothing about this run: never live, never running, never idle.
         row["lockBound"] = row["lockHeld"] and row["valid"] and row["runLock"] is not None
-        # An incomplete checkpoint records stopped work, even before the owner releases L1.
         row["live"] = row["lockBound"] and row["stage"] != "incomplete"
         if not row["live"] and status in ("ok", "unread") and not os.path.lexists(str(path)):
             if os.path.lexists(str(archive)):
-                # The run finished (archive, clear the record, release L1) between the listing
-                # and the probe: nothing is left to report, never "unresolved" or
-                # "archived-uncleared" for one sample.
                 continue
-            # Gone without an archive: what it said no longer holds (R2.9 rule 2).
             lock = row["lock"]
             row = _per_run_row(run_id, None, False)
             row.update(lock=lock, lockHeld=lock == "held")
@@ -1425,8 +1332,6 @@ def _router_observation(now: float) -> dict[str, Any]:
     with _ROUTER_RECORD_CACHE_LOCK:
         for key in [key for key in _ROUTER_RECORD_CACHE if key not in cached]:
             del _ROUTER_RECORD_CACHE[key]
-    # The legacy single-run record.  Always read and, when valid, verified by the legacy rules,
-    # even when a per-run record names the same run (see the collision rule below).
     status, legacy = _observe_retry(_ACTIVE_PATH, _MAX_STATE)
     if status != "absent":
         observation["legacyPresent"] = True
@@ -1442,37 +1347,31 @@ def _router_observation(now: float) -> dict[str, Any]:
             row["archived"] = os.path.lexists(str(root / "archive" / (row["runId"] + ".json")))
             seen.add(row["runId"])
         rows.append(row)
-    # Notes of runs with no record: live pre-begin claimants (queued or admitting).
     for run_id in note_ids[:_ROUTER_LISTED]:
         if run_id in seen:
             continue
         lock = run_lock(run_id)
         if lock != "held":
-            continue  # a stale note of a dead attempt: no row
+            continue
         row = _router_row(run_id, "note", None, readable=True, per_run=True)
         row.update(lock=lock, lockHeld=True, live=True, _mtime=0.0)
         rows.append(row)
-    # Liveness and state.
     for row in rows:
         if row["layout"] == "legacy":
             continue
         note = _router_note(root, row["runId"]) if row["live"] else None
-        # The pathname and runId are not enough to bind a note to a begun run. A stale
-        # note for the same ID must not supply its phase, client or lane to another input.
         if note is not None and row["layout"] == "per-run" and note["inputSha256"] != row["inputSha256"]:
             note = None
         _apply_note(row, note)
         row["_notePid"] = note["pid"] if note else None
         if row["live"]:
-            # No valid note: a begun run (it has a record) is running; a record-less one has not
-            # begun (begin writes the record first), so it is still in admission.
             row["state"] = note["phase"] if note else ("running" if row["layout"] == "per-run" else "admitting")
         elif row["lock"] in ("missing", "replaced", "unsafe", "unknown"):
             row["state"] = "unverified"
         elif not row["readable"]:
             row["state"] = "unreadable"
         elif row["lockHeld"] and not row["lockBound"]:
-            row["state"] = "unverified"  # held, but the record binding it was not read
+            row["state"] = "unverified"
         else:
             row["state"] = "archived-uncleared" if row["archived"] else "unresolved"
         if row["layout"] == "note" and note:
@@ -1487,9 +1386,6 @@ def _router_observation(now: float) -> dict[str, Any]:
             row["evidence"] = evidence
             row["_verdict"] = verdict
             row["live"] = verdict == "processing"
-            # 'unknown' means the record or its owner changed while it was observed (usually a
-            # live route writing a checkpoint): 'changing', re-checked next sample, never counted
-            # or shown as an unresolved run.
             row["state"] = (
                 "running"
                 if row["live"]
@@ -1503,8 +1399,6 @@ def _router_observation(now: float) -> dict[str, Any]:
                 if row["archived"]
                 else "unresolved"
             )
-        # One run ID in both layouts.  It is one run (one row, the per-run one) only when the
-        # records agree and the legacy route is neither live nor pending verification.
         per_run = {row["runId"]: row for row in rows if row["layout"] == "per-run"}
         for row in [row for row in rows if row["layout"] == "legacy" and row["runId"] in per_run]:
             twin = per_run[row["runId"]]
@@ -1541,11 +1435,6 @@ def _router_observation(now: float) -> dict[str, Any]:
         else "absent"
     )
     live = [row for row in rows if row["live"]]
-    # The newest running verified-live run, else the newest queued one, else the newest
-    # unresolved one: the single-object projection older consumers read (spec 6.12).
-    # Deliberate reading of R2.9 item 4 / 6.12 ("the newest verified-live run"), recorded for
-    # the owner's acceptance: 6.12 lists queued runs apart (queuedRuns), and a newer queued run
-    # as the primary would make the node read "queued" while an older route is running.
     running = [row for row in live if not _router_queued(row)]
     observation["primary"] = (running or live or [row for row in rows if row["runId"] is not None] or rows or [None])[0]
     admission = _router_policy(root, install)
@@ -1555,10 +1444,6 @@ def _router_observation(now: float) -> dict[str, Any]:
             for row in live
             if row["layout"] != "legacy" and (row["note"] is None or row["note"]["admission"] == "shared")
         ][:_ROUTER_PROJECTED]
-    # Spec 2.1: CODEMODE_ROUTER_CONCURRENCY=off|single in a caller's own environment forces that
-    # caller single (it can never force multi).  That is each router process's environment,
-    # which this Monitor (started by its login agent) cannot see, and the Monitor's own
-    # environment says nothing about it; under multi the file policy is shown with that caveat.
     admission["callerOverride"] = "not-observable" if admission["policy"] == "multi" else None
     observation["admission"] = admission
     observation["lanes"] = _router_lanes(rows)
@@ -1810,7 +1695,6 @@ def _online_code_mode_primary(mode: dict[str, Any], primary: dict[str, Any]) -> 
             return mode
         mode["routeId"] = primary["runId"]
         if verdict == "processing":
-            # A stalled route (no checkpoint within the freshness limit) is live but stops blinking.
             mode.update(
                 state="processing",
                 active=True,
@@ -1825,14 +1709,11 @@ def _online_code_mode_primary(mode: dict[str, Any], primary: dict[str, Any]) -> 
         return mode
     mode["routeId"] = primary["runId"]
     if primary["live"]:
-        # lsof names the openers of the lock file, not its flock holder: the probe proves the
-        # lock is held, and a matching work process is only the likely holder.
         process = (
             f"its run lock is held; matching work process pid {primary['pid']} has it open"
             if primary["pid"] is not None
             else "its run lock is held; the holding process could not be attributed"
         )
-        # The primary is queued only when no run is running (a running run is chosen first).
         waiting = primary["state"] in ("waiting", "admitting")
         what = (
             f"Queued router run {primary['runId']} is waiting"
@@ -1840,8 +1721,6 @@ def _online_code_mode_primary(mode: dict[str, Any], primary: dict[str, Any]) -> 
             if waiting
             else f"Router run {primary['runId']} is live"
         )
-        # A queued-only primary is listed and active, but it is not running work: it never
-        # reads or blinks as processing (taskState 'queued').
         mode.update(
             state="processing",
             active=True,
@@ -1879,8 +1758,6 @@ def _online_code_mode_state(now: float, observed_at: str, router: dict[str, Any]
     mode = _online_code_mode_initial(readiness, readiness_age, observed_at)
     mode.update(_router_projection(router, now))
     if router["install"]["inProgress"]:
-        # R2.9: a transition (fence installing / rolling-back, or the installer's second link
-        # on owner.lock) is "router install in progress", never an unsafe journal.
         mode.update(
             taskState="install-in-progress",
             evidence="Router install in progress; route state is verified again when it finishes",
@@ -1975,7 +1852,6 @@ def _pair_snapshot(now: float | None = None, *, refresh: bool = True) -> dict[st
         readings = _PAIR_CACHE["value"]
         due = clock >= _PAIR_CACHE["nextCheck"]
         if refresh and due:
-            # Refreshes are numbered in start order; a slow older one must not replace a newer result.
             ticket = _PAIR_CACHE["issued"] = _PAIR_CACHE.get("issued", 0) + 1
     if refresh and due:
         try:
@@ -2060,8 +1936,8 @@ def _find_lms() -> str | None:
     return executable
 
 
-_LMS_COMMAND_TIMEOUT = 1.0  # seconds one `lms` status or inventory run may take
-_LMSTUDIO_PROCESS_MAX = 1_048_576  # bytes of process table read to find LM Studio
+_LMS_COMMAND_TIMEOUT = 1.0
+_LMSTUDIO_PROCESS_MAX = 1_048_576
 
 
 class _LMStudioNotRunningError(OSError):
@@ -2109,7 +1985,6 @@ def _lms_environment(*, automatic_unload: bool = False) -> dict[str, str]:
         pass
     env = os.environ.copy()
     name = "LMS_API_SERVER_INFO_PATH"
-    # The observer preserves explicit overrides, including an empty value.
     if name not in env or (automatic_unload and not env[name]):
         env[name] = str(home / ".internal/http-server.json")
     return env
@@ -2153,9 +2028,6 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
             if not selector.select(min(remaining, 0.1)):
                 if process.poll() is None:
                     continue
-                # The command has exited, so everything it wrote is already buffered.  A
-                # descendant that still holds the pipe open (a service the CLI woke) may
-                # never write or close it: read only what is ready, never block on it.
                 if not selector.select(0):
                     break
             part = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(output)))
@@ -2167,7 +2039,6 @@ def _bounded_lms_json(arguments: list[str], limit: int, *, timeout: float = _LMS
         try:
             exit_code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            # Closed its output but kept running: the same deadline, the same error.
             raise TimeoutError("lms status timed out") from None
         if exit_code != 0:
             raise OSError("lms status failed")
@@ -2201,10 +2072,6 @@ def _pipeline_primary(
     if primary is None:
         raise FileNotFoundError("no router run record")
     if _router_queued(primary):
-        # A live run queued for admission or a lane (its note says waiting / admitting):
-        # listed, never a running route and never promoted to one.
-        # queuePhase / queueResource let the UI say "queued for a lane" only for a run whose
-        # note says it waits for one ('admitting' waits for admission, not a lane).
         pipeline.update(
             runId=primary["runId"],
             status="queued",
@@ -2216,13 +2083,10 @@ def _pipeline_primary(
         raise _RouterListed()
     active = primary["_record"]
     if isinstance(active, dict) and not primary["valid"]:
-        # A readable JSON object that fails the closed record envelope describes nothing.
         raise ValueError("router run record invalid")
     if not isinstance(active, dict):
         if primary["runId"] is None or primary["layout"] == "legacy" or not primary["readable"]:
             raise ValueError("router run record unreadable")
-        # A run listed without a record read in this sample: past the read budget (never
-        # live then), or a live pre-begin run whose note says running (no record yet).
         pipeline.update(runId=primary["runId"], status="unresolved", stage=primary["stage"])
         source.update(
             state="live" if primary["live"] else "stale",
@@ -2237,15 +2101,11 @@ def _pipeline_primary(
         stage = None
     checkpoint = active.get("checkpoint") if isinstance(active.get("checkpoint"), dict) else {}
     recorded = checkpoint.get("recordedUnix")
-    # A verified-live route (a per-run run lock, or R2.9 legacy rules (i)-(iv)) may sit at
-    # 'started', wait at mac_return or stall past the freshness limit; its liveness is the
-    # lock, not the age.
     live = primary["live"]
     age = _age(recorded if recorded is not None or not live else active.get("startedUnix"), now)
     evidence = checkpoint.get("evidence") if isinstance(checkpoint.get("evidence"), dict) else {}
     recovery = evidence.get("recoveryRequired") is True
     pipeline.update(runId=run_id, status="unresolved", stage=stage, recoveryRequired=recovery, ageSeconds=age)
-    # Checkpoints describe recorded progress, not a live generation lock.
     source.update(
         state="live" if live or age is not None and age <= _MAX_AGE else "stale",
         ageSeconds=age,
@@ -2256,8 +2116,6 @@ def _pipeline_primary(
         for step in pipeline["steps"]:
             step["state"] = "unknown"
     elif stage:
-        # A stage label is a checkpoint label, not proof that earlier stages
-        # completed or that this stage is executing now.
         current = next((step for step in pipeline["steps"] if step["id"] == stage), None)
         if current and recovery:
             current["state"] = "blocked"
@@ -2296,7 +2154,6 @@ def _pipeline(now: float, router: dict[str, Any] | None = None) -> tuple[dict[st
         try:
             marker = _safe_file(_PENDING_PATH, 4096)
         except _RecordChanged:
-            # Spec 6.12: 4 KiB, one retry; a marker still changing after it is unreadable.
             time.sleep(_ROUTER_READ_RETRY_S)
             marker = _safe_file(_PENDING_PATH, 4096)
         _pipeline_marker(pipeline, source, primary, marker, live_ids, now)
@@ -2403,8 +2260,6 @@ def _canary(now: float) -> tuple[dict[str, Any], dict[str, Any]]:
                 stamps.append(held)
             latest = max([latest, *stamps]) if latest is not None else max(stamps)
             counts[phase] += 1
-            # Match ledger.claim()'s limit rule. READY is queued, not claimed;
-            # resolved HELD records do not block a target.
             if phase in ("CLAIMED", "SENT", "RECEIVED") or (phase == "HELD" and event["heldBlocksTarget"]):
                 outstanding += 1
         age = _age(latest, now) if latest is not None and latest <= now + 1 else None
@@ -2545,7 +2400,7 @@ def _windows_headless(now: float) -> dict[str, Any]:
         return off("mode file future-dated")
     if expires <= now:
         return off("expired")
-    if expires - granted > 12 * 3600 + 60:  # pc-llm never grants more than 12 hours
+    if expires - granted > 12 * 3600 + 60:
         return off("mode file malformed")
     by = mode.get("grantedBy")
     return {
@@ -2583,8 +2438,6 @@ def _windows_worker_probe_locked() -> tuple[float, list[str], int, dict[str, Any
             or not os.access(_WINDOWS_WORKER_CMD, os.X_OK)
         ):
             return None
-        # The dispatcher exits 2 when the worker is not ready but still prints
-        # the validated heartbeat reason, which is what this observer needs.
         output = _bounded_command(
             [str(_WINDOWS_WORKER_CMD), "status", "--json", "--no-list"],
             limit=4096,
@@ -2676,7 +2529,6 @@ def _windows_worker_refresh(cache: dict[str, Any]) -> None:
         with _WINDOWS_WORKER_LOCK:
             cache["probeBusy"] = True
     except Exception:
-        # No command output or local path is allowed into the public snapshot.
         with _WINDOWS_WORKER_LOCK:
             cache["probeError"] = True
             cache["probePaused"] = False
@@ -2745,17 +2597,13 @@ def _windows_worker(now: float) -> tuple[dict[str, Any], dict[str, Any]]:
                 cache["probeError"] = True
                 _WINDOWS_WORKER_THREAD = None
         heartbeat = cache["heartbeatUnix"]
-        # Preserve precision until the final display; a rounded age can cross
-        # the heartbeat boundary when the browser adds its elapsed sample time.
         age = now - float(heartbeat) if _finite(heartbeat) and heartbeat <= now else None
         available = age is not None and age <= _WINDOWS_WORKER_MAX_AGE
         probe_error = cache.get("probeError") is True
         probe_paused = cache.get("probePaused") is True
-        # A Fix or Online Code check holding SharedChami defers passive reads.
         probe_busy = cache.get("probeBusy") is True or _WINDOWS_WORKER_HOLD.is_set()
         stuck = cache.get("stuckReaders")
         stuck = stuck if type(stuck) is int and 0 <= stuck <= 10000 else None
-        # Only a counted stuck reader recommends the share recovery in Fix.
         hint = (
             (
                 f"; {stuck} stuck SharedChami reader{'s' if stuck != 1 else ''}: open Model Tuning Tool > "
@@ -2807,18 +2655,10 @@ def _windows_worker(now: float) -> tuple[dict[str, Any], dict[str, Any]]:
             "modelCount": cache["modelCount"] if available else None,
             "detail": detail,
             "stuckReaders": stuck if probe_paused else 0,
-            # Advisory lane detail from the same fresh heartbeat; never shown once the
-            # heartbeat is stale. chami-dispatch attaches lanes only to a ready heartbeat
-            # today, so a degraded one arrives without them and the map says the heartbeat
-            # has no lane detail. Lanes on a degraded heartbeat pass through unchanged once
-            # the dispatcher sends them; a stopped worker writes none.
             "lanes": (
                 {name: dict(row) for name, row in cache["lanes"].items()} if available and cache.get("lanes") else None
             ),
-            # Detail that was sent but rejected (by the dispatcher or here) is not "no detail".
             "lanesError": _WINDOWS_LANES_MALFORMED if available and cache.get("lanes") == {} else None,
-            # Worker 1.2: its version and GPU sample from the same fresh heartbeat (None when not sent,
-            # rejected or stale). A GPU row is a heartbeat reading, not proof that a job is running.
             "workerVersion": hardware.get("workerVersion") if hardware else None,
             "gpus": [dict(row) for row in hardware["gpus"]] if hardware and hardware.get("gpus") else None,
         }
@@ -2871,7 +2711,6 @@ def _read_windows_journal() -> bytes | None:
         ):
             raise ValueError("journal is not an owner-private regular file")
         start = max(0, info.st_size - _WINDOWS_JOBS_MAX)
-        # A mid-file window also reads the byte before it, which says whether it starts on a record.
         limit = _WINDOWS_JOBS_MAX + (1 if start else 0)
         os.lseek(fd, max(0, start - 1), os.SEEK_SET)
         chunks: list[bytes] = []
@@ -2883,7 +2722,6 @@ def _read_windows_journal() -> bytes | None:
             chunks.append(part)
             size += len(part)
         raw = b"".join(chunks)
-        # A mid-file start can split one record; drop through the first newline (all of it if none).
         after = os.fstat(fd)
         changed = (info.st_size, info.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
         return _JournalTail(raw.partition(b"\n")[2] if start else raw) if start or changed else raw
@@ -2901,8 +2739,6 @@ def _classify_windows_jobs(
     for job in jobs.values():
         if job["state"] == "in-flight":
             started, budget = job["enqueuedUnix"], job["timeout"] + 30
-            # Safety gates count every job without a result inside its window,
-            # even if its waiting client died: the PC may still be running it.
             if now - started <= budget:
                 unsettled += 1
             if now - started <= budget and _pid_alive(job["pid"]):
@@ -2917,10 +2753,6 @@ def _classify_windows_jobs(
                     }
                 )
                 continue
-            # The dispatcher stops waiting at timeout + 30 s, and a client that
-            # died journals nothing; either way nobody is waiting any more. With
-            # no terminal record, settle at the last evidence (the enqueue) so the
-            # row ages normally and never outranks a later real result.
             job.update(state="unresolved", settledUnix=started)
         settled = job["settledUnix"]
         if settled is None:
@@ -3029,7 +2861,6 @@ def _scan_jev_judgment(archive: Path) -> tuple[float | None, str | None]:
     candidates = []
     try:
         for entry in os.scandir(archive):
-            # A file removed between the listing and its stat is one dropped entry, not the sample.
             try:
                 if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False):
                     candidates.append((entry.stat(follow_symlinks=False).st_mtime, Path(entry.path)))
@@ -3039,9 +2870,6 @@ def _scan_jev_judgment(archive: Path) -> tuple[float | None, str | None]:
         return None, None
     entries = sorted(candidates, reverse=True)[:12]
     for _, path in entries:
-        # One archive that cannot be used is skipped, whatever the reason: a deeply nested
-        # file under the size limit makes the parser raise RecursionError, and a file can be
-        # removed between its read and the mtime fallback.  Neither may fail the sample.
         try:
             record = _safe_file(path, _MAX_STATE)
             result = record.get("result") if isinstance(record.get("result"), dict) else record
@@ -3080,7 +2908,6 @@ def _route_components(
         }
     )
     if pipeline.get("pendingMarkerAttributedTo"):
-        # A 5-key marker whose exact runId belongs to a verified-live route: its call is in flight.
         nisi = {
             "state": "in-use",
             "detail": f"Nisi call in flight for live route {pipeline['pendingMarkerAttributedTo']}",
@@ -3091,8 +2918,6 @@ def _route_components(
         if not inventory_complete or not models_complete:
             nisi = {"state": "unknown", "detail": "v0.2 pins verified; loaded models unknown"}
         elif len(loaded) >= 2:
-            # Mirrors the router: the default model authors (and answers chat)
-            # when resident; the review is the lexically first other resident.
             if _DEFAULT_ROUTE_MODEL in loaded:
                 author = _DEFAULT_ROUTE_MODEL
                 reviewer = next(model for model in loaded if model != author)
@@ -3157,7 +2982,6 @@ def _collect_lmstudio_inventory(
             }
         )
     else:
-        # An unknown status must not turn the historical default into a proxy probe.
         listener = _inventory_listener(endpoint["port"]) if isinstance(lms_status, dict) else None
         route, why = _lmstudio_route(endpoint["port"], lms_status, listener)
         via = None
@@ -3320,7 +3144,6 @@ def _collect_lms_activity(
                 "detail": detail,
             }
         )
-        # Keep inventory state, but never carry forward activity from an old sample.
         for row in models_by_id.values():
             if row["loaded"] is True:
                 row["state"] = "loaded"
@@ -3416,8 +3239,6 @@ def _nisi_v02_or_unknown(sampled: float, observed: str) -> tuple[dict[str, Any],
     try:
         return collect_nisi_v02(sampled)
     except Exception:
-        # An optional private-runtime reader must not interrupt local model
-        # activity or turn an older activation receipt into a live signal.
         nisi_v02 = {
             "schemaVersion": 1,
             "observedAt": observed,
@@ -3460,8 +3281,6 @@ def collect_snapshot() -> dict[str, Any]:
     afm = _afm_status()
     sources.append(_afm_source(afm))
 
-    # One observation of both router journal layouts feeds the pipeline, Online Code Mode
-    # and (through last_router_observation) the activity rows of this sample.
     router_at = time.time()
     router = observe_router(router_at)
     pipeline, router_source = _pipeline(router_at, router)

@@ -53,8 +53,6 @@ def collect(*, api=None, cli=None, peers=None):
         return telemetry.collect_snapshot()
 
 
-# Input mutations are independent of outputs. The oracle below names only fields
-# that depend on damaged evidence; unrelated healthy sources remain observable.
 import datetime as dt
 import fcntl
 import itertools
@@ -127,8 +125,6 @@ def model_input(source, mode=None):
             )
             for i in range(256)
         ]
-    # Freshness mutations enter below at the parsed observation envelope, the
-    # same relative ages the fast publisher overlay carries. API has no timestamp.
     return payload
 
 
@@ -165,8 +161,6 @@ def callers(mode=None, models=None):
 
 
 def router_fixture(root, mode=None):
-    # Real journal reader with private local fixture directories and acquisition
-    # substitutions for lsof/ps. No process is started or contacted.
     path = root / ("router-" + str(mode))
     path.mkdir(mode=0o700)
     for part in ("active", "notes", "locks", "archive", "checkpoints"):
@@ -223,7 +217,6 @@ def router_fixture(root, mode=None):
 
 
 def worker(mode=None, root=None):
-    # Exercise the real cached heartbeat projection; prohibit its refresh thread.
     cmd = root / "worker-fixture"
     cmd.write_text("fixture only; never executed")
     cmd.chmod(0o700)
@@ -309,7 +302,6 @@ def jobs(mode=None):
         mock.patch.object(telemetry, "_pid_alive", return_value=True),
     ):
         result, source = telemetry._windows_jobs(NOW)
-        # A stale observation is not a quiet, freshly read event log.
         if mode == "stale":
             result["observationAgeSeconds"] = 600
         return result, source
@@ -351,8 +343,6 @@ def activity_fixture(root, mode=None):
                 "counts": {"running": 0, "queued": 0, "unresolved": 0},
             },
         )
-        # Preserve the degraded-observation dimension; old terminal events
-        # in a current scan are separately tested by the positive generator.
         if mode == "stale":
             result["sampledAt"] = NOW - 600
         return result

@@ -22,13 +22,10 @@ from activity import collect_activity
 
 
 def _paths() -> dict[str, list[os.PathLike]]:
-    # Read the telemetry constants at call time so tests can point them elsewhere.
     router = telemetry._ROUTER_ROOT
     return {
         "jobs": [telemetry._WINDOWS_JOBS_PATH],
         "headless": [telemetry._WINDOWS_HEADLESS_PATH],
-        # Both journal layouts (router concurrency, spec 6.12): a per-run record, note or lock
-        # appears or is replaced inside active/, notes/ or locks/, which moves that directory.
         "router": [
             telemetry._ACTIVE_PATH,
             router / "archive",
@@ -108,7 +105,6 @@ class LiveFeed:
         if isinstance(data.get("pair"), dict):
             pair = telemetry._pair_snapshot(now=now, refresh=False)
             if pair is None:
-                # No exact cached timestamps: keep shifted evidence, but withdraw current claims.
                 pair = data["pair"]
                 pair.update(
                     state="unknown",
@@ -133,17 +129,13 @@ class LiveFeed:
             data["windowsWorker"]["headless"] = telemetry._windows_headless(now)
         if "router" in groups:
             observed = data["observedAt"]
-            # One observation of both layouts for the pipeline, the mode and the activity rows.
             router = telemetry.observe_router(now)
             pipeline, router_source = telemetry._pipeline(now, router)
             mode = telemetry._online_code_mode(now, observed, router)
             telemetry._mark_live_route(pipeline, router_source, mode)
             data["pipeline"], data["onlineCodeMode"] = pipeline, mode
-            # The inventory reads pipeline and the pipeline-router source. A full
-            # sample has already published that source; install it first.
             sources = _replace_sources(sources, [router_source])
             data["sources"] = sources
-            # Imported here: server imports this module at load.
             from server import router_run_inventory
 
             activity = collect_activity(now, current_evidence=router_run_inventory(data))
